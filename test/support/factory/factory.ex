@@ -764,7 +764,9 @@ defmodule Sanbase.Factory do
     metric_registry_owner: :metric_registry_owner_role_id,
     admin_panel_viewer: :admin_panel_viewer_role_id,
     admin_panel_editor: :admin_panel_editor_role_id,
-    admin_panel_owner: :admin_panel_owner_role_id
+    admin_panel_owner: :admin_panel_owner_role_id,
+    mcp_knowledge_access: :mcp_knowledge_access_role_id,
+    mcp_dev_access: :mcp_dev_access_role_id
   ]
 
   @doc ~s"""

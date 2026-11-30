@@ -57,25 +57,30 @@ defmodule SanbaseWeb.Plug.RedactedLogger do
   end
 
   @doc false
+  # Empty segments are dropped before matching, the same way Plug builds
+  # `conn.path_info`, which is what the router matches on. Otherwise a path like
+  # `//telegram/<secret>` or `/telegram//<secret>` would still reach the secret
+  # route but would not be redacted. The logged path is rebuilt from the
+  # non-empty segments, so repeated and trailing slashes are not preserved.
   def redact_path(path) when is_binary(path) do
-    segments = String.split(path, "/")
+    segments = for segment <- String.split(path, "/"), segment != "", do: segment
 
     redacted =
       case segments do
-        ["", "bot", "login" | rest] when rest != [] ->
-          ["", "bot", "login"] ++ Enum.map(rest, fn _ -> @redacted end)
+        ["bot", "login" | rest] when rest != [] ->
+          ["bot", "login"] ++ Enum.map(rest, fn _ -> @redacted end)
 
-        ["", prefix, _secret | tail] when prefix in @secret_after_one ->
-          ["", prefix, @redacted | tail]
+        [prefix, _secret | tail] when prefix in @secret_after_one ->
+          [prefix, @redacted | tail]
 
-        ["", a, b, _secret | tail] ->
-          if [a, b] in @secret_after_two, do: ["", a, b, @redacted | tail], else: segments
+        [a, b, _secret | tail] ->
+          if [a, b] in @secret_after_two, do: [a, b, @redacted | tail], else: segments
 
         _ ->
           segments
       end
 
-    Enum.join(redacted, "/")
+    "/" <> Enum.join(redacted, "/")
   end
 
   defp formatted_diff(diff) when diff > 1000,

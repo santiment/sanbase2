@@ -45,6 +45,36 @@ defmodule SanbaseWeb.Plug.RedactedLoggerTest do
     end
   end
 
+  # Path params with these names carry a secret. A new router route that uses
+  # one of them fails this test until RedactedLogger redacts it.
+  @secret_params ~w(secret path)
+
+  test "every router route with a secret path param is redacted" do
+    routes =
+      for %{path: route_path} <- SanbaseWeb.Router.__routes__(),
+          segments = String.split(route_path, "/", trim: true),
+          Enum.any?(segments, &(&1 in Enum.map(@secret_params, fn p -> ":" <> p end))),
+          uniq: true,
+          do: segments
+
+    # Guards against the filter above silently matching nothing
+    assert ["telegram", ":path"] in routes
+
+    for segments <- routes do
+      path =
+        Enum.map_join(segments, "/", fn
+          ":" <> name -> if name in @secret_params, do: "s3cr3t", else: "x"
+          segment -> segment
+        end)
+
+      redacted = RedactedLogger.redact_path("/" <> path)
+
+      refute redacted =~ "s3cr3t",
+             "secret leaked for route /#{Enum.join(segments, "/")}: #{redacted}. " <>
+               "Add the route to SanbaseWeb.Plug.RedactedLogger."
+    end
+  end
+
   test "the request log line does not contain the secret" do
     for path <- ["/telegram/s3cr3t", "//telegram/s3cr3t", "/telegram//s3cr3t"] do
       # Full URL, otherwise a leading "//" is parsed as the start of a host

@@ -45,34 +45,63 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
     |> Sanbase.Repo.all()
   end
 
-  def update_status(id, new_status) when is_integer(id) and new_status in @statuses do
+  @doc """
+  Return the number of pending change requests per metric registry id.
+  Change requests that create a new metric are counted under the `nil` key.
+  """
+  @spec pending_counts_by_metric_registry_id() :: %{(integer() | nil) => non_neg_integer()}
+  def pending_counts_by_metric_registry_id() do
+    from(cs in __MODULE__,
+      where: cs.status == "pending_approval",
+      group_by: cs.metric_registry_id,
+      select: {cs.metric_registry_id, count(cs.id)}
+    )
+    |> Sanbase.Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
+  Update the status of a change suggestion. Approving a pending suggestion applies
+  its changes to the metric registry record.
+
+  Applying changes marks the metric as unverified. Pass `verify: true` together
+  with the "approved" status to mark the metric as verified in the same
+  transaction - used when the approver has already checked the change and does
+  not need a separate verification step. Not allowed for change requests that
+  create a new metric - a new metric always needs to be tested before it is
+  verified.
+  """
+  def update_status(id, new_status, opts \\ [])
+      when is_integer(id) and new_status in @statuses do
+    verify? = Keyword.get(opts, :verify, false) and new_status == "approved"
+
     Ecto.Multi.new()
     |> Ecto.Multi.run(:get_suggestion, fn _, _ -> by_id(id) end)
-    |> Ecto.Multi.run(:maybe_apply_suggestions, fn _, %{get_suggestion: struct} ->
-      if new_status == "approved" and struct.status == "pending_approval" do
-        apply_suggestion(struct)
-      else
-        {:ok, :noop}
-      end
+    |> Ecto.Multi.run(:apply_suggestion, fn _, %{get_suggestion: struct} ->
+      maybe_apply_suggestion(struct, new_status)
+    end)
+    |> Ecto.Multi.run(:maybe_verify, fn _, %{get_suggestion: struct, apply_suggestion: applied} ->
+      maybe_verify(struct, applied, verify?)
     end)
     |> Ecto.Multi.run(:update_status, fn _, %{get_suggestion: struct} ->
       do_update_status(struct, new_status)
     end)
     |> Sanbase.Repo.transaction()
-    |> case do
-      {:ok,
-       %{get_suggestion: struct, update_status: record, maybe_apply_suggestions: maybe_struct}} ->
-        action_type =
-          if struct.metric_registry_id, do: :update_metric_registry, else: :create_metric_registry
-
-        handle_metric_regisry_action(action_type, maybe_struct)
-
-        {:ok, record}
-
-      {:error, _name, error, _changes_so_far} ->
-        {:error, error}
-    end
+    |> handle_update_status_result()
   end
+
+  defp handle_update_status_result(
+         {:ok, %{get_suggestion: struct, update_status: record, maybe_verify: maybe_struct}}
+       ) do
+    action_type =
+      if struct.metric_registry_id, do: :update_metric_registry, else: :create_metric_registry
+
+    handle_metric_regisry_action(action_type, maybe_struct)
+
+    {:ok, record}
+  end
+
+  defp handle_update_status_result({:error, _name, error, _changes_so_far}), do: {:error, error}
 
   def undo(id) do
     Ecto.Multi.new()
@@ -98,6 +127,23 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
         {:error, error}
     end
   end
+
+  defp maybe_apply_suggestion(%__MODULE__{status: "pending_approval"} = struct, "approved"),
+    do: apply_suggestion(struct)
+
+  defp maybe_apply_suggestion(_struct, _new_status), do: {:ok, :noop}
+
+  defp maybe_verify(_suggestion, applied, false = _verify?), do: {:ok, applied}
+
+  defp maybe_verify(%__MODULE__{metric_registry_id: nil}, _applied, true = _verify?) do
+    {:error,
+     "Approve & Verify is not allowed for new metrics. Approve the change and verify the metric after it is tested."}
+  end
+
+  defp maybe_verify(_suggestion, %Registry{} = registry, true = _verify?),
+    do: Registry.update_is_verified(registry, true)
+
+  defp maybe_verify(_suggestion, applied, true = _verify?), do: {:ok, applied}
 
   defp handle_metric_regisry_action(action_type, maybe_struct) do
     if match?(%Registry{}, maybe_struct) do

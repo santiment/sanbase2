@@ -127,10 +127,11 @@ defmodule SanbaseWeb.AdminSharedComponents do
   def undo_text(_), do: "Undo"
 
   attr :status, :string, required: true
+  attr :class, :string, default: nil, doc: "Extra classes, e.g. a badge size like badge-xs"
 
   def status_badge(assigns) do
     ~H"""
-    <span class={["badge whitespace-nowrap", status_variant(@status)]}>
+    <span class={["badge whitespace-nowrap", status_variant(@status), @class]}>
       {status_text(@status)}
     </span>
     """

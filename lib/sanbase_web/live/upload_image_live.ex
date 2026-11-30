@@ -1,6 +1,9 @@
 defmodule SanbaseWeb.UploadImageLive do
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(save)}}
+
   @max_file_size 10_000_000
   @impl true
   def mount(_params, _session, socket) do

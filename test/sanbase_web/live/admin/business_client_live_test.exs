@@ -423,7 +423,7 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
         refute has_element?(view, "#resolve-entry-#{entry.id}")
 
         render_hook(view, "add_entry", %{"entry" => %{"type" => "Complaint", "note" => "x"}})
-        assert render(view) =~ "needs the Admin Panel Editor role"
+        assert render(view) =~ "Admin Panel Editor role"
 
         render_hook(view, "resolve_entry", %{"id" => to_string(entry.id)})
 

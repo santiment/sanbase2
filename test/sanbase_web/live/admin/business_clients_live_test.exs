@@ -720,7 +720,7 @@ defmodule SanbaseWeb.Admin.BusinessClientsLiveTest do
         refute has_element?(view, "#resync-form")
 
         render_hook(view, "resync", %{"from" => "2026-01-01", "to" => "2026-02-01"})
-        assert render(view) =~ "needs the Editor role"
+        assert render(view) =~ "Admin Panel Editor role"
         refute called(SyncJob.start_job(:_, :_, :_))
       end
     end

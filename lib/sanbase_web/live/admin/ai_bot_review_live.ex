@@ -122,7 +122,7 @@ defmodule SanbaseWeb.Admin.AiBotReviewLive do
       {:noreply, refresh(socket)}
     else
       false ->
-        {:noreply, put_flash(socket, :error, "An Admin Panel Editor or Owner role is required")}
+        {:noreply, SanbaseWeb.AdminEditPermission.put_denied_flash(socket)}
 
       _ ->
         {:noreply, put_flash(socket, :error, "Could not update the issue")}

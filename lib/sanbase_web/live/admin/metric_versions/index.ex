@@ -47,7 +47,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
           {:noreply, assign(socket, :new_form, to_form(changeset, action: :insert))}
       end
     else
-      {:noreply, put_flash(socket, :error, "You need the Admin Panel Editor role to do this.")}
+      {:noreply, SanbaseWeb.AdminEditPermission.put_denied_flash(socket)}
     end
   end
 

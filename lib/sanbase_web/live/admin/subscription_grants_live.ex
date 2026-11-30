@@ -27,6 +27,9 @@ defmodule SanbaseWeb.Admin.SubscriptionGrantsLive do
 
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(apply_grant re_expand revoke)}}
+
   import Ecto.Query
 
   alias Sanbase.Accounts.User

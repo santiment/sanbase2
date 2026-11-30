@@ -157,7 +157,7 @@ defmodule SanbaseWeb.Admin.BusinessClientLive do
     if can_edit?(socket.assigns) do
       {:noreply, fun.()}
     else
-      {:noreply, put_flash(socket, :error, "This needs the Admin Panel Editor role")}
+      {:noreply, SanbaseWeb.AdminEditPermission.put_denied_flash(socket)}
     end
   end
 

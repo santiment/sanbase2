@@ -162,6 +162,24 @@ defmodule SanbaseWeb.AdminUserAuth do
     end
   end
 
+  def on_mount(:ensure_user_has_admin_panel_editor_role, _params, _session, socket) do
+    # Editor and Owner pass, Viewer does not
+    if SanbaseWeb.AdminEditPermission.can_edit?(socket) do
+      {:cont, socket}
+    else
+      socket =
+        socket
+        |> Phoenix.LiveView.put_flash(
+          :error,
+          "You must have the Admin Panel Editor role to access this page. " <>
+            SanbaseWeb.AdminEditPermission.how_to_get_role(socket.assigns[:current_user])
+        )
+        |> Phoenix.LiveView.redirect(to: ~p"/admin")
+
+      {:halt, socket}
+    end
+  end
+
   def on_mount(:ensure_user_has_admin_panel_owner_role, _params, _session, socket) do
     roles = socket.assigns[:current_user_role_names] || []
 

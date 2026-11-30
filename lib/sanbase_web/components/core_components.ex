@@ -77,7 +77,6 @@ defmodule SanbaseWeb.CoreComponents do
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
-      phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
       class={[
         "alert w-80 sm:w-96 shadow-lg",
@@ -90,9 +89,15 @@ defmodule SanbaseWeb.CoreComponents do
       <.icon :if={@kind == :error} name="hero-exclamation-circle-mini" class="size-5" />
       <div>
         <p :if={@title} class="font-semibold">{@title}</p>
-        <p class="text-sm">{msg}</p>
+        <p class="text-sm break-words select-text">{msg}</p>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm btn-circle" aria-label={gettext("close")}>
+      <%!-- Only the button dismisses, so the message can be selected and copied --%>
+      <button
+        type="button"
+        phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
+        class="btn btn-ghost btn-sm btn-circle"
+        aria-label={gettext("close")}
+      >
         <.icon name="hero-x-mark-solid" class="size-4" />
       </button>
     </div>

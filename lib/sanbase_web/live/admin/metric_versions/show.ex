@@ -95,7 +95,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
     if socket.assigns.can_edit? do
       fun.()
     else
-      {:noreply, put_flash(socket, :error, "You need the Admin Panel Editor role to do this.")}
+      {:noreply, SanbaseWeb.AdminEditPermission.put_denied_flash(socket)}
     end
   end
 

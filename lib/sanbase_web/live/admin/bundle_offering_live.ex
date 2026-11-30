@@ -12,6 +12,11 @@ defmodule SanbaseWeb.Admin.BundleOfferingLive do
 
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission,
+            {:write_events,
+             ~w(activate_bundle deactivate_bundle activate_business deactivate_business)}}
+
   alias Sanbase.Billing.Plan.SaleControls
 
   @impl true

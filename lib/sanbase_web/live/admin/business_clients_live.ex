@@ -157,7 +157,7 @@ defmodule SanbaseWeb.Admin.BusinessClientsLive do
           {:noreply, put_flash(socket, :error, "Could not start the import: #{inspect(reason)}")}
       end
     else
-      {:noreply, put_flash(socket, :error, "Re-importing invoices needs the Editor role")}
+      {:noreply, SanbaseWeb.AdminEditPermission.put_denied_flash(socket)}
     end
   end
 

@@ -104,6 +104,19 @@ defmodule SanbaseWeb.Graphql.ContextPlugTest do
              "Apikey '#{apikey}' is malformed"
   end
 
+  test "malformed apikey with invalid UTF-8 bytes returns error" do
+    conn =
+      build_conn()
+      |> get("/get_routed_conn")
+      |> put_req_header("authorization", "Apikey api" <> <<0xE9>> <> "_key_value")
+
+    conn = conn |> AuthPlug.call(%{}) |> ContextPlug.call(%{})
+    {:ok, result} = conn.resp_body |> Jason.decode()
+
+    assert conn.status == 400
+    assert result["errors"]["details"] =~ "Apikey 'api\uFFFD_key_value' is malformed"
+  end
+
   test "unsupported/mistyped authorization header returns error" do
     conn =
       build_conn()

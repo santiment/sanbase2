@@ -49,6 +49,22 @@ defmodule SanbaseWeb.Plug.RedactedLoggerTest do
   # one of them fails this test until RedactedLogger redacts it.
   @secret_params ~w(secret path)
 
+  # The router URL-decodes the segments before matching
+  test "redacts secrets when the route prefix is URL-encoded" do
+    assert RedactedLogger.redact_path("/%74elegram/s3cr3t") == "/%74elegram/[REDACTED]"
+
+    assert RedactedLogger.redact_path("/mailjet/%77ebhook/s3cr3t") ==
+             "/mailjet/%77ebhook/[REDACTED]"
+
+    assert RedactedLogger.redact_path("/bot/%6Cogin/s3cr3t/user") ==
+             "/bot/%6Cogin/[REDACTED]/[REDACTED]"
+
+    # An encoded slash stays inside its segment, as in the router
+    assert RedactedLogger.redact_path("/a%2Ftelegram/x") == "/a%2Ftelegram/x"
+    # Malformed encoding does not raise
+    assert RedactedLogger.redact_path("/%zz/x") == "/%zz/x"
+  end
+
   test "every router route with a secret path param is redacted" do
     routes =
       for %{path: route_path} <- SanbaseWeb.Router.__routes__(),
@@ -76,7 +92,12 @@ defmodule SanbaseWeb.Plug.RedactedLoggerTest do
   end
 
   test "the request log line does not contain the secret" do
-    for path <- ["/telegram/s3cr3t", "//telegram/s3cr3t", "/telegram//s3cr3t"] do
+    for path <- [
+          "/telegram/s3cr3t",
+          "//telegram/s3cr3t",
+          "/telegram//s3cr3t",
+          "/%74elegram/s3cr3t"
+        ] do
       # Full URL, otherwise a leading "//" is parsed as the start of a host
       conn = Plug.Test.conn(:post, "http://www.example.com" <> path)
       opts = RedactedLogger.init(log: :warning)

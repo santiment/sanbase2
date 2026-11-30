@@ -62,25 +62,40 @@ defmodule SanbaseWeb.Plug.RedactedLogger do
   # `//telegram/<secret>` or `/telegram//<secret>` would still reach the secret
   # route but would not be redacted. The logged path is rebuilt from the
   # non-empty segments, so repeated and trailing slashes are not preserved.
+  #
+  # The router also URL-decodes every segment before matching, so
+  # `/%74elegram/<secret>` reaches the telegram route. The prefixes are compared
+  # on the decoded segments, while the logged path keeps the original ones. The
+  # path is split before decoding, so an encoded slash stays inside its segment.
   def redact_path(path) when is_binary(path) do
-    segments = for segment <- String.split(path, "/"), segment != "", do: segment
+    raw = for segment <- String.split(path, "/"), segment != "", do: segment
+    decoded = Enum.map(raw, &decode_segment/1)
 
     redacted =
-      case segments do
+      case decoded do
         ["bot", "login" | rest] when rest != [] ->
-          ["bot", "login"] ++ Enum.map(rest, fn _ -> @redacted end)
+          Enum.take(raw, 2) ++ Enum.map(rest, fn _ -> @redacted end)
 
-        [prefix, _secret | tail] when prefix in @secret_after_one ->
-          [prefix, @redacted | tail]
+        [prefix, _secret | _] when prefix in @secret_after_one ->
+          [hd(raw), @redacted | Enum.drop(raw, 2)]
 
-        [a, b, _secret | tail] ->
-          if [a, b] in @secret_after_two, do: [a, b, @redacted | tail], else: segments
+        [a, b, _secret | _] ->
+          if [a, b] in @secret_after_two,
+            do: Enum.take(raw, 2) ++ [@redacted | Enum.drop(raw, 3)],
+            else: raw
 
         _ ->
-          segments
+          raw
       end
 
     "/" <> Enum.join(redacted, "/")
+  end
+
+  # A malformed segment (e.g. "%zz") cannot match any route, so it is compared as is
+  defp decode_segment(segment) do
+    URI.decode(segment)
+  rescue
+    ArgumentError -> segment
   end
 
   defp formatted_diff(diff) when diff > 1000,

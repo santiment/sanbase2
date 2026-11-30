@@ -179,7 +179,7 @@ defmodule Sanbase.Metric.Registry.Sync do
       # Only the host is logged/returned, the url contains the sync secret.
       host = if is_binary(url), do: URI.parse(url).host
       Logger.error("Refusing to send sync confirmation to disallowed host #{inspect(host)}")
-      {:error, "confirmation_endpoint host #{host} is not allowed"}
+      {:error, "confirmation_endpoint host #{host || "<missing>"} is not allowed"}
     end
   end
 

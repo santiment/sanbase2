@@ -153,7 +153,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
       filter_by_name(view, "zz_bulk_verify")
 
       assert has_element?(view, "#metrics-#{m.id}", "1 pending change request")
-      assert has_element?(view, "#summary-pending-change-requests", "Pending change requests")
+      assert has_element?(view, "#summary-pending-change-requests", "pending change requests")
     end
   end
 

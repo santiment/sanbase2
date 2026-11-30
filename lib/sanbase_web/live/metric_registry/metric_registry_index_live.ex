@@ -578,20 +578,16 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
       )
 
     ~H"""
-    <div id="metric-registry-summary" class="flex flex-wrap gap-2 my-2">
+    <div id="metric-registry-summary" class="flex flex-wrap items-center gap-2 my-1 text-xs">
       <button
         :if={@show_verification_counts}
         id="summary-unverified"
         type="button"
         phx-click={JS.push("quick_filter", value: %{preset: "unverified"})}
         title="Show the metrics waiting for verification"
-        class="text-left cursor-pointer transition-transform hover:-translate-y-0.5"
+        class="badge badge-soft badge-error gap-1 cursor-pointer hover:brightness-95"
       >
-        <AdminSharedComponents.mini_stat_card
-          label="Waiting for verification"
-          count={@unverified_count}
-          color="error"
-        />
+        <span class="font-bold">{@unverified_count}</span> waiting for verification
       </button>
       <button
         :if={@show_verification_counts}
@@ -599,25 +595,17 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         type="button"
         phx-click={JS.push("quick_filter", value: %{preset: "ready_to_sync"})}
         title="Show the verified metrics that are not synced yet"
-        class="text-left cursor-pointer transition-transform hover:-translate-y-0.5"
+        class="badge badge-soft badge-success gap-1 cursor-pointer hover:brightness-95"
       >
-        <AdminSharedComponents.mini_stat_card
-          label="Ready to sync"
-          count={@ready_to_sync_count}
-          color="success"
-        />
+        <span class="font-bold">{@ready_to_sync_count}</span> ready to sync
       </button>
       <.link
         id="summary-pending-change-requests"
         navigate={~p"/admin/metric_registry/change_suggestions"}
         title="Open the change requests"
-        class="transition-transform hover:-translate-y-0.5"
+        class="badge badge-soft badge-warning gap-1 hover:brightness-95"
       >
-        <AdminSharedComponents.mini_stat_card
-          label="Pending change requests"
-          count={@pending_change_requests_count}
-          color="warning"
-        />
+        <span class="font-bold">{@pending_change_requests_count}</span> pending change requests
       </.link>
     </div>
     """

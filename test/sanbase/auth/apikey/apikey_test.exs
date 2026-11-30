@@ -18,6 +18,11 @@ defmodule Sanbase.Accounts.ApiKeyTest do
     assert masked_apikey == "xxxxxx*************************yy"
   end
 
+  test "an apikey shorter than 8 characters is rejected without crashing" do
+    assert Apikey.mask_apikey("ab_cd") == "ab_cd"
+    assert {:error, "Apikey 'ab_cd' is not valid"} = Apikey.apikey_to_user("ab_cd")
+  end
+
   test "get user by apikey", %{user: user} do
     {:ok, apikey} = Apikey.generate_apikey(user)
     {:ok, retrieved_user} = Apikey.apikey_to_user(apikey)

@@ -1,6 +1,6 @@
 export const InfiniteScroll = {
   mounted() {
-    const observer = new IntersectionObserver(entries => {
+    this.observer = new IntersectionObserver(entries => {
       const entry = entries[0];
       if (entry.isIntersecting) {
         this.pushEvent('load_more');
@@ -9,7 +9,7 @@ export const InfiniteScroll = {
       rootMargin: '200px',
     });
 
-    observer.observe(this.el);
+    this.observer.observe(this.el);
   },
   destroyed() {
     this.observer && this.observer.disconnect();

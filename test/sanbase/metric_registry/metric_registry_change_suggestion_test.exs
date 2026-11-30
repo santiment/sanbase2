@@ -66,6 +66,74 @@ defmodule Sanbase.MetricRegisty.MetricRegistryChangeSuggestionTest do
     assert metric.sync_status == "not_synced"
   end
 
+  test "approving with verify: true applies the changes and keeps the metric verified" do
+    assert {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
+
+    assert {:ok, struct} =
+             ChangeSuggestion.create_change_suggestion(
+               metric,
+               %{"sanbase_min_plan" => "max"},
+               _note = "Testing purposes",
+               _submitted_by = "ivan@santiment.net"
+             )
+
+    assert {:ok, %{status: "approved"}} =
+             ChangeSuggestion.update_status(struct.id, "approved", verify: true)
+
+    assert {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
+    assert metric.sanbase_min_plan == "max"
+    assert metric.is_verified == true
+    # Still needs to be synced to prod
+    assert metric.sync_status == "not_synced"
+  end
+
+  test "approving with verify: true is refused for a new metric" do
+    assert {:ok, struct} =
+             ChangeSuggestion.create_change_suggestion(
+               %Registry{id: nil},
+               %{
+                 "metric" => "zz_new_metric_from_cr",
+                 "internal_metric" => "zz_new_metric_from_cr",
+                 "human_readable_name" => "New metric",
+                 "min_interval" => "1d",
+                 "default_aggregation" => "avg",
+                 "access" => "free",
+                 "data_type" => "timeseries",
+                 "tables" => [%{"name" => "daily_metrics_v2"}]
+               },
+               _note = "Testing purposes",
+               _submitted_by = "ivan@santiment.net"
+             )
+
+    assert {:error, error} = ChangeSuggestion.update_status(struct.id, "approved", verify: true)
+    assert error =~ "not allowed for new metrics"
+
+    # The whole transaction is rolled back - the metric is not created
+    assert {:error, _} = Registry.by_name("zz_new_metric_from_cr", "timeseries")
+    assert {:ok, %{status: "pending_approval"}} = ChangeSuggestion.by_id(struct.id)
+  end
+
+  test "declining with verify: true does not verify or change the metric" do
+    {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
+    {:ok, _} = Registry.update_is_verified(metric, false)
+    {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
+
+    assert {:ok, struct} =
+             ChangeSuggestion.create_change_suggestion(
+               metric,
+               %{"sanbase_min_plan" => "max"},
+               _note = "Testing purposes",
+               _submitted_by = "ivan@santiment.net"
+             )
+
+    assert {:ok, %{status: "declined"}} =
+             ChangeSuggestion.update_status(struct.id, "declined", verify: true)
+
+    assert {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
+    assert metric.sanbase_min_plan == "free"
+    assert metric.is_verified == false
+  end
+
   test "declining a change suggestion does not update the metric" do
     assert {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
 

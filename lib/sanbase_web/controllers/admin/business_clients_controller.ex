@@ -82,7 +82,11 @@ defmodule SanbaseWeb.Admin.BusinessClientsController do
       )
     else
       conn
-      |> put_flash(:error, "Exporting the business-email users needs the Editor role.")
+      |> put_flash(
+        :error,
+        "Exporting the business-email users needs the Editor role. " <>
+          SanbaseWeb.AdminEditPermission.how_to_get_role(conn.assigns[:current_user])
+      )
       |> redirect(to: ~p"/admin/business_clients")
     end
   end

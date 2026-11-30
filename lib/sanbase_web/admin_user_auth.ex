@@ -163,17 +163,16 @@ defmodule SanbaseWeb.AdminUserAuth do
   end
 
   def on_mount(:ensure_user_has_admin_panel_editor_role, _params, _session, socket) do
-    roles = socket.assigns[:current_user_role_names] || []
-
     # Editor and Owner pass, Viewer does not
-    if Sanbase.Admin.Permissions.can?(:edit, roles: roles) do
+    if SanbaseWeb.AdminEditPermission.can_edit?(socket) do
       {:cont, socket}
     else
       socket =
         socket
         |> Phoenix.LiveView.put_flash(
           :error,
-          "You must have the Admin Panel Editor role to access this page."
+          "You must have the Admin Panel Editor role to access this page. " <>
+            SanbaseWeb.AdminEditPermission.how_to_get_role(socket.assigns[:current_user])
         )
         |> Phoenix.LiveView.redirect(to: ~p"/admin")
 

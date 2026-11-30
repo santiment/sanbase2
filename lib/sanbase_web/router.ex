@@ -20,9 +20,11 @@ defmodule SanbaseWeb.Router do
     {SanbaseWeb.AdminUserAuth, :ensure_user_has_admin_panel_owner_role}
   ]
 
-  # For the LiveViews whose page performs writes (grants, subscriptions, mass
-  # notifications, promo trials). Admin Panel Viewer is read-only, so it is
-  # rejected here; Editor and Owner pass (`Sanbase.Admin.Permissions.can?(:edit, ..)`).
+  # For the LiveViews that are nothing but a write form (mass notifications,
+  # new promo trials). Admin Panel Viewer is read-only, so it is rejected here;
+  # Editor and Owner pass (`Sanbase.Admin.Permissions.can?(:edit, ..)`). Pages
+  # that mix reading and writing stay on `@admin_panel_on_mount` and check each
+  # write event via `on_mount {SanbaseWeb.AdminEditPermission, {:write_events, [...]}}`.
   @admin_panel_editor_on_mount [
     {SanbaseWeb.AdminUserAuth, :ensure_authenticated},
     {SanbaseWeb.AdminUserAuth, :extract_and_assign_current_user_roles},
@@ -309,13 +311,13 @@ defmodule SanbaseWeb.Router do
     end
 
     scope "/bundle_subscriptions" do
-      live_session :bundle_subscriptions_admin, on_mount: @admin_panel_editor_on_mount do
+      live_session :bundle_subscriptions_admin, on_mount: @admin_panel_on_mount do
         live("/", Admin.BundleSubscriptionsLive)
       end
     end
 
     scope "/subscription_grants" do
-      live_session :subscription_grants_admin, on_mount: @admin_panel_editor_on_mount do
+      live_session :subscription_grants_admin, on_mount: @admin_panel_on_mount do
         live("/", Admin.SubscriptionGrantsLive)
       end
     end

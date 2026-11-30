@@ -27,6 +27,11 @@ defmodule SanbaseWeb.Admin.BundleSubscriptionsLive do
 
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission,
+            {:write_events,
+             ~w(create toggle_item set_item_quantity resync cancel_subscription reactivate_subscription delete_subscription)}}
+
   import Ecto.Query
 
   alias Sanbase.Accounts.Apikey

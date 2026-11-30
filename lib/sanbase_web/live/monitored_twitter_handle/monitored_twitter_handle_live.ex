@@ -1,6 +1,9 @@
 defmodule SanbaseWeb.MonitoredTwitterHandleLive do
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(update_status)}}
+
   import SanbaseWeb.AdminLiveHelpers, only: [order_records_by_status: 1]
 
   alias Sanbase.MonitoredTwitterHandle

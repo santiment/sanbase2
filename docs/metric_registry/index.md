@@ -104,6 +104,8 @@ Each row has a `Show` button that opens the metric page, and an `Edit` button.
 
 ### The metric page
 
+![](./metric_registry_show.png)
+
 The `Show` page lists all the fields of a metric. From there you can also:
 
 - `Edit Metric`: submit a change request for this metric.

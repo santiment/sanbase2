@@ -21,6 +21,8 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
      socket
      |> assign(
        page_title: "Metric Registry | Change Requests",
+       # The dead render has no rows, so it shows a loading text instead of 0 counts
+       loaded?: connected?(socket),
        rows: rows,
        users:
          Enum.map(rows, & &1.submitted_by) |> Enum.uniq() |> Enum.reject(&is_nil/1) |> Enum.sort(),
@@ -60,8 +62,11 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
           enabled={@approve_and_verify_enabled}
         />
       </div>
-      <.tabs rows={@rows} selected_tab={@selected_tab} filters={@filters} />
-      <div class="flex-1 py-2">
+      <div :if={!@loaded?} class="mt-6 text-sm text-base-content/60">
+        Loading change requests...
+      </div>
+      <.tabs :if={@loaded?} rows={@rows} selected_tab={@selected_tab} filters={@filters} />
+      <div :if={@loaded?} class="flex-1 py-2">
         <.table
           id="metric_registry_changes_suggestions"
           rows={visible_rows(@rows, @selected_tab, @filters)}
@@ -176,11 +181,16 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         socket
       )
       when action in ["approve", "decline", "approve_and_verify"] do
-    {status, opts, done_text} =
+    {status, opts, done_text, doing_text} =
       case action do
-        "approve" -> {"approved", [], "approved"}
-        "decline" -> {"declined", [], "declined"}
-        "approve_and_verify" -> {"approved", [verify: true], "approved and verified"}
+        "approve" ->
+          {"approved", [], "approved", "approving"}
+
+        "decline" ->
+          {"declined", [], "declined", "declining"}
+
+        "approve_and_verify" ->
+          {"approved", [verify: true], "approved and verified", "approving and verifying"}
       end
 
     Permissions.raise_if_cannot(:apply_change_suggestions,
@@ -211,12 +221,12 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         {:noreply, socket}
 
       {:error, changeset} ->
+        # Reload the rows - the request might have been changed from another page,
+        # e.g. it is no longer pending.
         {:noreply,
-         put_changeset_error_flash(
-           socket,
-           changeset,
-           "Error #{action}ing the suggested changes"
-         )}
+         socket
+         |> assign(:rows, list_all_submissions())
+         |> put_changeset_error_flash(changeset, "Error #{doing_text} the suggested changes")}
     end
   end
 
@@ -319,7 +329,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
     <div class="w-72">
       <form id="change-requests-filters" phx-change="apply_filters">
         <.input
-          value={@filters["only_submitted_by"] || "all"}
+          value={@filters[:only_submitted_by] || "all"}
           type="select"
           name="only_submitted_by"
           label="Filter by submitter"
@@ -392,6 +402,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
             @show_approve_and_verify and not is_nil(@row.metric_registry_id)
           }
           name="action"
+          id={"change-request-#{@row.id}-approve-and-verify"}
           value="approve_and_verify"
           text="Approve & Verify"
           disabled={false}
@@ -400,6 +411,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         <AdminSharedComponents.approval_button
           :if={@can_apply?}
           name="action"
+          id={"change-request-#{@row.id}-approve"}
           value="approve"
           text="Approve"
           disabled={false}
@@ -408,6 +420,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         <AdminSharedComponents.approval_button
           :if={@can_apply?}
           name="action"
+          id={"change-request-#{@row.id}-decline"}
           value="decline"
           text="Decline"
           disabled={false}
@@ -423,6 +436,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
           }
           name="action"
           disabled={false}
+          id={"change-request-#{@row.id}-edit"}
           value="edit"
           text="Edit"
           variant="btn-secondary"
@@ -431,6 +445,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         <AdminSharedComponents.approval_button
           :if={@can_apply?}
           name="action"
+          id={"change-request-#{@row.id}-undo"}
           value="undo"
           text={AdminSharedComponents.undo_text(@row.status)}
           disabled={

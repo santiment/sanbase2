@@ -30,7 +30,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLiveTest do
   } do
     {:ok, view, _html} = live(conn, "/admin/metric_registry/change_suggestions")
 
-    button = "#change-request-actions-#{suggestion.id} button[value=approve_and_verify]"
+    button = "#change-request-#{suggestion.id}-approve-and-verify"
 
     assert has_element?(view, "#approve-and-verify-toggle")
     refute has_element?(view, button)
@@ -59,6 +59,39 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLiveTest do
     assert {:ok, metric} = Registry.by_name("price_usd_5m", "timeseries")
     assert metric.sanbase_min_plan == "max"
     assert metric.is_verified == true
+  end
+
+  test "a request changed from another page is refreshed after a failed action", %{
+    conn: conn,
+    suggestion: suggestion
+  } do
+    {:ok, view, _html} = live(conn, "/admin/metric_registry/change_suggestions")
+    view |> element("#approve-and-verify-toggle") |> render_click()
+
+    # Approved from another page while this one is open
+    {:ok, _} = ChangeSuggestion.update_status(suggestion.id, "approved")
+
+    html =
+      view
+      |> element("#change-request-actions-#{suggestion.id}")
+      |> render_submit(%{"action" => "approve_and_verify"})
+
+    assert html =~ "Error approving and verifying the suggested changes"
+    # The row is no longer listed under Pending Approval
+    refute has_element?(view, "#change-request-actions-#{suggestion.id}")
+  end
+
+  test "the submitter filter shows the selected submitter", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/admin/metric_registry/change_suggestions")
+
+    view
+    |> element("#change-requests-filters")
+    |> render_change(%{"only_submitted_by" => "someone@santiment.net"})
+
+    assert has_element?(
+             view,
+             ~s|#change-requests-filters option[selected][value="someone@santiment.net"]|
+           )
   end
 
   test "Approve & Verify is rejected while the toggle is off", %{
@@ -100,8 +133,8 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLiveTest do
     view |> element("#approve-and-verify-toggle") |> render_click()
 
     form = "#change-request-actions-#{new_metric_suggestion.id}"
-    assert has_element?(view, "#{form} button[value=approve]")
-    refute has_element?(view, "#{form} button[value=approve_and_verify]")
+    assert has_element?(view, "#change-request-#{new_metric_suggestion.id}-approve")
+    refute has_element?(view, "#change-request-#{new_metric_suggestion.id}-approve-and-verify")
 
     # Rejected server side as well
     view |> element(form) |> render_submit(%{"action" => "approve_and_verify"})
@@ -140,13 +173,25 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLiveTest do
 
     {:ok, view, _html} = live(conn, "/admin/metric_registry/change_suggestions")
 
-    own = "#change-request-actions-#{own_suggestion.id}"
-    assert has_element?(view, "#{own} button[value=edit]")
-    refute has_element?(view, "#{own} button[value=approve]")
-    refute has_element?(view, "#{own} button[value=decline]")
+    own = "#change-request-#{own_suggestion.id}"
+    assert has_element?(view, "#{own}-edit")
+    refute has_element?(view, "#{own}-approve")
+    refute has_element?(view, "#{own}-decline")
 
-    others = "#change-request-actions-#{others_suggestion.id}"
-    refute has_element?(view, "#{others} button[value=edit]")
-    refute has_element?(view, "#{others} button[value=approve]")
+    others = "#change-request-#{others_suggestion.id}"
+    refute has_element?(view, "#{others}-edit")
+    refute has_element?(view, "#{others}-approve")
+  end
+
+  test "the dead render shows a loading text instead of 0 counts", %{conn: conn} do
+    document =
+      conn
+      |> get("/admin/metric_registry/change_suggestions")
+      |> html_response(200)
+      |> LazyHTML.from_document()
+
+    assert document |> LazyHTML.query("#metric_registry_changes_suggestions") |> Enum.empty?()
+    assert document |> LazyHTML.query("[role=tablist]") |> Enum.empty?()
+    assert LazyHTML.text(document) =~ "Loading change requests..."
   end
 end

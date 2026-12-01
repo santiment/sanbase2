@@ -26,8 +26,15 @@ defmodule Sanbase.DataCase do
   setup tags do
     require Sanbase.CaseHelpers
 
-    SanbaseWeb.Graphql.Cache.clear_all()
-    Sanbase.Cache.clear_all()
+    # Async tests get their own namespace in the app-wide caches (empty, so
+    # nothing to clear). Sync tests run alone and clear the shared caches.
+    if tags[:async] do
+      Sanbase.TestCacheScope.start()
+    else
+      SanbaseWeb.Graphql.Cache.clear_all()
+      Sanbase.Cache.clear_all()
+    end
+
     Sanbase.Metric.VersionAlias.clear_cache()
     Sanbase.Price.Validator.clean_state()
 

@@ -111,13 +111,19 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
 
   @impl SanbaseWeb.Graphql.CacheProvider
   def clear_all(cache) do
-    {:ok, _} = Cachex.clear(cache)
+    if clear_everything?(cache) do
+      {:ok, _} = Cachex.clear(cache)
+    else
+      {:ok, stream} = Cachex.stream(cache, Cachex.Query.build(output: :key))
+      for key <- stream, clear_key?(cache, key), do: Cachex.del(cache, key)
+    end
+
     :ok
   end
 
   @impl SanbaseWeb.Graphql.CacheProvider
   def get(cache, key) do
-    case lookup(cache, true_key(key)) do
+    case lookup(cache, true_key(cache, key)) do
       {:hit, value} -> value
       :miss -> nil
     end
@@ -158,14 +164,14 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
         :ok
 
       _ ->
-        put_compressed(cache, true_key(key), value, put_opts(key))
+        put_compressed(cache, true_key(cache, key), value, put_opts(key))
         :ok
     end
   end
 
   @impl SanbaseWeb.Graphql.CacheProvider
   def get_or_store(cache, key, func, cache_modify_middleware) do
-    true_key = true_key(key)
+    true_key = true_key(cache, key)
 
     # The function runs in the caller process (see moduledoc), guarded by a
     # per-key lock. Lock losers do not queue: they poll the cache and return
@@ -282,8 +288,23 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
   defp put_opts({_key, ttl}) when is_integer(ttl), do: [expire: :timer.seconds(ttl)]
   defp put_opts(_key), do: []
 
-  defp true_key({key, ttl}) when is_integer(ttl), do: key
-  defp true_key(key), do: key
+  defp true_key(cache, {key, ttl}) when is_integer(ttl), do: scoped_key(cache, key)
+  defp true_key(cache, key), do: scoped_key(cache, key)
+
+  # In the test build the app-wide :graphql_cache is namespaced per async test,
+  # so concurrent tests cannot read or clear each other's entries. See
+  # Sanbase.TestCacheScope (test/support). Other builds use the key as is.
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp scoped_key(cache, key), do: Sanbase.TestCacheScope.scoped_key(cache, key)
+    defp clear_key?(cache, key), do: Sanbase.TestCacheScope.clear_key?(cache, key)
+
+    defp clear_everything?(cache), do: not Sanbase.TestCacheScope.scoped?(cache)
+  else
+    @compile {:inline, scoped_key: 2, clear_key?: 2, clear_everything?: 1}
+    defp scoped_key(_cache, key), do: key
+    defp clear_key?(_cache, _key), do: true
+    defp clear_everything?(_cache), do: true
+  end
 
   defp compress_value(value) do
     value

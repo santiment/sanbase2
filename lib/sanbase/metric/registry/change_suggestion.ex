@@ -69,19 +69,26 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
   transaction - used when the approver has already checked the change and does
   not need a separate verification step. Not allowed for change requests that
   create a new metric - a new metric always needs to be tested before it is
-  verified.
+  verified. Not allowed when the metric is currently unverified either - it has
+  other applied changes that still need to be tested.
+
+  Approving or declining a request that is no longer pending (e.g. it was handled
+  from another page) returns an error and changes nothing.
   """
   def update_status(id, new_status, opts \\ [])
       when is_integer(id) and new_status in @statuses do
     verify? = Keyword.get(opts, :verify, false) and new_status == "approved"
 
     Ecto.Multi.new()
-    |> Ecto.Multi.run(:get_suggestion, fn _, _ -> by_id(id) end)
-    |> Ecto.Multi.run(:apply_suggestion, fn _, %{get_suggestion: struct} ->
-      maybe_apply_suggestion(struct, new_status)
+    |> Ecto.Multi.run(:get_suggestion, fn _, _ -> lock_by_id(id) end)
+    |> Ecto.Multi.run(:check_pending, fn _, %{get_suggestion: struct} ->
+      check_pending(struct, new_status)
     end)
-    |> Ecto.Multi.run(:maybe_verify, fn _, %{get_suggestion: struct, apply_suggestion: applied} ->
-      maybe_verify(struct, applied, verify?)
+    |> Ecto.Multi.run(:check_verify, fn _, %{get_suggestion: struct} ->
+      check_verify(struct, verify?)
+    end)
+    |> Ecto.Multi.run(:apply_suggestion, fn _, %{get_suggestion: struct} ->
+      maybe_apply_suggestion(struct, new_status, verified: verify?)
     end)
     |> Ecto.Multi.run(:update_status, fn _, %{get_suggestion: struct} ->
       do_update_status(struct, new_status)
@@ -91,7 +98,7 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
   end
 
   defp handle_update_status_result(
-         {:ok, %{get_suggestion: struct, update_status: record, maybe_verify: maybe_struct}}
+         {:ok, %{get_suggestion: struct, update_status: record, apply_suggestion: maybe_struct}}
        ) do
     action_type =
       if struct.metric_registry_id, do: :update_metric_registry, else: :create_metric_registry
@@ -105,7 +112,7 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
 
   def undo(id) do
     Ecto.Multi.new()
-    |> Ecto.Multi.run(:get_suggestion, fn _, _ -> by_id(id) end)
+    |> Ecto.Multi.run(:get_suggestion, fn _, _ -> lock_by_id(id) end)
     |> Ecto.Multi.run(:maybe_apply_suggestions, fn _, %{get_suggestion: struct} ->
       if struct.status == "approved" do
         undo_suggestion(struct)
@@ -128,22 +135,61 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
     end
   end
 
-  defp maybe_apply_suggestion(%__MODULE__{status: "pending_approval"} = struct, "approved"),
-    do: apply_suggestion(struct)
+  defp maybe_apply_suggestion(
+         %__MODULE__{status: "pending_approval"} = struct,
+         "approved",
+         opts
+       ),
+       do: apply_suggestion(struct, opts)
 
-  defp maybe_apply_suggestion(_struct, _new_status), do: {:ok, :noop}
+  defp maybe_apply_suggestion(_struct, _new_status, _opts), do: {:ok, :noop}
 
-  defp maybe_verify(_suggestion, applied, false = _verify?), do: {:ok, applied}
+  # Read the request with a row lock, so two approvals of the same request at the same
+  # time cannot both apply its changes - the second one waits and sees the new status.
+  defp lock_by_id(id) do
+    from(cs in __MODULE__, where: cs.id == ^id, lock: "FOR UPDATE")
+    |> Sanbase.Repo.one()
+    |> case do
+      %__MODULE__{} = record -> {:ok, record}
+      nil -> {:error, "Metric Registry Change Request with id #{id} not found"}
+    end
+  end
 
-  defp maybe_verify(%__MODULE__{metric_registry_id: nil}, _applied, true = _verify?) do
+  # Approving or declining is allowed only while the request is pending. Otherwise a
+  # request already handled from another page would get its status rewritten without
+  # its changes being applied or reverted.
+  defp check_pending(%__MODULE__{status: status}, new_status)
+       when status != "pending_approval" and new_status in ["approved", "declined"] do
+    {:error,
+     "The change request is no longer pending, so nothing was changed. Reload the page to see its current status."}
+  end
+
+  defp check_pending(_suggestion, _new_status), do: {:ok, :pending}
+
+  # Approve & Verify checks. They run before anything is applied, so a refused request
+  # leaves both the metric and the request unchanged.
+  defp check_verify(_suggestion, false = _verify?), do: {:ok, :skip}
+
+  defp check_verify(%__MODULE__{metric_registry_id: nil}, true) do
     {:error,
      "Approve & Verify is not allowed for new metrics. Approve the change and verify the metric after it is tested."}
   end
 
-  defp maybe_verify(_suggestion, %Registry{} = registry, true = _verify?),
-    do: Registry.update_is_verified(registry, true)
+  # Verifying the metric verifies all of its applied changes, not only this one.
+  # If it is unverified, other approved changes are still waiting to be tested.
+  defp check_verify(%__MODULE__{metric_registry_id: id}, true) do
+    case Registry.by_id(id) do
+      {:ok, %Registry{is_verified: true}} ->
+        {:ok, :verifiable}
 
-  defp maybe_verify(_suggestion, applied, true = _verify?), do: {:ok, applied}
+      {:ok, %Registry{}} ->
+        {:error,
+         "Approve & Verify is not allowed while the metric is unverified, because its other changes still need to be tested. Approve the change and verify the metric after it is tested."}
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
 
   defp handle_metric_regisry_action(action_type, maybe_struct) do
     if match?(%Registry{}, maybe_struct) do
@@ -165,7 +211,8 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
   end
 
   defp apply_suggestion(
-         %__MODULE__{status: "pending_approval", metric_registry_id: nil} = suggestion
+         %__MODULE__{status: "pending_approval", metric_registry_id: nil} = suggestion,
+         _opts
        ) do
     changes = decode_changes(suggestion.changes)
     params = changes_to_changeset_params(%Registry{}, changes)
@@ -174,17 +221,17 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
     Registry.create(params, emit_event: false)
   end
 
-  defp apply_suggestion(%__MODULE__{status: "pending_approval"} = suggestion) do
+  defp apply_suggestion(%__MODULE__{status: "pending_approval"} = suggestion, opts) do
     with {:ok, metric_registry} <- Registry.by_id(suggestion.metric_registry_id) do
       changes = decode_changes(suggestion.changes)
-      apply_changes("change_request_approve", suggestion, metric_registry, changes)
+      apply_changes("change_request_approve", suggestion, metric_registry, changes, opts)
     end
   end
 
   defp undo_suggestion(%__MODULE__{status: "approved"} = suggestion) do
     with {:ok, metric_registry} <- Registry.by_id(suggestion.metric_registry_id) do
       changes = decode_changes(suggestion.changes) |> ExAudit.Diff.reverse()
-      apply_changes("change_request_undo", suggestion, metric_registry, changes)
+      apply_changes("change_request_undo", suggestion, metric_registry, changes, [])
     end
   end
 
@@ -192,7 +239,8 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
          change_trigger,
          %__MODULE__{} = suggestion,
          %Registry{} = metric_registry,
-         changes
+         changes,
+         opts
        ) do
     params = changes_to_changeset_params(metric_registry, changes)
     maybe_debug_applying_changes(metric_registry, changes, params, suggestion)
@@ -203,7 +251,12 @@ defmodule Sanbase.Metric.Registry.ChangeSuggestion do
     # only after the DB changes are commited and not from insite the transaction. If the event
     # is emitted from inside the transaction, the event handler can be invoked before the DB
     # changes are commited and this handler will have no effect.
-    case Registry.update(metric_registry, params, emit_event: false) do
+    # `verified: true` keeps the metric verified (Approve & Verify). It is set in the
+    # same update so only one version is recorded - the notifications handler reads
+    # only the last version to detect deprecation changes.
+    update_opts = [emit_event: false, verified: Keyword.get(opts, :verified, false)]
+
+    case Registry.update(metric_registry, params, update_opts) do
       {:ok, updated_metric_registry} ->
         registry_changeset = Registry.changeset(metric_registry, params)
 

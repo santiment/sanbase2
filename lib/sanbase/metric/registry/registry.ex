@@ -271,10 +271,14 @@ defmodule Sanbase.Metric.Registry do
     |> changeset(attrs)
     |> then(fn changeset ->
       if changeset.changes != %{} do
-        # If there is any change, then put the metric in not synced and unverified state
+        # If there is any change, then put the metric in not synced and unverified state.
+        # Pass `verified: true` to keep it verified (Approve & Verify) - this is done in
+        # the same update so only one version is recorded.
         # If you want to change these fields either use mark_as_synced and update_is_verified
         # or work with the changeset directly
-        changeset |> put_change(:sync_status, "not_synced") |> put_change(:is_verified, false)
+        changeset
+        |> put_change(:sync_status, "not_synced")
+        |> put_change(:is_verified, Keyword.get(opts, :verified, false))
       else
         changeset
       end

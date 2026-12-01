@@ -30,6 +30,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
        # Off by default - the Approve & Verify button is shown only after the
        # approver explicitly enables it for the current page visit.
        approve_and_verify_enabled: false,
+       can_apply_change_suggestions?: Permissions.can?(:apply_change_suggestions, roles: roles),
        can_approve_and_verify?:
          Permissions.can?(:apply_change_suggestions, roles: roles) and
            Permissions.can?(:access_verified_status, roles: roles),
@@ -76,11 +77,11 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
           </:col>
           <:action :let={row}>
             <.action_buttons
-              :if={Permissions.can?(:apply_change_suggestions, roles: @current_user_role_names)}
               form={@form}
               row={row}
               current_user={@current_user}
               current_user_role_names={@current_user_role_names}
+              can_apply?={@can_apply_change_suggestions?}
               show_approve_and_verify={@can_approve_and_verify? and @approve_and_verify_enabled}
             />
           </:action>
@@ -118,7 +119,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         },
         socket
       ) do
-    Permissions.can?(:edit_change_suggestion,
+    Permissions.raise_if_cannot(:edit_change_suggestion,
       roles: socket.assigns.current_user_role_names,
       user_email: socket.assigns.current_user.email,
       submitter_email: submitted_by_email
@@ -381,7 +382,9 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
       <input type="hidden" name="change_request_submitter_email" value={@row.submitted_by} />
 
       <%!-- One button per row, same width, and only the buttons that apply to the
-      current status - so nothing moves around between rows. --%>
+      current status - so nothing moves around between rows. Approving, declining
+      and undoing need the approver permission. Submitters can edit their own
+      pending requests without it. --%>
       <%= if @row.status == "pending_approval" do %>
         <AdminSharedComponents.approval_button
           :if={
@@ -395,6 +398,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
           variant="btn-success btn-outline"
         />
         <AdminSharedComponents.approval_button
+          :if={@can_apply?}
           name="action"
           value="approve"
           text="Approve"
@@ -402,6 +406,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
           variant="btn-success"
         />
         <AdminSharedComponents.approval_button
+          :if={@can_apply?}
           name="action"
           value="decline"
           text="Decline"
@@ -424,6 +429,7 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLive do
         />
       <% else %>
         <AdminSharedComponents.approval_button
+          :if={@can_apply?}
           name="action"
           value="undo"
           text={AdminSharedComponents.undo_text(@row.status)}

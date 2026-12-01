@@ -121,4 +121,32 @@ defmodule SanbaseWeb.MetricRegistryChangeSuggestionsLiveTest do
     assert metric.sanbase_min_plan == "max"
     assert metric.is_verified == false
   end
+
+  test "a submitter without the approver role can edit only their own requests", %{
+    suggestion: others_suggestion
+  } do
+    {conn, user} =
+      Sanbase.MetricRegistryHelpers.metric_registry_conn(:role_metric_registry_change_suggester)
+
+    {:ok, metric} = Registry.by_name("volume_usd_5m", "timeseries")
+
+    {:ok, own_suggestion} =
+      ChangeSuggestion.create_change_suggestion(
+        metric,
+        %{"sanbase_min_plan" => "pro"},
+        "My change",
+        user.email
+      )
+
+    {:ok, view, _html} = live(conn, "/admin/metric_registry/change_suggestions")
+
+    own = "#change-request-actions-#{own_suggestion.id}"
+    assert has_element?(view, "#{own} button[value=edit]")
+    refute has_element?(view, "#{own} button[value=approve]")
+    refute has_element?(view, "#{own} button[value=decline]")
+
+    others = "#change-request-actions-#{others_suggestion.id}"
+    refute has_element?(view, "#{others} button[value=edit]")
+    refute has_element?(view, "#{others} button[value=approve]")
+  end
 end

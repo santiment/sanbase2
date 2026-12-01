@@ -18,6 +18,13 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
   # initial load and every filter change send and patch a multi-MB table.
   @page_size 100
 
+  # The filters applied by the summary counters. The counters count with the same
+  # filters, so the number on a counter always matches the list it opens.
+  @quick_filter_presets %{
+    "unverified" => %{"verified" => "no"},
+    "ready_to_sync" => %{"verified" => "yes", "synced" => "no"}
+  }
+
   @impl true
   def mount(_params, _session, socket) do
     roles = socket.assigns.current_user_role_names
@@ -29,6 +36,9 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         show_verified_changes_modal: false,
         show_not_synced_diff: false,
         not_synced_metric_registry: nil,
+        # The metrics are loaded only once the socket is connected. Until then the
+        # counts would all be 0, so they are not shown.
+        loaded?: false,
         metrics: [],
         visible_metrics_ids: [],
         shown_count: 0,
@@ -84,12 +94,15 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         trim_role_prefix="Metric Registry "
       />
       <div class="text-base-content/60 text-sm py-2">
-        <div id="metrics-count">
+        <div :if={@loaded?} id="metrics-count">
           Showing {length(@visible_metrics_ids)} metrics
         </div>
+        <div :if={!@loaded?}>Loading metrics...</div>
       </div>
       <.summary
+        :if={@loaded?}
         metrics={@metrics}
+        verified_metrics_updates_map={@verified_metrics_updates_map}
         pending_change_requests={@pending_change_requests}
         show_verification_counts={@can_access_verified_status? and @can_access_sync_status?}
       />
@@ -193,40 +206,39 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
 
   @impl true
   def handle_event("apply_filters", params, socket) do
-    visible_metrics_ids =
-      apply_filters(socket.assigns.metrics, params)
-      |> Enum.map(& &1.id)
+    # The tri-state chips are not form inputs - their state is kept only in @filter.
+    # Take it from there, so a form change sent right after a chip click (before the
+    # page is patched) cannot reset the chip.
+    chip_names = Enum.map(tri_state_filters(), &elem(&1, 0))
 
-    {:noreply,
-     socket
-     |> assign(filter: params, sort_by: Map.get(params, "sort_by", socket.assigns.sort_by))
-     |> show_metrics(visible_metrics_ids)}
+    filter =
+      params
+      |> Map.drop(chip_names)
+      |> Map.merge(Map.take(socket.assigns.filter, chip_names))
+
+    {:noreply, filter_metrics(socket, filter)}
   end
 
   # The summary counters at the top apply a preset filter. Other filters are
   # cleared so the count on the counter matches the rows shown.
   def handle_event("quick_filter", %{"preset" => preset}, socket)
-      when preset in ["unverified", "ready_to_sync"] do
-    preset_filter =
-      case preset do
-        "unverified" -> %{"verified" => "no"}
-        "ready_to_sync" -> %{"verified" => "yes", "synced" => "no"}
-      end
+      when is_map_key(@quick_filter_presets, preset) do
+    filter = Map.put(@quick_filter_presets[preset], "sort_by", socket.assigns.sort_by)
 
-    handle_event(
-      "apply_filters",
-      Map.put(preset_filter, "sort_by", socket.assigns.sort_by),
-      socket
-    )
+    {:noreply, filter_metrics(socket, filter)}
   end
 
-  def handle_event("cycle_filter", %{"name" => name}, socket)
-      when name in ["deprecated", "verified", "synced", "has_docs"] do
+  def handle_event("cycle_filter", %{"name" => name}, socket) do
+    true = Enum.any?(tri_state_filters(), fn {filter_name, _, _, _} -> filter_name == name end)
     next = %{"" => "yes", "yes" => "no", "no" => ""}
     current = Map.get(socket.assigns.filter, name, "")
-    filter = Map.put(socket.assigns.filter, name, Map.get(next, current, ""))
 
-    handle_event("apply_filters", Map.put_new(filter, "sort_by", socket.assigns.sort_by), socket)
+    filter =
+      socket.assigns.filter
+      |> Map.put(name, Map.get(next, current, ""))
+      |> Map.put_new("sort_by", socket.assigns.sort_by)
+
+    {:noreply, filter_metrics(socket, filter)}
   end
 
   def handle_event("load_more", _params, socket) do
@@ -278,16 +290,22 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     )
 
     changed_ids = socket.assigns.changed_metrics_ids
-    errors = persist_verified_changes(socket.assigns)
+    {saved, errors} = persist_verified_changes(socket.assigns)
 
-    # The metrics in memory already hold the new values. Revert the ones that failed
-    # to be written so the table does not show a state that is not in the DB.
+    # The metrics in memory hold the staged values. Put the saved records in their
+    # place (they also carry the new updated_at) and revert the ones that failed to be
+    # written, so the table does not show a state that is not in the DB.
     failed_original_values = Enum.map(errors, fn {id, old, _error} -> {id, old} end)
+
+    metrics =
+      socket.assigns.metrics
+      |> replace_metrics(saved)
+      |> put_is_verified(failed_original_values)
 
     socket =
       socket
       |> assign(
-        metrics: put_is_verified(socket.assigns.metrics, failed_original_values),
+        metrics: metrics,
         changed_metrics_ids: [],
         verified_metrics_updates_map: %{},
         show_verified_changes_modal: false
@@ -297,26 +315,36 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     {:noreply, put_verified_changes_flash(socket, length(changed_ids), errors)}
   end
 
-  # Writes the staged verified statuses to the DB. Returns the failed ones as
-  # {id, old_is_verified, error} tuples.
+  # Writes the staged verified statuses to the DB. Returns the saved records and the
+  # failed ones as {id, old_is_verified, error} tuples.
   defp persist_verified_changes(%{
          metrics: metrics,
          changed_metrics_ids: changed_ids,
          verified_metrics_updates_map: updates_map
        }) do
-    metrics
-    |> metrics_by_ids(changed_ids)
-    |> Enum.flat_map(fn metric ->
-      %{old: old, new: new} = Map.fetch!(updates_map, metric.id)
+    {saved, errors} =
+      metrics
+      |> metrics_by_ids(changed_ids)
+      |> Enum.reduce({[], []}, fn metric, {saved, errors} ->
+        %{old: old, new: new} = Map.fetch!(updates_map, metric.id)
 
-      # Explicitly put the old is_verified status in the first argument otherwise Ecto
-      # will decide that the value does not change and will not mutate the DB.
-      # Put the old is_verified here so after a few toggles we still know how it started
-      case Sanbase.Metric.Registry.update_is_verified(%{metric | is_verified: old}, new) do
-        {:ok, _} -> []
-        {:error, error} -> [{metric.id, old, error}]
-      end
-    end)
+        # Explicitly put the old is_verified status in the first argument otherwise Ecto
+        # will decide that the value does not change and will not mutate the DB.
+        # Put the old is_verified here so after a few toggles we still know how it started
+        case Sanbase.Metric.Registry.update_is_verified(%{metric | is_verified: old}, new) do
+          {:ok, updated} -> {[updated | saved], errors}
+          {:error, error} -> {saved, [{metric.id, old, error} | errors]}
+        end
+      end)
+
+    {saved, Enum.reverse(errors)}
+  end
+
+  defp replace_metrics(metrics, []), do: metrics
+
+  defp replace_metrics(metrics, updated) do
+    updated_by_id = Map.new(updated, &{&1.id, &1})
+    Enum.map(metrics, &Map.get(updated_by_id, &1.id, &1))
   end
 
   defp put_verified_changes_flash(socket, changed_count, []) do
@@ -356,6 +384,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
 
     socket
     |> assign(
+      loaded?: true,
       metrics: metrics,
       metric_ids_with_changes: metric_ids_with_changes,
       pending_change_requests: ChangeSuggestion.pending_counts_by_metric_registry_id(),
@@ -364,9 +393,22 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     |> show_metrics(Enum.map(metrics, & &1.id))
   end
 
-  # Reset the stream to the first page of the given (already filtered and sorted) ids
-  defp show_metrics(socket, visible_metrics_ids) do
-    first_page_ids = Enum.take(visible_metrics_ids, @page_size)
+  # Apply the filters to the saved values and show the first page of the result
+  defp filter_metrics(socket, filter) do
+    visible_metrics_ids =
+      socket.assigns
+      |> saved_metrics()
+      |> apply_filters(filter)
+      |> Enum.map(& &1.id)
+
+    socket
+    |> assign(filter: filter, sort_by: Map.get(filter, "sort_by", socket.assigns.sort_by))
+    |> show_metrics(visible_metrics_ids)
+  end
+
+  # Reset the stream to the first page(s) of the given (already filtered and sorted) ids
+  defp show_metrics(socket, visible_metrics_ids, count \\ @page_size) do
+    first_page_ids = Enum.take(visible_metrics_ids, count)
 
     socket
     |> assign(visible_metrics_ids: visible_metrics_ids, shown_count: length(first_page_ids))
@@ -378,14 +420,25 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
   # Verified = yes) is removed. Toggling alone does not do this - a staged row
   # stays visible so the toggle can be reverted before it is saved.
   defp reapply_filters_after_save(socket, changed_ids) do
-    %{metrics: metrics, filter: filter, visible_metrics_ids: visible_ids} = socket.assigns
-    new_visible_ids = metrics |> apply_filters(filter) |> Enum.map(& &1.id)
+    %{filter: filter, visible_metrics_ids: visible_ids, shown_count: shown_count} =
+      socket.assigns
+
+    new_visible_ids =
+      socket.assigns |> saved_metrics() |> apply_filters(filter) |> Enum.map(& &1.id)
 
     if new_visible_ids == visible_ids do
       refresh_rows(socket, changed_ids)
     else
-      show_metrics(socket, new_visible_ids)
+      # Keep the already loaded pages, so the table does not jump back to the top
+      show_metrics(socket, new_visible_ids, max(shown_count, @page_size))
     end
+  end
+
+  # The metrics as stored in the DB, without the staged (not yet confirmed) verified
+  # status changes. Filters and counters use them, so toggling a row does not hide it
+  # or change the counters before the change is saved.
+  defp saved_metrics(%{metrics: metrics, verified_metrics_updates_map: updates_map}) do
+    put_is_verified(metrics, Enum.map(updates_map, fn {id, %{old: old}} -> {id, old} end))
   end
 
   # Re-render only the rows that are currently in the DOM. Inserting a row that is
@@ -578,16 +631,20 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
   end
 
   attr :metrics, :list, required: true
+  attr :verified_metrics_updates_map, :map, required: true
   attr :pending_change_requests, :map, required: true
   attr :show_verification_counts, :boolean, required: true
 
   # Counters of what is left to do. The verification ones apply a filter on click,
-  # the change requests one leads to the change requests page.
+  # the change requests one leads to the change requests page. They count the saved
+  # values, not the staged toggles, with the same filters the counters apply.
   defp summary(assigns) do
+    metrics = saved_metrics(assigns)
+
     assigns =
       assign(assigns,
-        unverified_count: Enum.count(assigns.metrics, &(&1.is_verified == false)),
-        ready_to_sync_count: Enum.count(assigns.metrics, &ready_to_sync?/1),
+        unverified_count: preset_count(metrics, "unverified"),
+        ready_to_sync_count: preset_count(metrics, "ready_to_sync"),
         pending_change_requests_count:
           assigns.pending_change_requests |> Map.values() |> Enum.sum()
       )
@@ -620,7 +677,8 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         title="Open the change requests"
         class="badge badge-soft badge-warning gap-1 hover:brightness-95"
       >
-        <span class="font-bold">{@pending_change_requests_count}</span> pending change requests
+        <span class="font-bold">{@pending_change_requests_count}</span>
+        pending change {if(@pending_change_requests_count == 1, do: "request", else: "requests")}
       </.link>
     </div>
     """
@@ -635,7 +693,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
       navigate={~p"/admin/metric_registry/change_suggestions"}
       class="badge badge-xs badge-warning badge-soft mt-1 whitespace-nowrap"
     >
-      {@count} pending change {if @count == 1, do: "request", else: "requests"}
+      {@count} pending change {if(@count == 1, do: "request", else: "requests")}
     </.link>
     """
   end
@@ -780,7 +838,12 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
 
     ~H"""
     <div>
-      <form id="metric-registry-filters" phx-change="apply_filters" class="flex flex-col mb-4">
+      <form
+        id="metric-registry-filters"
+        phx-change="apply_filters"
+        phx-submit="apply_filters"
+        class="flex flex-col mb-4"
+      >
         <div>
           <span class="text-sm font-semibold leading-6 text-base-content">Filters</span>
           <div class="flex flex-col flex-wrap space-y-2 items-start md:flex-row md:items-center md:gap-x-2 md:space-y-0">
@@ -820,28 +883,11 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
           </div>
           <div class="flex flex-wrap items-center gap-2 mt-3">
             <.tri_state_filter
-              name="deprecated"
-              label="Deprecated"
-              negated_label="Not deprecated"
-              value={@filter["deprecated"]}
-            />
-            <.tri_state_filter
-              name="verified"
-              label="Verified"
-              negated_label="Unverified"
-              value={@filter["verified"]}
-            />
-            <.tri_state_filter
-              name="synced"
-              label="Synced"
-              negated_label="Not synced"
-              value={@filter["synced"]}
-            />
-            <.tri_state_filter
-              name="has_docs"
-              label="Has docs"
-              negated_label="Without docs"
-              value={@filter["has_docs"]}
+              :for={{name, label, negated_label, _predicate} <- tri_state_filters()}
+              name={name}
+              label={label}
+              negated_label={negated_label}
+              value={@filter[name]}
             />
           </div>
         </div>
@@ -904,12 +950,15 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
 
   defp filter_select(assigns) do
     ~H"""
-    <select id={"filter-#{@name}"} name={@name} class="select select-bordered select-sm w-44">
-      <option value="">{@prompt}</option>
-      <option :for={{label, value} <- @options} value={value} selected={@value == value}>
-        {label}
-      </option>
-    </select>
+    <.input
+      type="select"
+      id={"filter-#{@name}"}
+      name={@name}
+      value={@value}
+      prompt={@prompt}
+      options={@options}
+      outer_div_class="w-44 mb-0 py-0"
+    />
     """
   end
 
@@ -918,17 +967,16 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
   attr :negated_label, :string, required: true, doc: "Shown for 'no', e.g. Unverified"
   attr :value, :string, default: nil
 
-  # A chip that cycles any -> yes -> no on click. The value is kept in a hidden
-  # input, so it is sent with the filters form like any other input.
+  # A chip that cycles any -> yes -> no on click. Its value is kept only in @filter
+  # on the server, not in a form input - see the apply_filters handler.
   defp tri_state_filter(assigns) do
     assigns = assign(assigns, :value, assigns.value || "")
 
     ~H"""
-    <input type="hidden" name={@name} value={@value} />
     <button
       type="button"
       id={"filter-#{@name}"}
-      data-state={if @value == "", do: "any", else: @value}
+      data-state={if(@value == "", do: "any", else: @value)}
       phx-click={JS.push("cycle_filter", value: %{name: @name})}
       title="Click to switch between: any, yes, no"
       class={[
@@ -938,7 +986,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     >
       <.icon :if={@value == "yes"} name="hero-check" class="size-3" />
       <.icon :if={@value == "no"} name="hero-x-mark" class="size-3" />
-      {if @value == "no", do: @negated_label, else: @label}
+      {if(@value == "no", do: @negated_label, else: @label)}
     </button>
     """
   end
@@ -950,17 +998,28 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     do: "badge-ghost text-base-content/60 hover:text-base-content hover:bg-base-300"
 
   defp apply_filters(metrics, filters) do
-    metrics
-    |> maybe_apply_filter(:match_metric, filters)
+    tri_state_filtered =
+      Enum.reduce(tri_state_filters(), metrics, fn {name, _, _, predicate}, acc ->
+        filter_tri_state(acc, filters, name, predicate)
+      end)
+
+    tri_state_filtered
+    |> filter_by_name(filters)
     |> filter_by_value(filters, :status)
     |> filter_by_value(filters, :access)
     |> filter_by_value(filters, :sanbase_min_plan)
     |> filter_by_value(filters, :sanapi_min_plan)
-    |> filter_tri_state(filters, "deprecated", &deprecated?/1)
-    |> filter_tri_state(filters, "verified", &(&1.is_verified == true))
-    |> filter_tri_state(filters, "synced", &(&1.sync_status == "synced"))
-    |> filter_tri_state(filters, "has_docs", &(&1.docs != []))
-    |> maybe_apply_filter(:sort_by, filters)
+    |> sort_metrics(filters)
+  end
+
+  # The Any / Yes / No filter chips: {name, label, label when "no", predicate for "yes"}
+  defp tri_state_filters() do
+    [
+      {"deprecated", "Deprecated", "Not deprecated", &deprecated?/1},
+      {"verified", "Verified", "Unverified", &(&1.is_verified == true)},
+      {"synced", "Synced", "Not synced", &(&1.sync_status == "synced")},
+      {"has_docs", "Has docs", "Without docs", &(&1.docs != [])}
+    ]
   end
 
   # Keep the metrics whose field equals the selected value. "" means any value.
@@ -986,11 +1045,10 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
          DateTime.before?(metric.hard_deprecate_after, DateTime.utc_now()))
   end
 
-  defp ready_to_sync?(metric),
-    do: metric.is_verified == true and metric.sync_status == "not_synced"
+  defp preset_count(metrics, preset),
+    do: metrics |> apply_filters(@quick_filter_presets[preset]) |> length()
 
-  defp maybe_apply_filter(metrics, :match_metric, %{"match_metric" => query})
-       when query != "" do
+  defp filter_by_name(metrics, %{"match_metric" => query}) when query != "" do
     query = String.downcase(query)
     query_parts = String.split(query)
 
@@ -1005,7 +1063,9 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     |> Enum.sort_by(&String.jaro_distance(query, &1.metric), :desc)
   end
 
-  defp maybe_apply_filter(metrics, :sort_by, %{"sort_by" => sort_by}) do
+  defp filter_by_name(metrics, _filters), do: metrics
+
+  defp sort_metrics(metrics, %{"sort_by" => sort_by}) do
     case sort_by do
       "ID ↑" -> Enum.sort_by(metrics, & &1.id, :asc)
       "ID ↓" -> Enum.sort_by(metrics, & &1.id, :desc)
@@ -1018,7 +1078,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     end
   end
 
-  defp maybe_apply_filter(metrics, _, _), do: metrics
+  defp sort_metrics(metrics, _filters), do: metrics
 
   # Returns the metrics with the given ids, in the order of the ids
   defp metrics_by_ids(_metrics, []), do: []

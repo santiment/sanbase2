@@ -3,13 +3,9 @@
 
 {:ok, _} = Finch.start_link(name: Anubis.Finch, pools: %{default: [size: 15]})
 
-# TEST_MAX_CASES overrides how many test modules run at once (e.g. to measure CI
-# partitions that share one machine's CPU).
-max_cases =
-  case System.get_env("TEST_MAX_CASES") do
-    nil -> System.schedulers_online() * 2
-    value -> String.to_integer(value)
-  end
+# How many async test modules run at once: derived from the Repo pool size
+# (TEST_POOL_SIZE) in config/test.exs, one connection per running module.
+max_cases = Application.fetch_env!(:sanbase, :test_max_cases)
 
 # capture_log: logs a test emits are printed only when that test fails, so expected
 # errors (a stubbed service being down, retries, ...) do not flood the output. Only

@@ -11,8 +11,8 @@ defmodule Sanbase.MCP.Server do
   alias Sanbase.MCP.{Auth, Restrictions, ToolInvocation}
   alias Sanbase.RequestContext
 
-  require Logger
-
+  # `use Anubis.Server` already requires Logger in the test build, not in others
+  require Logger, warn: false
   @banned_message "Your account is banned from the Santiment MCP server. Contact support."
 
   @impl true

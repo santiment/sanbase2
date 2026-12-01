@@ -35,16 +35,18 @@ defmodule Sanbase.Metric.VersionAlias do
   # before the change, so it does not store them - see `load_aliases/0`.
   @generation_key {__MODULE__, :generation}
 
-  # In the test build each async test gets its own copy of the cached rows, so it
+  # In the test build each async test keeps its own copy of the cached rows, so it
   # never reads aliases loaded from another test's sandbox. See
-  # Sanbase.TestCacheScope (test/support).
+  # Sanbase.TestCacheScope (test/support). Other builds use :persistent_term.
   if Application.compile_env(:sanbase, :env) == :test do
-    defp term_key(), do: Sanbase.TestCacheScope.scoped_term_key(@term_key)
-    defp generation_key(), do: Sanbase.TestCacheScope.scoped_term_key(@generation_key)
+    defp term_get(key, default), do: Sanbase.TestCacheScope.term_get(key, default)
+    defp term_put(key, value), do: Sanbase.TestCacheScope.term_put(key, value)
+    defp term_erase(key), do: Sanbase.TestCacheScope.term_erase(key)
   else
-    @compile {:inline, term_key: 0, generation_key: 0}
-    defp term_key(), do: @term_key
-    defp generation_key(), do: @generation_key
+    @compile {:inline, term_get: 2, term_put: 2, term_erase: 1}
+    defp term_get(key, default), do: :persistent_term.get(key, default)
+    defp term_put(key, value), do: :persistent_term.put(key, value)
+    defp term_erase(key), do: :persistent_term.erase(key)
   end
 
   @scopes ["global", "github", "social"]
@@ -132,8 +134,8 @@ defmodule Sanbase.Metric.VersionAlias do
   @doc false
   # The generation changes before the erase, so a load running across them sees it.
   def clear_local_cache() do
-    :persistent_term.put(generation_key(), make_ref())
-    :persistent_term.erase(term_key())
+    term_put(@generation_key, make_ref())
+    term_erase(@term_key)
     :ok
   end
 
@@ -314,7 +316,7 @@ defmodule Sanbase.Metric.VersionAlias do
 
   defp aliases(scope) do
     aliases_by_scope =
-      case :persistent_term.get(term_key(), :undefined) do
+      case term_get(@term_key, :undefined) do
         :undefined -> load_aliases()
         aliases_by_scope -> aliases_by_scope
       end
@@ -325,7 +327,7 @@ defmodule Sanbase.Metric.VersionAlias do
   # Nothing is stored on failure, so the next read retries. Nothing is stored either
   # when a clear ran during the load: the rows may predate the change it was for.
   defp load_aliases() do
-    generation = :persistent_term.get(generation_key(), nil)
+    generation = term_get(@generation_key, nil)
 
     rows_by_scope =
       Repo.all(from(a in __MODULE__, where: a.scope in ^@scopes, preload: :plan_access))
@@ -339,13 +341,13 @@ defmodule Sanbase.Metric.VersionAlias do
         scope -> {scope, index(global_rows ++ Map.get(rows_by_scope, scope, []))}
       end)
 
-    if :persistent_term.get(generation_key(), nil) == generation do
-      :persistent_term.put(term_key(), aliases_by_scope)
+    if term_get(@generation_key, nil) == generation do
+      term_put(@term_key, aliases_by_scope)
 
       # A clear changes the generation before it erases, so one that ran between the
       # check and the put is seen here - drop what may be stale.
-      if :persistent_term.get(generation_key(), nil) != generation,
-        do: :persistent_term.erase(term_key())
+      if term_get(@generation_key, nil) != generation,
+        do: term_erase(@term_key)
     end
 
     aliases_by_scope

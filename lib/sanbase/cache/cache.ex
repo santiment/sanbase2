@@ -55,9 +55,8 @@ defmodule Sanbase.Cache do
 
   def clear_all(cache) do
     cache
-    |> ConCache.ets()
-    |> :ets.tab2list()
-    |> Enum.each(fn {key, _} -> if clear_key?(cache, key), do: ConCache.delete(cache, key) end)
+    |> keys_to_clear()
+    |> Enum.each(&ConCache.delete(cache, &1))
   end
 
   @impl Sanbase.Cache.Behaviour
@@ -178,10 +177,22 @@ defmodule Sanbase.Cache do
   # Sanbase.TestCacheScope (test/support). Other builds use the key as is.
   if Application.compile_env(:sanbase, :env) == :test do
     defp scoped_key(cache, key), do: Sanbase.TestCacheScope.scoped_key(cache, key)
-    defp clear_key?(cache, key), do: Sanbase.TestCacheScope.clear_key?(cache, key)
+
+    defp keys_to_clear(cache) do
+      if Sanbase.TestCacheScope.scoped?(cache),
+        do: Sanbase.TestCacheScope.scoped_keys(cache, :con_cache),
+        else: all_keys(cache)
+    end
   else
-    @compile {:inline, scoped_key: 2, clear_key?: 2}
+    @compile {:inline, scoped_key: 2, keys_to_clear: 1}
     defp scoped_key(_cache, key), do: key
-    defp clear_key?(_cache, _key), do: true
+    defp keys_to_clear(cache), do: all_keys(cache)
+  end
+
+  defp all_keys(cache) do
+    cache
+    |> ConCache.ets()
+    |> :ets.tab2list()
+    |> Enum.map(fn {key, _} -> key end)
   end
 end

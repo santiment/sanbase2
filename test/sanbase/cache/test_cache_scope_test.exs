@@ -78,12 +78,36 @@ defmodule Sanbase.TestCacheScopeTest do
     assert TestCacheScope.scoped?(:sanbase_cache)
   end
 
-  test "persistent_term keys are scoped per test", %{scope: scope} do
-    assert TestCacheScope.scoped_term_key(:some_term) == {TestCacheScope, scope, :some_term}
+  test "term storage is per test and falls back to :persistent_term outside tests", %{
+    key: key
+  } do
+    term_key = {__MODULE__, key}
 
-    other = in_other_scope(fn -> TestCacheScope.scoped_term_key(:some_term) end)
-    refute other == TestCacheScope.scoped_term_key(:some_term)
+    :ok = TestCacheScope.term_put(term_key, :mine)
+    assert TestCacheScope.term_get(term_key, :none) == :mine
+    assert in_other_scope(fn -> TestCacheScope.term_get(term_key, :none) end) == :none
 
-    assert in_unowned_process(fn -> TestCacheScope.scoped_term_key(:some_term) end) == :some_term
+    # Unowned processes use the real :persistent_term, which this test never wrote
+    assert in_unowned_process(fn -> TestCacheScope.term_get(term_key, :none) end) == :none
+    assert :persistent_term.get(term_key, :none) == :none
+
+    TestCacheScope.term_erase(term_key)
+    assert TestCacheScope.term_get(term_key, :none) == :none
+  end
+
+  test "a scoped clear_all removes only this test's keys", %{key: key, scope: scope} do
+    Sanbase.Cache.store(key, :mine)
+    in_other_scope(fn -> Sanbase.Cache.store(key, :theirs) end)
+
+    # The stored keys, wrapped in this test's scope
+    assert TestCacheScope.scoped_keys(:sanbase_cache, :con_cache) == [
+             {TestCacheScope, scope, key}
+           ]
+
+    Sanbase.Cache.clear_all()
+    assert TestCacheScope.scoped_keys(:sanbase_cache, :con_cache) == []
+
+    SanbaseWeb.Graphql.Cache.store(key, {:ok, :mine})
+    assert TestCacheScope.scoped_keys(:graphql_cache, :cachex) == [{TestCacheScope, scope, key}]
   end
 end

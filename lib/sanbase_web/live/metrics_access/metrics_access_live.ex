@@ -1,8 +1,9 @@
 defmodule SanbaseWeb.MetricsAccessLive do
   @moduledoc """
   Public page: which metrics each plan includes, and how much of their data, in
-  Sanbase and through the API. Two views: one plan across both channels, or every
-  plan side by side in one channel.
+  Sanbase and through the API. Three views: one plan across both channels, every
+  plan side by side in one channel, or two plans in one channel with what the
+  second changes over the first (`SanbaseWeb.MetricsAccessDiff`).
 
   The rows are never kept in the socket - every visitor would hold a copy. They
   are read from `PlanMetricAccess.rows/0` (cached) whenever the list is built, and
@@ -14,6 +15,7 @@ defmodule SanbaseWeb.MetricsAccessLive do
   import SanbaseWeb.MetricsAccessComponents
 
   alias Sanbase.Billing.Plan.PlanMetricAccess
+  alias SanbaseWeb.MetricsAccessDiff
   alias SanbaseWeb.MetricsAccessFormat
   alias SanbaseWeb.MetricsAccessList
 
@@ -81,6 +83,18 @@ defmodule SanbaseWeb.MetricsAccessLive do
     assign(socket,
       unit: unit,
       plan: Enum.find(plans, &(&1.key == filter.plan)),
+      from_plan: Enum.find(plans, &(&1.key == filter.from)),
+      to_plan: Enum.find(plans, &(&1.key == filter.to)),
+      pair_form: to_form(%{"from" => filter.from, "to" => filter.to}),
+      diff_summary:
+        filter.view == :diff &&
+          MetricsAccessDiff.summary(list.included_rows, filter.from, filter.to, filter.channel),
+      other_channel: other_channel(filter.channel),
+      other_parts:
+        if(filter.view == :diff,
+          do: other_channel_parts(list.included_rows, filter, socket.assigns),
+          else: []
+        ),
       counts: channel_counts(list.included_rows, filter.plan),
       plan_counts: plan_counts(list.included_rows, filter.channel),
       categories: categories,
@@ -164,6 +178,31 @@ defmodule SanbaseWeb.MetricsAccessLive do
     patch(socket, %{filter | locked: if(filter.locked == :show, do: :hide, else: :show)})
   end
 
+  def handle_event("toggle_changes", _params, socket) do
+    filter = socket.assigns.filter
+    patch(socket, %{filter | changes: if(filter.changes == :only, do: :all, else: :only)})
+  end
+
+  # The slim bar's plan select (the plan view). An unknown plan changes nothing.
+  def handle_event("plan", %{"plan" => plan}, socket) do
+    if Enum.any?(socket.assigns.plans, &(&1.key == plan)),
+      do: patch(socket, %{socket.assigns.filter | plan: plan}),
+      else: {:noreply, socket}
+  end
+
+  # The diff view's From / To selects. An unknown plan keeps the current one.
+  def handle_event("pair", params, socket) do
+    filter = socket.assigns.filter
+    keys = Enum.map(socket.assigns.plans, & &1.key)
+    pick = fn param, current -> if param in keys, do: param, else: current end
+
+    patch(socket, %{
+      filter
+      | from: pick.(params["from"], filter.from),
+        to: pick.(params["to"], filter.to)
+    })
+  end
+
   defp patch(socket, filter),
     do: {:noreply, push_patch(socket, to: path(filter), replace: true)}
 
@@ -185,7 +224,8 @@ defmodule SanbaseWeb.MetricsAccessLive do
         </p>
       </header>
 
-      <%!-- A direct child of the page, so it stays stuck for the whole page. --%>
+      <%!-- The plan bar scrolls with the page; the slim bar after it is a direct
+           child of the page, so it stays stuck for the whole page. --%>
       <.plan_bar
         plans={@plans}
         view={@filter.view}
@@ -193,7 +233,24 @@ defmodule SanbaseWeb.MetricsAccessLive do
         channel={@filter.channel}
         plan_path={&path(%{@filter | view: :plan, plan: &1})}
         compare_path={path(%{@filter | view: :compare})}
+        diff_path={path(%{@filter | view: :diff})}
         channel_path={&path(%{@filter | channel: &1})}
+        plan_form={to_form(%{"plan" => @filter.plan})}
+        pair_form={@pair_form}
+        swap_path={path(%{@filter | from: @filter.to, to: @filter.from})}
+      />
+
+      <.compact_bar
+        view={@filter.view}
+        plan={@plan}
+        from={@from_plan}
+        to={@to_plan}
+        channel={@filter.channel}
+        channel_path={&path(%{@filter | channel: &1})}
+        plans={@plans}
+        plan_form={to_form(%{"plan" => @filter.plan})}
+        pair_form={@pair_form}
+        swap_path={path(%{@filter | from: @filter.to, to: @filter.from})}
       />
 
       <section
@@ -316,6 +373,11 @@ defmodule SanbaseWeb.MetricsAccessLive do
                 Show locked
               </.switch>
             </div>
+            <div :if={@filter.view == :diff} class="sm:ml-auto">
+              <.switch id="only-changes" checked={@filter.changes == :only} event="toggle_changes">
+                Only differences
+              </.switch>
+            </div>
           </div>
         </div>
       </section>
@@ -328,6 +390,32 @@ defmodule SanbaseWeb.MetricsAccessLive do
           matching={@filter.q != "" or not is_nil(@filter.category)}
           api_limits={@api_limits[@filter.plan]}
         />
+      </div>
+
+      <div :if={@filter.view == :diff} class="mt-4">
+        <.diff_summary
+          summary={@diff_summary}
+          from={@from_plan}
+          to={@to_plan}
+          from_limits={@api_limits[@filter.from]}
+          to_limits={@api_limits[@filter.to]}
+          channel={@filter.channel}
+          changes={@filter.changes}
+          show_same_path={path(%{@filter | changes: :all})}
+          unit={@unit}
+          matching={@filter.q != "" or not is_nil(@filter.category)}
+        />
+        <div :if={@total > 0} class="mt-3">
+          <.other_channel_note
+            id="other-channel"
+            channel={@other_channel}
+            from={@from_plan}
+            to={@to_plan}
+            upgrade?={upgrade?(@filter)}
+            parts={@other_parts}
+            path={path(%{@filter | channel: @other_channel})}
+          />
+        </div>
       </div>
 
       <div
@@ -401,7 +489,7 @@ defmodule SanbaseWeb.MetricsAccessLive do
                md), so it never scrolls sideways and its header can stick. --%>
           <div class={[
             "overflow-x-auto md:overflow-visible",
-            @filter.view == :plan && "max-md:overflow-visible"
+            @filter.view in [:plan, :diff] && "max-md:overflow-visible"
           ]}>
             <table
               :if={@filter.view == :plan}
@@ -559,11 +647,85 @@ defmodule SanbaseWeb.MetricsAccessLive do
                 />
               </tbody>
             </table>
+
+            <table
+              :if={@filter.view == :diff}
+              id="diff-table"
+              class="w-full table-fixed text-left"
+            >
+              <%!-- Below md, like the plan table: three columns (metric, From,
+                   To), no sideways scroll; the arrow and What changes columns
+                   are hidden and the change chips go under the metric name. --%>
+              <colgroup>
+                <col />
+                <col class="max-md:w-[72px] md:w-[112px] lg:w-[136px]" />
+                <%!-- Zero wide below md, where their cells are emptied (not
+                     hidden: a hidden cell frees its slot and the next cell
+                     moves into this column). --%>
+                <col class="max-md:w-0 md:w-8" />
+                <col class="max-md:w-[80px] md:w-[112px] lg:w-[136px]" />
+                <col class="max-md:w-0 md:w-[176px] lg:w-[232px]" />
+              </colgroup>
+              <thead class={[
+                sticky_thead(),
+                "max-md:sticky max-md:top-[calc(var(--plan-bar-h,5.5rem)_+_env(safe-area-inset-top,0px)_-_1px)] max-md:z-20"
+              ]}>
+                <.caption_row colspan={5} today={@today}>
+                  {@from_plan.label} → {@to_plan.label}
+                  {if @filter.channel == :api, do: "via the", else: "in the"}
+                  <.channel_word channel={@filter.channel} />
+                  {if @filter.channel == :sanbase, do: " web app"}
+                </.caption_row>
+                <tr>
+                  <th
+                    id="th-metric"
+                    scope="col"
+                    aria-sort={aria_sort(@filter, :metric)}
+                    class={["px-3 py-2 align-bottom font-medium md:px-4", header_cell()]}
+                  >
+                    <.sort_link
+                      id="sort-metric"
+                      path={path(MetricsAccessList.sorted_by(@filter, :metric))}
+                      dir={sort_dir(@filter, :metric)}
+                    >
+                      Metric
+                    </.sort_link>
+                  </th>
+                  <.diff_plan_header side={:from} plan={@from_plan} filter={@filter} />
+                  <%!-- Over the arrow column. --%>
+                  <th aria-hidden="true" class={["max-md:p-0", header_cell()]}></th>
+                  <.diff_plan_header side={:to} plan={@to_plan} filter={@filter} />
+                  <th
+                    id="th-what-changes"
+                    scope="col"
+                    class={["px-3 py-2 align-bottom font-medium max-md:p-0 md:px-4", header_cell()]}
+                  >
+                    <span class="max-md:sr-only">What changes</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody id="diff-metric-rows" phx-update="stream">
+                <.diff_row
+                  :for={{_dom_id, item} <- @streams.rows}
+                  item={item}
+                  dates={@filter.dates}
+                  today={@today}
+                />
+              </tbody>
+            </table>
           </div>
 
           <div :if={@total == 0} id="metric-empty" class="px-6 py-12 text-center">
             <p class="text-sm text-base-content/70">
               <%= cond do %>
+                <% @filter.view == :diff and @filter.from == @filter.to -> %>
+                  Pick two different plans to see what changes.
+                <% @filter.view == :diff and @filter.changes == :only and @filter.q == "" -> %>
+                  <span class="text-base leading-8 text-base-content">
+                    {@to_plan.label} gives every metric{if @filter.category,
+                      do: " in this category"} the same access as {@from_plan.label}
+                    <.channel_badge id="empty-channel" channel={@filter.channel} />.
+                  </span>
                 <% @filter.q != "" -> %>
                   No metric matches “{@filter.q}”. Search looks at technical and display names.
                 <% @chips != [] -> %>
@@ -580,6 +742,25 @@ defmodule SanbaseWeb.MetricsAccessLive do
             >
               Clear filters
             </.link>
+            <.link
+              :if={@filter.view == :diff and @filter.changes == :only and @filter.from != @filter.to}
+              id="empty-show-all"
+              patch={path(%{@filter | changes: :all})}
+              class="mt-3 ml-4 inline-block text-sm font-medium text-primary hover:underline"
+            >
+              Show all metrics
+            </.link>
+            <div :if={@filter.view == :diff} class="mx-auto mt-6 max-w-3xl">
+              <.other_channel_note
+                id="empty-other-channel"
+                channel={@other_channel}
+                from={@from_plan}
+                to={@to_plan}
+                upgrade?={upgrade?(@filter)}
+                parts={@other_parts}
+                path={path(%{@filter | channel: @other_channel})}
+              />
+            </div>
           </div>
 
           <%!-- The hook loads the next page as this bar nears the window's bottom edge
@@ -608,6 +789,67 @@ defmodule SanbaseWeb.MetricsAccessLive do
       </div>
     </div>
     """
+  end
+
+  # A plan column header of the diff table, sorting by that plan's access.
+  attr :side, :atom, required: true
+  attr :plan, :map, required: true
+  attr :filter, :map, required: true
+
+  defp diff_plan_header(assigns) do
+    ~H"""
+    <th
+      id={"diff-plan-#{@side}"}
+      scope="col"
+      data-plan={@plan.key}
+      aria-sort={aria_sort(@filter, {:plan, @plan.key})}
+      class={["px-2 py-2 text-center align-bottom font-medium max-md:px-0.5", header_cell()]}
+    >
+      <.sort_link
+        id={"sort-diff-#{@side}"}
+        path={path(MetricsAccessList.sorted_by(@filter, {:plan, @plan.key}))}
+        dir={sort_dir(@filter, {:plan, @plan.key})}
+        center?={true}
+        wrap?={true}
+      >
+        {@plan.label}
+      </.sort_link>
+    </th>
+    """
+  end
+
+  defp other_channel(:api), do: :sanbase
+  defp other_channel(:sanbase), do: :api
+
+  defp upgrade?(%{from: from, to: to}) do
+    keys = Enum.map(PlanMetricAccess.plans(), & &1.key)
+    Enum.find_index(keys, &(&1 == to)) > Enum.find_index(keys, &(&1 == from))
+  end
+
+  # What the pair changes in the other channel, as phrases: metrics unlocked or
+  # locked, metrics with more or less access, and (via the API) the call limits.
+  # Empty when nothing changes there, or both plans are the same.
+  defp other_channel_parts(_rows, %{from: same, to: same}, _assigns), do: []
+
+  defp other_channel_parts(rows, filter, assigns) do
+    other = other_channel(filter.channel)
+    s = MetricsAccessDiff.summary(rows, filter.from, filter.to, other)
+    unit = unit_fun(filter.variants)
+    %{month: from_calls} = assigns.api_limits[filter.from]
+    %{month: to_calls} = assigns.api_limits[filter.to]
+    calls = fn n -> MetricsAccessFormat.compact_count(n) end
+
+    [
+      s.new > 0 && "#{delimit(s.new)} #{unit.(s.new)} unlocked",
+      s.improved > 0 &&
+        "more history or fresher data on #{delimit(s.improved)} #{unit.(s.improved)}",
+      s.lost > 0 && "#{delimit(s.lost)} #{unit.(s.lost)} locked",
+      s.worsened > 0 &&
+        "less history or a longer delay on #{delimit(s.worsened)} #{unit.(s.worsened)}",
+      (other == :api and to_calls != from_calls) &&
+        "#{calls.(to_calls)} API calls a month instead of #{calls.(from_calls)}"
+    ]
+    |> Enum.filter(& &1)
   end
 
   ## Count line and chips
@@ -689,6 +931,26 @@ defmodule SanbaseWeb.MetricsAccessLive do
     row
     |> base_item(matched)
     |> Map.merge(%{id: "compare-metric-#{row.id}", cells: cells})
+  end
+
+  defp item({row, matched}, %{view: :diff} = filter, hues) do
+    from = row.access[{filter.from, filter.channel}]
+    to = row.access[{filter.to, filter.channel}]
+    change = MetricsAccessDiff.change(from, to)
+
+    row
+    |> base_item(matched)
+    |> Map.merge(%{
+      id: "diff-metric-#{row.id}",
+      category: row.category,
+      group: row.group,
+      hue: Map.get(hues, row.category, "other"),
+      from: from,
+      to: to,
+      change: change,
+      same?: change.kind == :same,
+      labels: MetricsAccessDiff.labels(from, to)
+    })
   end
 
   defp base_item(row, matched) do

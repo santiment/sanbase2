@@ -7,15 +7,20 @@ defmodule SanbaseWeb.MetricsAccessList do
 
   The plan view shows one plan in both channels; its access filter matches a row
   when either channel matches. The compare view shows every plan in one channel,
-  with no selected plan, access filter or show locked. Sorting follows the
-  clicked column header: the metric name, an access column (by `rank/1`) or, by
-  default, the taxonomy.
+  with no selected plan, access filter or show locked. The diff view shows two
+  plans (`from`, `to`) in one channel, by default only the rows whose access
+  differs between them (`changes`). Sorting follows the clicked column header:
+  the metric name, an access column (by `rank/1`) or, by default, the taxonomy
+  (in the diff view: the biggest gains first, then the taxonomy).
   """
   use SanbaseWeb, :verified_routes
 
   alias Sanbase.Billing.Plan.PlanMetricAccess
+  alias SanbaseWeb.MetricsAccessDiff
 
   @default_plan "free"
+  @default_from "free"
+  @default_to "sanbase_max"
   @max_query_length 100
 
   @access_options [
@@ -39,7 +44,10 @@ defmodule SanbaseWeb.MetricsAccessList do
     access: "all",
     sort: nil,
     dir: "asc",
-    variants: "collapsed"
+    variants: "collapsed",
+    from: @default_from,
+    to: @default_to,
+    changes: "only"
   }
 
   # Seconds per unit of an interval suffix such as "_24h" or "_7d".
@@ -54,7 +62,7 @@ defmodule SanbaseWeb.MetricsAccessList do
 
   @type filter :: %{
           plan: String.t(),
-          view: :plan | :compare,
+          view: :plan | :compare | :diff,
           channel: :sanbase | :api,
           category: String.t() | nil,
           q: String.t(),
@@ -63,7 +71,10 @@ defmodule SanbaseWeb.MetricsAccessList do
           access: atom(),
           sort: :category | :metric | :sanbase | :api | {:plan, String.t()},
           dir: :asc | :desc,
-          variants: :collapsed | :expanded
+          variants: :collapsed | :expanded,
+          from: String.t(),
+          to: String.t(),
+          changes: :only | :all
         }
 
   @doc "`{value, param, label}` of the access filter options, default first."
@@ -79,20 +90,30 @@ defmodule SanbaseWeb.MetricsAccessList do
     |> view_defaults()
   end
 
-  # The compare view has no selected plan, so no access filter and no show
-  # locked either: those params are ignored there. The plan view shows both
-  # channels, so it ignores `channel`. A sort by a column the view does not
-  # have (a channel in compare, a plan in the plan view) falls back to the
-  # default order, which has no direction (always ascending).
+  # The compare and diff views have no selected plan, so no access filter and
+  # no show locked either: those params are ignored there. The plan view shows
+  # both channels, so it ignores `channel`. Only the diff view reads `from`,
+  # `to` and `changes`. A sort by a column the view does not have (a channel in
+  # compare, a plan in the plan view, a plan the diff does not show) falls back
+  # to the default order, which has no direction (always ascending).
   defp view_defaults(%{view: :compare} = filter) do
     %{filter | plan: @default_plan, access: :all, locked: :hide}
+    |> without_diff()
     |> sortable_by(&(&1 in [:category, :metric] or match?({:plan, _}, &1)))
+  end
+
+  defp view_defaults(%{view: :diff, from: from, to: to} = filter) do
+    %{filter | plan: @default_plan, access: :all, locked: :hide}
+    |> sortable_by(&(&1 in [:category, :metric, {:plan, from}, {:plan, to}]))
   end
 
   defp view_defaults(filter) do
     %{filter | channel: :api}
+    |> without_diff()
     |> sortable_by(&(&1 in [:category, :metric, :sanbase, :api]))
   end
+
+  defp without_diff(filter), do: %{filter | from: @default_from, to: @default_to, changes: :only}
 
   defp sortable_by(filter, sortable?) do
     if sortable?.(filter.sort) and filter.sort != :category,
@@ -103,7 +124,7 @@ defmodule SanbaseWeb.MetricsAccessList do
   defp parse_all(params, rows) do
     %{
       plan: parse_plan(params["plan"]),
-      view: if(params["view"] == "compare", do: :compare, else: :plan),
+      view: parse_view(params["view"]),
       channel: if(params["channel"] == "sanbase", do: :sanbase, else: :api),
       category: parse_category(params["category"], rows),
       q: normalize_query(params["q"]),
@@ -112,9 +133,16 @@ defmodule SanbaseWeb.MetricsAccessList do
       access: parse_option(params["access"], @access_options),
       sort: parse_sort(params["sort"]),
       dir: if(params["dir"] == "desc", do: :desc, else: :asc),
-      variants: parse_variants(params["variants"])
+      variants: parse_variants(params["variants"]),
+      from: parse_plan(params["from"], @default_from),
+      to: parse_plan(params["to"], @default_to),
+      changes: if(params["changes"] == "all", do: :all, else: :only)
     }
   end
+
+  defp parse_view("compare"), do: :compare
+  defp parse_view("diff"), do: :diff
+  defp parse_view(_), do: :plan
 
   def parse_dates("exact"), do: :exact
   def parse_dates(_), do: :relative
@@ -148,8 +176,8 @@ defmodule SanbaseWeb.MetricsAccessList do
   defp sort_param({:plan, key}), do: key
   defp sort_param(sort), do: Atom.to_string(sort)
 
-  defp parse_plan(plan) do
-    if Enum.any?(PlanMetricAccess.plans(), &(&1.key == plan)), do: plan, else: @default_plan
+  defp parse_plan(plan, default \\ @default_plan) do
+    if Enum.any?(PlanMetricAccess.plans(), &(&1.key == plan)), do: plan, else: default
   end
 
   defp parse_category(slug, rows) when is_binary(slug) do
@@ -160,8 +188,9 @@ defmodule SanbaseWeb.MetricsAccessList do
 
   @doc """
   The URL of `filter`. Defaults are left out, so the bare URL is the default
-  view. The channel only counts in the compare view; the plan, the access filter
-  and show locked only in the plan view.
+  view. The channel only counts in the compare and diff views; the plan, the
+  access filter and show locked only in the plan view; the two plans and
+  `changes` only in the diff view.
   """
   @spec path(filter()) :: String.t()
   def path(filter) do
@@ -180,7 +209,10 @@ defmodule SanbaseWeb.MetricsAccessList do
         sort: sort_param(filter.sort),
         # The default order has no direction.
         dir: if(filter.sort == :category, do: "asc", else: Atom.to_string(filter.dir)),
-        variants: Atom.to_string(filter.variants)
+        variants: Atom.to_string(filter.variants),
+        from: filter.from,
+        to: filter.to,
+        changes: Atom.to_string(filter.changes)
       ]
       |> Enum.reject(fn {key, value} -> value == Map.fetch!(@param_defaults, key) end)
 
@@ -200,7 +232,8 @@ defmodule SanbaseWeb.MetricsAccessList do
 
   @doc """
   Every filter back to its default. What is not a filter stays: the plan, the
-  view, the compare channel, the dates, the variants mode and show locked.
+  view, the compare channel, the dates, the variants mode, show locked, and the
+  diff view's plans and Only differences.
   """
   @spec cleared(filter()) :: filter()
   def cleared(filter) do
@@ -236,15 +269,18 @@ defmodule SanbaseWeb.MetricsAccessList do
     rows = if filter.variants == :expanded, do: expand(rows), else: rows
     searched = search(rows, filter.q)
     in_category = in_category(searched, filter.category)
-    shown = reject_locked(in_category, filter)
+    shown = in_category |> reject_locked(filter) |> only_changes(filter)
 
-    other_filters = searched |> reject_locked(filter) |> filter_access(filter)
+    other_filters =
+      searched |> reject_locked(filter) |> only_changes(filter) |> filter_access(filter)
 
     %{
       entries: shown |> filter_access(filter) |> sort(filter),
-      # The unfiltered total for the locked setting: hiding locked rows is no
-      # filter, so the count compares against what the page shows without one.
-      all_total: rows |> Enum.map(&{&1, []}) |> reject_locked(filter) |> length(),
+      # The unfiltered total for the locked setting (and Only differences): hiding
+      # those rows is no filter, so the count compares against what the page shows
+      # without one.
+      all_total:
+        rows |> Enum.map(&{&1, []}) |> reject_locked(filter) |> only_changes(filter) |> length(),
       included_rows: Enum.map(in_category, &elem(&1, 0)),
       category_counts: Enum.frequencies_by(other_filters, fn {row, _} -> row.category end)
     }
@@ -340,6 +376,16 @@ defmodule SanbaseWeb.MetricsAccessList do
 
   defp reject_locked(entries, _filter), do: entries
 
+  # The diff view with Only differences on hides the rows both plans give the same
+  # access.
+  defp only_changes(entries, %{view: :diff, changes: :only} = filter) do
+    Enum.reject(entries, fn {row, _} ->
+      MetricsAccessDiff.same?(row, filter.from, filter.to, filter.channel)
+    end)
+  end
+
+  defp only_changes(entries, _filter), do: entries
+
   defp filter_access(entries, %{access: :all}), do: entries
 
   # Either channel. (The compare view has no access filter.)
@@ -347,6 +393,17 @@ defmodule SanbaseWeb.MetricsAccessList do
     Enum.filter(entries, fn {row, _} ->
       access_matches?(row.access[{plan, :sanbase}], access) or
         access_matches?(row.access[{plan, :api}], access)
+    end)
+  end
+
+  # The diff view's default order: the biggest gains first (`kind_rank/1`), each
+  # kind in taxonomy order.
+  defp sort(entries, %{view: :diff, sort: :category} = filter) do
+    Enum.sort_by(entries, fn {row, _} ->
+      row
+      |> MetricsAccessDiff.row_change(filter.from, filter.to, filter.channel)
+      |> Map.fetch!(:kind)
+      |> MetricsAccessDiff.kind_rank()
     end)
   end
 

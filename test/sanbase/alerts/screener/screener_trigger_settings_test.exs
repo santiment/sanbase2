@@ -87,32 +87,31 @@ defmodule Sanbase.Alert.ScreenerTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 6)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :slugs_by_filter, mock_fun)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      {:ok, ut} =
-        UserTrigger.create_user_trigger(context.user, %{
-          title: "Generic title",
-          is_public: true,
-          cooldown: "1h",
-          settings: settings_selector
-        })
+    Mimic.stub(Sanbase.Metric, :slugs_by_filter, mock_fun)
 
-      # Clear the result of the filter
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    {:ok, ut} =
+      UserTrigger.create_user_trigger(context.user, %{
+        title: "Generic title",
+        is_public: true,
+        cooldown: "1h",
+        settings: settings_selector
+      })
 
-      log =
-        capture_log(fn ->
-          assert [_] = Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
-        end)
+    # Clear the result of the filter
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
 
-      assert log =~ "Auto disable alert"
-      assert log =~ "active_addresses_24h"
-      assert log =~ "metric used is not supported, is deprecated or is mistyped"
-      {:ok, user_trigger} = Sanbase.Alert.UserTrigger.by_user_and_id(ut.user_id, ut.id)
+    log =
+      capture_log(fn ->
+        assert [_] = Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
+      end)
 
-      assert user_trigger.trigger.is_active == false
-    end)
+    assert log =~ "Auto disable alert"
+    assert log =~ "active_addresses_24h"
+    assert log =~ "metric used is not supported, is deprecated or is mistyped"
+    {:ok, user_trigger} = Sanbase.Alert.UserTrigger.by_user_and_id(ut.user_id, ut.id)
+
+    assert user_trigger.trigger.is_active == false
   end
 
   test "enter/exit screener with selector", context do

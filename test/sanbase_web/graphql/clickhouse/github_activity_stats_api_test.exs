@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.GithubActivityStatsApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -169,8 +169,9 @@ defmodule SanbaseWeb.Graphql.GithubActivityStatsApiTest do
       [context.p1.slug, 1500, 2500, 20, 30, 100, 200, 3]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_order/4, {:ok, ranked_slugs})
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: stats_rows}})
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _ -> {:ok, ranked_slugs} end)
+
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: stats_rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       data =
         get_github_activity_stats(
@@ -204,8 +205,9 @@ defmodule SanbaseWeb.Graphql.GithubActivityStatsApiTest do
       [context.p1.slug, 1500, 2500, 20, 30, 100, 200, 3]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_order/4, {:ok, ranked_slugs})
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: stats_rows}})
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _ -> {:ok, ranked_slugs} end)
+
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: stats_rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       data =
         get_github_activity_stats(

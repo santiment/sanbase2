@@ -59,12 +59,11 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     metrics =
       available_metrics |> Enum.shuffle() |> Enum.take(Enum.random(1..length(available_metrics)))
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_metrics_for_selector/2, {:ok, metrics})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = get_available_metrics_for_selector(context.conn, %{slug: "santiment"})
+    Mimic.stub(Sanbase.Metric, :available_metrics_for_selector, fn _, _ -> {:ok, metrics} end)
 
-      assert Enum.sort(result) == Enum.sort(metrics)
-    end)
+    result = get_available_metrics_for_selector(context.conn, %{slug: "santiment"})
+
+    assert Enum.sort(result) == Enum.sort(metrics)
   end
 
   test "available metrics with selector contract address", context do
@@ -73,12 +72,11 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     metrics =
       available_metrics |> Enum.shuffle() |> Enum.take(Enum.random(1..length(available_metrics)))
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_metrics_for_selector/2, {:ok, metrics})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = get_available_metrics_for_selector(context.conn, %{contract_address: "0x1"})
+    Mimic.stub(Sanbase.Metric, :available_metrics_for_selector, fn _, _ -> {:ok, metrics} end)
 
-      assert Enum.sort(result) == Enum.sort(metrics)
-    end)
+    result = get_available_metrics_for_selector(context.conn, %{contract_address: "0x1"})
+
+    assert Enum.sort(result) == Enum.sort(metrics)
   end
 
   test "available metrics with selector address", context do

@@ -34,6 +34,11 @@ Application.put_env(:sanbase, :openai_client, Sanbase.AI.MockOpenAIClient)
 # fail or pass depending on the order in which the tests run.
 for module <- Application.spec(:sanbase, :modules), do: Code.ensure_loaded!(module)
 
+# Modules tests stub with Mimic instead of meck (list in Sanbase.MimicHelpers).
+# Mimic copies a module once and keeps stubs per test (private mode) or per sync
+# test (global mode), so tests stubbing these modules can run async.
+Sanbase.MimicHelpers.copy_modules()
+
 ExUnit.start()
 Faker.start()
 

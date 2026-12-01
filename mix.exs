@@ -124,6 +124,9 @@ defmodule Sanbase.Mixfile do
       # API-compatible with what mock uses, so override it.
       {:meck, "~> 1.2", only: [:dev, :test], override: true},
       {:mock, "~> 0.3", only: [:dev, :test]},
+      # Per-test module stubs without meck's per-call recompilation or global
+      # scope. :dev too, because elixirc_paths(:dev) compiles test/support.
+      {:mimic, "~> 2.3", only: [:dev, :test]},
       {:mockery, "~> 2.2"},
       {:mogrify, "~> 0.8"},
       {:nimble_csv, "~> 1.1"},

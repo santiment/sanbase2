@@ -116,6 +116,14 @@ defmodule Sanbase.Mock do
   defp run_with_meck([], assert_fun), do: assert_fun.()
 
   defp run_with_meck(entries, assert_fun) do
+    for {module, _, _} <- entries, Sanbase.MimicHelpers.copied?(module) do
+      raise ArgumentError, """
+      #{inspect(module)} is stubbed with Mimic in tests (see Sanbase.MimicHelpers), so it must
+      not be mocked with meck: meck would silently undo Mimic's copy for the rest of
+      the run. Use Mimic.stub(#{inspect(module)}, :function, fn ... end) instead.
+      """
+    end
+
     entries
     |> Enum.group_by(fn {module, opts, [{fun, _}]} -> {module, fun, opts} end)
     |> Enum.map(fn {{module, fun, opts}, list} ->

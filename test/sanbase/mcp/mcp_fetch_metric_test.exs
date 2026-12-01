@@ -49,119 +49,116 @@ defmodule SanbaseWeb.Graphql.MCPFetchMetricTest do
   end
 
   test "assets and metrics discovery tool - available metrics for slug", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.available_metrics_for_selector/1,
+    Mimic.stub(Sanbase.Metric, :available_metrics_for_selector, fn _ ->
       {:ok, ["price_usd", "daily_active_addresses"]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("metrics_and_assets_discovery_tool", %{
-              slug: "bitcoin"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
-
-      assert {:ok,
-              %Anubis.MCP.Response{
-                result: %{
-                  "content" => [
-                    %{
-                      "text" => json_text,
-                      "type" => "text"
-                    }
-                  ],
-                  "isError" => false
-                },
-                id: "req_" <> _,
-                method: "tools/call",
-                is_error: false
-              }} = result
-
-      assert Jason.decode!(json_text) == %{
-               "description" => "All metrics available for bitcoin",
-               "metrics" => [
-                 %{
-                   "description" => "Daily active addresses",
-                   "documentation_urls" => [
-                     %{"url" => "https://academy.santiment.net/metrics/daily-active-addresses"}
-                   ],
-                   "name" => "daily_active_addresses",
-                   "unit" => "count",
-                   "default_aggregation" => "avg",
-                   "min_interval" => "1d",
-                   "supports_many_slugs" => true
-                 },
-                 %{
-                   "description" => "Price in USD for cryptocurrencies",
-                   "documentation_urls" => [
-                     %{"url" => "https://academy.santiment.net/metrics/price"}
-                   ],
-                   "name" => "price_usd",
-                   "unit" => "USD",
-                   "default_aggregation" => "last",
-                   "min_interval" => "1s",
-                   "supports_many_slugs" => true
-                 }
-               ],
-               "metrics_count" => 2,
-               "slug" => "bitcoin"
-             }
     end)
+
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("metrics_and_assets_discovery_tool", %{
+            slug: "bitcoin"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    assert {:ok,
+            %Anubis.MCP.Response{
+              result: %{
+                "content" => [
+                  %{
+                    "text" => json_text,
+                    "type" => "text"
+                  }
+                ],
+                "isError" => false
+              },
+              id: "req_" <> _,
+              method: "tools/call",
+              is_error: false
+            }} = result
+
+    assert Jason.decode!(json_text) == %{
+             "description" => "All metrics available for bitcoin",
+             "metrics" => [
+               %{
+                 "description" => "Daily active addresses",
+                 "documentation_urls" => [
+                   %{"url" => "https://academy.santiment.net/metrics/daily-active-addresses"}
+                 ],
+                 "name" => "daily_active_addresses",
+                 "unit" => "count",
+                 "default_aggregation" => "avg",
+                 "min_interval" => "1d",
+                 "supports_many_slugs" => true
+               },
+               %{
+                 "description" => "Price in USD for cryptocurrencies",
+                 "documentation_urls" => [
+                   %{"url" => "https://academy.santiment.net/metrics/price"}
+                 ],
+                 "name" => "price_usd",
+                 "unit" => "USD",
+                 "default_aggregation" => "last",
+                 "min_interval" => "1s",
+                 "supports_many_slugs" => true
+               }
+             ],
+             "metrics_count" => 2,
+             "slug" => "bitcoin"
+           }
   end
 
   test "assets and metrics discovery tool - available slugs for metric", _context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_slugs/1, {:ok, ["bitcoin", "ethereum"]})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("metrics_and_assets_discovery_tool", %{
-              metric: "daily_active_addresses"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
+    Mimic.stub(Sanbase.Metric, :available_slugs, fn _ -> {:ok, ["bitcoin", "ethereum"]} end)
 
-      assert {:ok,
-              %Anubis.MCP.Response{
-                result: %{
-                  "content" => [
-                    %{
-                      "text" => json_text,
-                      "type" => "text"
-                    }
-                  ],
-                  "isError" => false
-                },
-                id: "req_" <> _,
-                method: "tools/call",
-                is_error: false
-              }} = result
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("metrics_and_assets_discovery_tool", %{
+            metric: "daily_active_addresses"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
 
-      assert Jason.decode!(json_text) == %{
-               "assets" => [
-                 %{
-                   "name" => "Bitcoin",
-                   "slug" => "bitcoin",
-                   "ticker" => "BTC"
-                 },
-                 %{
-                   "name" => "Ethereum",
-                   "slug" => "ethereum",
-                   "ticker" => "ETH"
-                 }
-               ],
-               "assets_count" => 2,
-               "description" =>
-                 "All slugs available for daily_active_addresses metric. Use slug filter for full asset details.",
-               "metric" => "daily_active_addresses"
-             }
-    end)
+    assert {:ok,
+            %Anubis.MCP.Response{
+              result: %{
+                "content" => [
+                  %{
+                    "text" => json_text,
+                    "type" => "text"
+                  }
+                ],
+                "isError" => false
+              },
+              id: "req_" <> _,
+              method: "tools/call",
+              is_error: false
+            }} = result
+
+    assert Jason.decode!(json_text) == %{
+             "assets" => [
+               %{
+                 "name" => "Bitcoin",
+                 "slug" => "bitcoin",
+                 "ticker" => "BTC"
+               },
+               %{
+                 "name" => "Ethereum",
+                 "slug" => "ethereum",
+                 "ticker" => "ETH"
+               }
+             ],
+             "assets_count" => 2,
+             "description" =>
+               "All slugs available for daily_active_addresses metric. Use slug filter for full asset details.",
+             "metric" => "daily_active_addresses"
+           }
   end
 
   test "assets and metrics discovery tool - full list", _context do
@@ -874,8 +871,7 @@ defmodule SanbaseWeb.Graphql.MCPFetchMetricTest do
   end
 
   test "fetch metric with single slug - success", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.timeseries_data/5,
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _ ->
       {:ok,
        [
          %{datetime: ~U[2020-01-01 00:00:00Z], value: 1.5},
@@ -883,58 +879,56 @@ defmodule SanbaseWeb.Graphql.MCPFetchMetricTest do
          %{datetime: ~U[2020-01-03 00:00:00Z], value: 2.8},
          %{datetime: ~U[2020-01-04 00:00:00Z], value: 5.8}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("fetch_metric_data_tool", %{
-              slugs: ["bitcoin"],
-              metric: "daily_active_addresses"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
-
-      assert {:ok,
-              %Anubis.MCP.Response{
-                id: _,
-                is_error: false,
-                method: "tools/call",
-                result: %{
-                  "content" => [
-                    %{
-                      "text" => json_text,
-                      "type" => "text"
-                    }
-                  ],
-                  "isError" => false
-                }
-              }} = result
-
-      assert %{
-               "data" => %{
-                 "bitcoin" => [
-                   %{"datetime" => "2020-01-01T00:00:00Z", "value" => 1.5},
-                   %{"datetime" => "2020-01-02T00:00:00Z", "value" => 2.2},
-                   %{"datetime" => "2020-01-03T00:00:00Z", "value" => 2.8},
-                   %{"datetime" => "2020-01-04T00:00:00Z", "value" => 5.8}
-                 ]
-               },
-               "interval" => "1d",
-               "metric" => "daily_active_addresses",
-               "period" => "Since " <> iso8601_datetime,
-               "slugs" => ["bitcoin"]
-             } = Jason.decode!(json_text)
-
-      assert {:ok, %DateTime{}, _} = DateTime.from_iso8601(iso8601_datetime)
     end)
+
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("fetch_metric_data_tool", %{
+            slugs: ["bitcoin"],
+            metric: "daily_active_addresses"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    assert {:ok,
+            %Anubis.MCP.Response{
+              id: _,
+              is_error: false,
+              method: "tools/call",
+              result: %{
+                "content" => [
+                  %{
+                    "text" => json_text,
+                    "type" => "text"
+                  }
+                ],
+                "isError" => false
+              }
+            }} = result
+
+    assert %{
+             "data" => %{
+               "bitcoin" => [
+                 %{"datetime" => "2020-01-01T00:00:00Z", "value" => 1.5},
+                 %{"datetime" => "2020-01-02T00:00:00Z", "value" => 2.2},
+                 %{"datetime" => "2020-01-03T00:00:00Z", "value" => 2.8},
+                 %{"datetime" => "2020-01-04T00:00:00Z", "value" => 5.8}
+               ]
+             },
+             "interval" => "1d",
+             "metric" => "daily_active_addresses",
+             "period" => "Since " <> iso8601_datetime,
+             "slugs" => ["bitcoin"]
+           } = Jason.decode!(json_text)
+
+    assert {:ok, %DateTime{}, _} = DateTime.from_iso8601(iso8601_datetime)
   end
 
   test "fetch metric with multiple slugs - success", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.timeseries_data_per_slug/5,
+    Mimic.stub(Sanbase.Metric, :timeseries_data_per_slug, fn _, _, _, _, _ ->
       {:ok,
        [
          %{
@@ -959,62 +953,60 @@ defmodule SanbaseWeb.Graphql.MCPFetchMetricTest do
            ]
          }
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("fetch_metric_data_tool", %{
-              slugs: ["bitcoin", "ethereum"],
-              metric: "daily_active_addresses"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
-
-      assert {:ok,
-              %Anubis.MCP.Response{
-                id: _,
-                is_error: false,
-                method: "tools/call",
-                result: %{
-                  "content" => [
-                    %{
-                      "text" => json_text,
-                      "type" => "text"
-                    }
-                  ],
-                  "isError" => false
-                }
-              }} = result
-
-      assert %{
-               "data" => %{
-                 "bitcoin" => [
-                   %{"datetime" => "2020-01-01T00:00:00Z", "value" => 1.5},
-                   %{"datetime" => "2020-01-02T00:00:00Z", "value" => 2.5},
-                   %{"datetime" => "2020-01-03T00:00:00Z", "value" => 3.5}
-                 ],
-                 "ethereum" => [
-                   %{"datetime" => "2020-01-01T00:00:00Z", "value" => 10.5},
-                   %{"datetime" => "2020-01-02T00:00:00Z", "value" => 12.5},
-                   %{"datetime" => "2020-01-03T00:00:00Z", "value" => 15.5}
-                 ]
-               },
-               "interval" => "1d",
-               "metric" => "daily_active_addresses",
-               "period" => "Since " <> iso8601_datetime,
-               "slugs" => ["bitcoin", "ethereum"]
-             } = Jason.decode!(json_text)
-
-      assert {:ok, %DateTime{}, _} = DateTime.from_iso8601(iso8601_datetime)
     end)
+
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("fetch_metric_data_tool", %{
+            slugs: ["bitcoin", "ethereum"],
+            metric: "daily_active_addresses"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    assert {:ok,
+            %Anubis.MCP.Response{
+              id: _,
+              is_error: false,
+              method: "tools/call",
+              result: %{
+                "content" => [
+                  %{
+                    "text" => json_text,
+                    "type" => "text"
+                  }
+                ],
+                "isError" => false
+              }
+            }} = result
+
+    assert %{
+             "data" => %{
+               "bitcoin" => [
+                 %{"datetime" => "2020-01-01T00:00:00Z", "value" => 1.5},
+                 %{"datetime" => "2020-01-02T00:00:00Z", "value" => 2.5},
+                 %{"datetime" => "2020-01-03T00:00:00Z", "value" => 3.5}
+               ],
+               "ethereum" => [
+                 %{"datetime" => "2020-01-01T00:00:00Z", "value" => 10.5},
+                 %{"datetime" => "2020-01-02T00:00:00Z", "value" => 12.5},
+                 %{"datetime" => "2020-01-03T00:00:00Z", "value" => 15.5}
+               ]
+             },
+             "interval" => "1d",
+             "metric" => "daily_active_addresses",
+             "period" => "Since " <> iso8601_datetime,
+             "slugs" => ["bitcoin", "ethereum"]
+           } = Jason.decode!(json_text)
+
+    assert {:ok, %DateTime{}, _} = DateTime.from_iso8601(iso8601_datetime)
   end
 
   test "fetch metric skips unknown slugs and fetches the rest", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.timeseries_data_per_slug/5,
+    Mimic.stub(Sanbase.Metric, :timeseries_data_per_slug, fn _, _, _, _, _ ->
       {:ok,
        [
          %{
@@ -1022,27 +1014,26 @@ defmodule SanbaseWeb.Graphql.MCPFetchMetricTest do
            data: [%{slug: "bitcoin", value: 1.5}, %{slug: "ethereum", value: 10.5}]
          }
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      {:ok, %Anubis.MCP.Response{is_error: false, result: %{"content" => [%{"text" => json}]}}} =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("fetch_metric_data_tool", %{
-              slugs: ["bitcoin", "not_a_slug", "ethereum"],
-              metric: "price_usd"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
-
-      response = Jason.decode!(json)
-
-      assert response["slugs"] == ["bitcoin", "ethereum"]
-      assert response["invalid_slugs"] == ["not_a_slug"]
-      assert response["invalid_slugs_notice"] =~ "No data for not_a_slug"
-      assert Map.keys(response["data"]) |> Enum.sort() == ["bitcoin", "ethereum"]
     end)
+
+    {:ok, %Anubis.MCP.Response{is_error: false, result: %{"content" => [%{"text" => json}]}}} =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("fetch_metric_data_tool", %{
+            slugs: ["bitcoin", "not_a_slug", "ethereum"],
+            metric: "price_usd"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    response = Jason.decode!(json)
+
+    assert response["slugs"] == ["bitcoin", "ethereum"]
+    assert response["invalid_slugs"] == ["not_a_slug"]
+    assert response["invalid_slugs_notice"] =~ "No data for not_a_slug"
+    assert Map.keys(response["data"]) |> Enum.sort() == ["bitcoin", "ethereum"]
   end
 
   test "fetch metric with only unknown slugs names all of them" do
@@ -1066,64 +1057,56 @@ defmodule SanbaseWeb.Graphql.MCPFetchMetricTest do
       now = DateTime.utc_now() |> DateTime.truncate(:second)
       recent = DateTime.add(now, -30 * 60, :second)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.timeseries_data/5,
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _ ->
         {:ok,
          [
            %{datetime: DateTime.add(now, -5 * 3600, :second), value: 1.2},
            %{datetime: recent, value: 100.0}
          ]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        response = fetch_metric_json("social_dominance_total", "5m", "6h")
-
-        assert notice = response["preliminary_data_notice"]
-        assert notice =~ "Datapoints from #{DateTime.to_iso8601(recent)} onward are preliminary"
-        assert notice =~ "social_volume_total"
       end)
+
+      response = fetch_metric_json("social_dominance_total", "5m", "6h")
+
+      assert notice = response["preliminary_data_notice"]
+      assert notice =~ "Datapoints from #{DateTime.to_iso8601(recent)} onward are preliminary"
+      assert notice =~ "social_volume_total"
     end
 
     test "omits the dominance explanation for social volume", _context do
       now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.timeseries_data/5,
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _ ->
         {:ok, [%{datetime: DateTime.add(now, -10 * 60, :second), value: 5}]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        response = fetch_metric_json("social_volume_total", "5m", "1h")
-
-        assert notice = response["preliminary_data_notice"]
-        refute notice =~ "100 largest assets"
       end)
+
+      response = fetch_metric_json("social_volume_total", "5m", "1h")
+
+      assert notice = response["preliminary_data_notice"]
+      refute notice =~ "100 largest assets"
     end
 
     test "is not added when all social datapoints are older than the window", _context do
       now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.timeseries_data/5,
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _ ->
         {:ok, [%{datetime: DateTime.add(now, -5 * 3600, :second), value: 1.2}]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        response = fetch_metric_json("social_dominance_total", "5m", "6h")
-
-        refute Map.has_key?(response, "preliminary_data_notice")
       end)
+
+      response = fetch_metric_json("social_dominance_total", "5m", "6h")
+
+      refute Map.has_key?(response, "preliminary_data_notice")
     end
 
     test "is not added for non-social metrics", _context do
       now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.timeseries_data/5,
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _ ->
         {:ok, [%{datetime: DateTime.add(now, -10 * 60, :second), value: 100}]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        response = fetch_metric_json("daily_active_addresses", "5m", "1h")
-
-        refute Map.has_key?(response, "preliminary_data_notice")
       end)
+
+      response = fetch_metric_json("daily_active_addresses", "5m", "1h")
+
+      refute Map.has_key?(response, "preliminary_data_notice")
     end
   end
 

@@ -22,14 +22,12 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
       %{selector: slow_selector, slug: "ethereum", metric: "slow_metric", opts: opts}
     ]
 
-    with_mocks [
-      {Sanbase.Parallel, [:passthrough], dataloader_timeout: fn -> 300 end},
-      {Sanbase.Metric, [:passthrough],
-       aggregated_timeseries_data: fn
-         "slow_metric", _selector, _from, _to, _opts -> Process.sleep(:infinity)
-         _metric, %{slug: slugs}, _from, _to, _opts -> {:ok, Map.new(slugs, &{&1, 10.0})}
-       end}
-    ] do
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn
+      "slow_metric", _selector, _from, _to, _opts -> Process.sleep(:infinity)
+      _metric, %{slug: slugs}, _from, _to, _opts -> {:ok, Map.new(slugs, &{&1, 10.0})}
+    end)
+
+    with_mock Sanbase.Parallel, [:passthrough], dataloader_timeout: fn -> 300 end do
       result = ClickhouseDataloader.query(:aggregated_metric, args, nil)
 
       assert Map.get(result, fast_selector) == %{"bitcoin" => 10.0}
@@ -44,14 +42,12 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
     end
 
     test "returns the change for every slug", ctx do
-      with_mock Sanbase.Metric,
-                [:passthrough],
-                volume_mock(fn slugs -> {:ok, volumes(slugs)} end) do
-        result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+      stub_volume(fn slugs -> {:ok, volumes(slugs)} end)
 
-        assert map_size(result) == 101
-        assert Map.get(result, "slug-101") == 0.0
-      end
+      result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+
+      assert map_size(result) == 101
+      assert Map.get(result, "slug-101") == 0.0
     end
 
     @tag capture_log: true
@@ -60,20 +56,18 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
         if "slug-101" in slugs, do: {:error, "boom"}, else: {:ok, volumes(slugs)}
       end
 
-      with_mock Sanbase.Metric, [:passthrough], volume_mock(volume_fn) do
-        result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+      stub_volume(volume_fn)
 
-        assert map_size(result) == 101
-        assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
-      end
+      result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+
+      assert map_size(result) == 101
+      assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
     end
 
-    defp volume_mock(volume_fn) do
-      [
-        aggregated_timeseries_data: fn "volume_usd", %{slug: slugs}, _from, _to ->
-          volume_fn.(slugs)
-        end
-      ]
+    defp stub_volume(volume_fn) do
+      Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn
+        "volume_usd", %{slug: slugs}, _from, _to -> volume_fn.(slugs)
+      end)
     end
 
     defp volumes(slugs), do: Map.new(slugs, &{&1, 100.0})

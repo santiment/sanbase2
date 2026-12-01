@@ -39,8 +39,9 @@ defmodule Sanbase.Alert.TriggerSendingTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-    |> Sanbase.Mock.prepare_mock2(
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock2(
       &HTTPoison.post/3,
       {:ok, %HTTPoison.Response{status_code: 200, body: "OK"}}
     )
@@ -232,8 +233,9 @@ defmodule Sanbase.Alert.TriggerSendingTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-      Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-      |> Sanbase.Mock.prepare_mock2(
+      Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+      Sanbase.Mock.prepare_mock2(
         &Sanbase.Telegram.send_message/2,
         {:ok, ~s({"result": {}})}
       )
@@ -452,8 +454,9 @@ defmodule Sanbase.Alert.TriggerSendingTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-    |> Sanbase.Mock.prepare_mock2(
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock2(
       &HTTPoison.post/3,
       {:ok, %HTTPoison.Response{status_code: status_code, body: ""}}
     )

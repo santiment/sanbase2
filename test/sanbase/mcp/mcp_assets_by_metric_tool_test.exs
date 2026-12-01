@@ -39,123 +39,119 @@ defmodule SanbaseWeb.Graphql.MCPAssetsByMetricToolTest do
   end
 
   test "just order assets by price_usd", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.slugs_order/5,
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _, _ ->
       {:ok, ["bitcoin", "solana", "ethereum", "maker", "santiment"]}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.aggregated_timeseries_data/5,
-      {:ok, %{"bitcoin" => 100_000, "solana" => 200, "ethereum" => 3000, "maker" => 1500}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("assets_by_metric_tool", %{
-              metric: "price_usd",
-              from: "utc_now-1d",
-              to: "utc_now",
-              page: 1,
-              page_size: 5,
-              sort: "desc"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
-
-      assert {:ok,
-              %Anubis.MCP.Response{
-                result: %{
-                  "content" => [
-                    %{
-                      "text" => json_text,
-                      "type" => "text"
-                    }
-                  ],
-                  "isError" => false
-                },
-                id: "req_" <> _,
-                method: "tools/call",
-                is_error: false
-              }} = result
-
-      assert Jason.decode!(json_text) == %{
-               "assets" => ["bitcoin", "solana", "ethereum", "maker", "santiment"],
-               "values" => [
-                 %{"slug" => "bitcoin", "price_usd" => 100_000},
-                 %{"slug" => "solana", "price_usd" => 200},
-                 %{"slug" => "ethereum", "price_usd" => 3000},
-                 %{"slug" => "maker", "price_usd" => 1500},
-                 %{"slug" => "santiment", "price_usd" => nil}
-               ],
-               "page" => 1,
-               "page_size" => 5,
-               "total_assets" => 5
-             }
     end)
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, _, _, _, _ ->
+      {:ok, %{"bitcoin" => 100_000, "solana" => 200, "ethereum" => 3000, "maker" => 1500}}
+    end)
+
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("assets_by_metric_tool", %{
+            metric: "price_usd",
+            from: "utc_now-1d",
+            to: "utc_now",
+            page: 1,
+            page_size: 5,
+            sort: "desc"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    assert {:ok,
+            %Anubis.MCP.Response{
+              result: %{
+                "content" => [
+                  %{
+                    "text" => json_text,
+                    "type" => "text"
+                  }
+                ],
+                "isError" => false
+              },
+              id: "req_" <> _,
+              method: "tools/call",
+              is_error: false
+            }} = result
+
+    assert Jason.decode!(json_text) == %{
+             "assets" => ["bitcoin", "solana", "ethereum", "maker", "santiment"],
+             "values" => [
+               %{"slug" => "bitcoin", "price_usd" => 100_000},
+               %{"slug" => "solana", "price_usd" => 200},
+               %{"slug" => "ethereum", "price_usd" => 3000},
+               %{"slug" => "maker", "price_usd" => 1500},
+               %{"slug" => "santiment", "price_usd" => nil}
+             ],
+             "page" => 1,
+             "page_size" => 5,
+             "total_assets" => 5
+           }
   end
 
   test "filter and order assets by price_usd", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.slugs_by_filter/6,
+    Mimic.stub(Sanbase.Metric, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, ["ethereum", "bitcoin", "solana", "maker"]}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.slugs_order/5,
-      {:ok, ["bitcoin", "solana", "ethereum", "maker"]}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.aggregated_timeseries_data/5,
-      {:ok, %{"bitcoin" => 100_000, "solana" => 200, "ethereum" => 3000}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("assets_by_metric_tool", %{
-              metric: "price_usd",
-              from: "utc_now-1d",
-              to: "utc_now",
-              operator: "greater_than",
-              threshold: 1000.0,
-              page: 1,
-              page_size: 3,
-              sort: "desc"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
-
-      assert {:ok,
-              %Anubis.MCP.Response{
-                result: %{
-                  "content" => [
-                    %{
-                      "text" => json_text,
-                      "type" => "text"
-                    }
-                  ],
-                  "isError" => false
-                },
-                id: "req_" <> _,
-                method: "tools/call",
-                is_error: false
-              }} = result
-
-      assert Jason.decode!(json_text) == %{
-               "assets" => ["bitcoin", "solana", "ethereum"],
-               "values" => [
-                 %{"slug" => "bitcoin", "price_usd" => 100_000},
-                 %{"slug" => "solana", "price_usd" => 200},
-                 %{"slug" => "ethereum", "price_usd" => 3000}
-               ],
-               "page" => 1,
-               "page_size" => 3,
-               "total_assets" => 4
-             }
     end)
+
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _, _ ->
+      {:ok, ["bitcoin", "solana", "ethereum", "maker"]}
+    end)
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, _, _, _, _ ->
+      {:ok, %{"bitcoin" => 100_000, "solana" => 200, "ethereum" => 3000}}
+    end)
+
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("assets_by_metric_tool", %{
+            metric: "price_usd",
+            from: "utc_now-1d",
+            to: "utc_now",
+            operator: "greater_than",
+            threshold: 1000.0,
+            page: 1,
+            page_size: 3,
+            sort: "desc"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    assert {:ok,
+            %Anubis.MCP.Response{
+              result: %{
+                "content" => [
+                  %{
+                    "text" => json_text,
+                    "type" => "text"
+                  }
+                ],
+                "isError" => false
+              },
+              id: "req_" <> _,
+              method: "tools/call",
+              is_error: false
+            }} = result
+
+    assert Jason.decode!(json_text) == %{
+             "assets" => ["bitcoin", "solana", "ethereum"],
+             "values" => [
+               %{"slug" => "bitcoin", "price_usd" => 100_000},
+               %{"slug" => "solana", "price_usd" => 200},
+               %{"slug" => "ethereum", "price_usd" => 3000}
+             ],
+             "page" => 1,
+             "page_size" => 3,
+             "total_assets" => 4
+           }
   end
 
   test "returns value_metrics as percent change next to the ranked metric", _context do
@@ -172,39 +168,38 @@ defmodule SanbaseWeb.Graphql.MCPAssetsByMetricToolTest do
         end
     end
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.slugs_order/5,
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _, _ ->
       {:ok, ["bitcoin", "ethereum", "solana"]}
-    )
-    |> Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, aggregated)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      response =
-        call_tool(%{
-          metric: "marketcap_usd",
-          from: "utc_now-1d",
-          to: "utc_now",
-          page: 1,
-          page_size: 3,
-          sort: "desc",
-          value_metrics: ["price_usd"],
-          value_aggregation: "percent_change"
-        })
-
-      assert response["values"] == [
-               %{
-                 "slug" => "bitcoin",
-                 "marketcap_usd" => 2.0e12,
-                 "price_usd_percent_change" => 4.8
-               },
-               %{
-                 "slug" => "ethereum",
-                 "marketcap_usd" => 4.0e11,
-                 "price_usd_percent_change" => -1.0
-               },
-               # A zero start value has no percent change.
-               %{"slug" => "solana", "marketcap_usd" => 9.0e10, "price_usd_percent_change" => nil}
-             ]
     end)
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, aggregated)
+
+    response =
+      call_tool(%{
+        metric: "marketcap_usd",
+        from: "utc_now-1d",
+        to: "utc_now",
+        page: 1,
+        page_size: 3,
+        sort: "desc",
+        value_metrics: ["price_usd"],
+        value_aggregation: "percent_change"
+      })
+
+    assert response["values"] == [
+             %{
+               "slug" => "bitcoin",
+               "marketcap_usd" => 2.0e12,
+               "price_usd_percent_change" => 4.8
+             },
+             %{
+               "slug" => "ethereum",
+               "marketcap_usd" => 4.0e11,
+               "price_usd_percent_change" => -1.0
+             },
+             # A zero start value has no percent change.
+             %{"slug" => "solana", "marketcap_usd" => 9.0e10, "price_usd_percent_change" => nil}
+           ]
   end
 
   test "extra filters narrow the ranking to assets that pass all of them", _context do
@@ -218,30 +213,30 @@ defmodule SanbaseWeb.Graphql.MCPAssetsByMetricToolTest do
         {:ok, ["ethereum", "maker", "solana"]}
     end
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :slugs_by_filter, slugs_by_filter)
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.slugs_order/5,
-      {:ok, ["bitcoin", "solana", "ethereum", "maker", "santiment"]}
-    )
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Metric.aggregated_timeseries_data/5, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      response =
-        call_tool(%{
-          metric: "marketcap_usd",
-          from: "utc_now-7d",
-          to: "utc_now",
-          page: 1,
-          page_size: 10,
-          sort: "desc",
-          filters: [
-            %{metric: "price_usd", operator: "percent_down", threshold: 5},
-            %{metric: "daily_active_addresses", operator: "greater_than", threshold: 1000}
-          ]
-        })
+    Mimic.stub(Sanbase.Metric, :slugs_by_filter, slugs_by_filter)
 
-      assert response["assets"] == ["ethereum", "maker"]
-      assert response["total_assets"] == 2
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _, _ ->
+      {:ok, ["bitcoin", "solana", "ethereum", "maker", "santiment"]}
     end)
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, _, _, _, _ -> {:ok, %{}} end)
+
+    response =
+      call_tool(%{
+        metric: "marketcap_usd",
+        from: "utc_now-7d",
+        to: "utc_now",
+        page: 1,
+        page_size: 10,
+        sort: "desc",
+        filters: [
+          %{metric: "price_usd", operator: "percent_down", threshold: 5},
+          %{metric: "daily_active_addresses", operator: "greater_than", threshold: 1000}
+        ]
+      })
+
+    assert response["assets"] == ["ethereum", "maker"]
+    assert response["total_assets"] == 2
   end
 
   test "fetches a ranked metric that takes no slug list one slug at a time", _context do
@@ -252,24 +247,26 @@ defmodule SanbaseWeb.Graphql.MCPAssetsByMetricToolTest do
         {:ok, %{slug => %{"bitcoin" => 900, "ethereum" => 400}[slug]}}
     end
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_order/5, {:ok, ["bitcoin", "ethereum"]})
-    |> Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, aggregated)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      response =
-        call_tool(%{
-          metric: "social_volume_total",
-          from: "utc_now-1d",
-          to: "utc_now",
-          page: 1,
-          page_size: 2,
-          sort: "desc"
-        })
-
-      assert response["values"] == [
-               %{"slug" => "bitcoin", "social_volume_total" => 900},
-               %{"slug" => "ethereum", "social_volume_total" => 400}
-             ]
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _, _ ->
+      {:ok, ["bitcoin", "ethereum"]}
     end)
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, aggregated)
+
+    response =
+      call_tool(%{
+        metric: "social_volume_total",
+        from: "utc_now-1d",
+        to: "utc_now",
+        page: 1,
+        page_size: 2,
+        sort: "desc"
+      })
+
+    assert response["values"] == [
+             %{"slug" => "bitcoin", "social_volume_total" => 900},
+             %{"slug" => "ethereum", "social_volume_total" => 400}
+           ]
   end
 
   test "asking for the ranked metric again keeps its ranked value", _context do
@@ -280,23 +277,22 @@ defmodule SanbaseWeb.Graphql.MCPAssetsByMetricToolTest do
       end
     end
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_order/5, {:ok, ["bitcoin"]})
-    |> Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, aggregated)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      response =
-        call_tool(%{
-          metric: "price_usd",
-          from: "utc_now-1d",
-          to: "utc_now",
-          page: 1,
-          page_size: 1,
-          sort: "desc",
-          value_metrics: ["price_usd"],
-          value_aggregation: "max"
-        })
+    Mimic.stub(Sanbase.Metric, :slugs_order, fn _, _, _, _, _ -> {:ok, ["bitcoin"]} end)
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, aggregated)
 
-      assert response["values"] == [%{"slug" => "bitcoin", "price_usd" => 105.0}]
-    end)
+    response =
+      call_tool(%{
+        metric: "price_usd",
+        from: "utc_now-1d",
+        to: "utc_now",
+        page: 1,
+        page_size: 1,
+        sort: "desc",
+        value_metrics: ["price_usd"],
+        value_aggregation: "max"
+      })
+
+    assert response["values"] == [%{"slug" => "bitcoin", "price_usd" => 105.0}]
   end
 
   test "rejects a value metric that cannot be fetched for many assets", _context do

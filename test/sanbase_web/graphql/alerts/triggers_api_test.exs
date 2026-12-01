@@ -350,12 +350,9 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
     telegram_error =
       {:error, "Telegram message not sent. Reason: user with id 1 has blocked the telegram bot."}
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Metric,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.prepare_mock2(
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock2(
       &Sanbase.Telegram.send_message/2,
       telegram_error
     )
@@ -558,12 +555,9 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
     Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.prepare_mock(
-      Sanbase.Metric,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
     |> Sanbase.Mock.run_with_mocks(fn ->
       trigger_id =
         create_trigger(context.conn,
@@ -599,12 +593,9 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
     Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.prepare_mock(
-      Sanbase.Metric,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
     |> Sanbase.Mock.run_with_mocks(fn ->
       create_trigger(context.conn,
         settings: default_trigger_settings_string_keys(),

@@ -41,6 +41,11 @@ defmodule Sanbase.DataCase do
 
     Sanbase.CaseHelpers.checkout_shared(tags)
     Sanbase.ClickhouseFake.setup(tags)
+    # Mimic stubs (see test_helper.exs) belong to the test in async tests and are
+    # visible to every process in sync tests, like meck mocks.
+    Mimic.set_mimic_from_context(tags)
+    # Fail the test when a Mimic.expect/4 expectation is not met
+    Mimic.verify_on_exit!(tags)
 
     product_and_plans = Sanbase.Billing.TestSeed.seed_products_and_plans()
 

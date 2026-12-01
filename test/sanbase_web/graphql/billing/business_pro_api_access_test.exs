@@ -6,7 +6,6 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
 
   alias Sanbase.Accounts.Apikey
   alias Sanbase.Billing.Plan.StandardAccessChecker
-  alias Sanbase.Metric
   alias Sanbase.SocialData.TrendingWords
 
   @mask_env "MASK_FIRST_3_WORDS_FREE_USER"
@@ -172,26 +171,25 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
       selector = extend_selector_with_required_fields(metric, %{slug: context.project.slug})
       test_pid = self()
 
-      Sanbase.Mock.prepare_mock(Metric, :timeseries_data, fn
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn
         ^metric, _selector, from, to, _interval, _opts ->
           send(test_pid, {:timeseries_data_called, from, to})
           {:ok, [%{datetime: from, value: 1.0}, %{datetime: to, value: 2.0}]}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result =
-          context.conn
-          |> post("/graphql", query_skeleton(metric_query(metric, selector, from, to)))
-          |> json_response(200)
 
-        refute Map.has_key?(result, "errors")
+      result =
+        context.conn
+        |> post("/graphql", query_skeleton(metric_query(metric, selector, from, to)))
+        |> json_response(200)
 
-        assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
-                 %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0},
-                 %{"datetime" => DateTime.to_iso8601(to), "value" => 2.0}
-               ]
+      refute Map.has_key?(result, "errors")
 
-        assert_received {:timeseries_data_called, ^from, ^to}
-      end)
+      assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
+               %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0},
+               %{"datetime" => DateTime.to_iso8601(to), "value" => 2.0}
+             ]
+
+      assert_received {:timeseries_data_called, ^from, ^to}
     end
   end
 
@@ -232,38 +230,37 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
 
         test_pid = self()
 
-        Sanbase.Mock.prepare_mock(Metric, :timeseries_data, fn
+        Mimic.stub(Sanbase.Metric, :timeseries_data, fn
           ^metric, _selector, from, to, _interval, _opts ->
             send(test_pid, {:timeseries_data_called, from, to})
             {:ok, [%{datetime: from, value: 1.0}]}
         end)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          # A different `from` per plan, so no request is answered from the cache
-          for {{plan, conn}, index} <- Enum.with_index(context.business_jwt_conns) do
-            {from, to} = from_to(5 * 365 + index, 0)
-            query = metric_query(metric, context.selector, from, to)
 
-            result =
-              conn
-              |> post("/graphql", query_skeleton(query))
-              |> json_response(200)
-
-            refute Map.has_key?(result, "errors"), plan
-            assert_received {:timeseries_data_called, ^from, ^to}, plan
-          end
-
-          {from, to} = from_to(5 * 365 + 10, 0)
+        # A different `from` per plan, so no request is answered from the cache
+        for {{plan, conn}, index} <- Enum.with_index(context.business_jwt_conns) do
+          {from, to} = from_to(5 * 365 + index, 0)
           query = metric_query(metric, context.selector, from, to)
 
-          error =
-            context.free_jwt_conn
+          result =
+            conn
             |> post("/graphql", query_skeleton(query))
             |> json_response(200)
-            |> get_in(["errors", Access.at(0), "message"])
 
-          assert error =~ "is not accessible with the currently used SANBASE FREE subscription"
-          refute_received {:timeseries_data_called, _, _}
-        end)
+          refute Map.has_key?(result, "errors"), plan
+          assert_received {:timeseries_data_called, ^from, ^to}, plan
+        end
+
+        {from, to} = from_to(5 * 365 + 10, 0)
+        query = metric_query(metric, context.selector, from, to)
+
+        error =
+          context.free_jwt_conn
+          |> post("/graphql", query_skeleton(query))
+          |> json_response(200)
+          |> get_in(["errors", Access.at(0), "message"])
+
+        assert error =~ "is not accessible with the currently used SANBASE FREE subscription"
+        refute_received {:timeseries_data_called, _, _}
       end)
     end
   end
@@ -300,31 +297,29 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
         {from, to} = from_to(5 * 365, 0)
         query = metric_query(metric, context.selector, from, to)
 
-        Sanbase.Mock.prepare_mock2(
-          &Metric.timeseries_data/6,
+        Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ ->
           {:ok, [%{datetime: from, value: 1.0}]}
-        )
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          error =
-            context.business_pro_jwt_conn
-            |> post("/graphql", query_skeleton(query))
-            |> json_response(200)
-            |> get_in(["errors", Access.at(0), "message"])
-
-          assert error =~
-                   "is not accessible with the currently used SANAPI BUSINESS_PRO subscription"
-
-          result =
-            context.business_max_jwt_conn
-            |> post("/graphql", query_skeleton(query))
-            |> json_response(200)
-
-          refute Map.has_key?(result, "errors")
-
-          assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
-                   %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0}
-                 ]
         end)
+
+        error =
+          context.business_pro_jwt_conn
+          |> post("/graphql", query_skeleton(query))
+          |> json_response(200)
+          |> get_in(["errors", Access.at(0), "message"])
+
+        assert error =~
+                 "is not accessible with the currently used SANAPI BUSINESS_PRO subscription"
+
+        result =
+          context.business_max_jwt_conn
+          |> post("/graphql", query_skeleton(query))
+          |> json_response(200)
+
+        refute Map.has_key?(result, "errors")
+
+        assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
+                 %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0}
+               ]
       end)
     end
   end

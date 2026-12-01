@@ -53,7 +53,6 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
   }
 
   setup_all_with_mocks([
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]},
     {Sanbase.SocialData.TrendingWords, [:passthrough],
      [get_trending_words: fn _, _, _, _, _, _ -> trending_words_resp() end]}
   ]) do
@@ -61,6 +60,8 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
   end
 
   setup context do
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
     Repo.query!("ALTER SEQUENCE plans_id_seq RESTART WITH 9001")
 
     bundle_plan =

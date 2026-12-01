@@ -3,6 +3,10 @@ defmodule Sanbase.TestCacheScopeTest do
 
   alias Sanbase.TestCacheScope
 
+  # The helper processes answer at once, but on a loaded machine (several test
+  # partitions) the default 100ms of assert_receive is not always enough
+  @timeout 2_000
+
   # Runs `fun` in a fresh process that a different "test" owns.
   defp in_other_scope(fun) do
     parent = self()
@@ -14,7 +18,7 @@ defmodule Sanbase.TestCacheScopeTest do
       send(parent, {:result, result})
     end)
 
-    assert_receive {:result, result}
+    assert_receive {:result, result}, @timeout
     result
   end
 
@@ -41,19 +45,19 @@ defmodule Sanbase.TestCacheScopeTest do
 
   defp run_in(pid, fun) do
     send(pid, {:run, self(), fun})
-    assert_receive {:result, result}
+    assert_receive {:result, result}, @timeout
     result
   end
 
   defp stop_other_scope(pid) do
     send(pid, {:stop, self()})
-    assert_receive :stopped
+    assert_receive :stopped, @timeout
   end
 
   defp in_unowned_process(fun) do
     parent = self()
     spawn_link(fn -> send(parent, {:result, fun.()}) end)
-    assert_receive {:result, result}
+    assert_receive {:result, result}, @timeout
     result
   end
 

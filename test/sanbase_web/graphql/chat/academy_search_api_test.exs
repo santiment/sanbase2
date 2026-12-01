@@ -159,10 +159,12 @@ defmodule SanbaseWeb.Graphql.AcademySearchApiTest do
     setup do
       original = Application.get_env(:sanbase, PublicRateLimit)
 
+      # Hammer's fixed windows are aligned to the epoch, and a window that ends
+      # mid-test resets the count. An hour makes that unlikely, a minute did not.
       Application.put_env(:sanbase, PublicRateLimit,
         academy_search: [
-          anonymous: [{2, :timer.minutes(1)}, {3, :timer.hours(24)}],
-          authenticated: [{4, :timer.minutes(1)}]
+          anonymous: [{2, :timer.hours(1)}, {3, :timer.hours(24)}],
+          authenticated: [{4, :timer.hours(1)}]
         ]
       )
 
@@ -185,9 +187,9 @@ defmodule SanbaseWeb.Graphql.AcademySearchApiTest do
       end)
     end
 
-    test "a longer window limits a caller that stays under the per-minute limit" do
+    test "a longer window limits a caller that stays under the shorter window's limit" do
       Application.put_env(:sanbase, PublicRateLimit,
-        academy_search: [anonymous: [{5, :timer.minutes(1)}, {3, :timer.hours(24)}]]
+        academy_search: [anonymous: [{5, :timer.hours(1)}, {3, :timer.hours(24)}]]
       )
 
       ip_conn = %{build_conn() | remote_ip: {10, 7, 7, 7}}
@@ -197,9 +199,12 @@ defmodule SanbaseWeb.Graphql.AcademySearchApiTest do
           assert is_list(execute_query(ip_conn, search_query("mvrv", 5), "academySearch"))
         end
 
+        # The 4th call is under the hourly limit of 5, so only the 24h window
+        # can deny it. Don't assert the wait's unit: Hammer's fixed windows are
+        # aligned to the epoch, so the 24h window ends at 00:00 UTC and the wait
+        # is in minutes (or seconds) late in the UTC day.
         error = execute_query_with_error(ip_conn, search_query("mvrv", 5), "academySearch")
         assert error =~ "Rate limit exceeded. Try again in"
-        assert error =~ "hours"
       end)
     end
 

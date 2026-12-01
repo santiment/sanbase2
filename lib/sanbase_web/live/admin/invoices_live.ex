@@ -230,7 +230,12 @@ defmodule SanbaseWeb.Admin.InvoicesLive do
 
       <%!-- ── Generate controls ─────────────────────────────────────── --%>
       <div class="card bg-base-100 border border-base-300 p-4 mb-6">
-        <form phx-change="select_period" phx-submit="generate" class="flex items-end gap-4">
+        <form
+          id="invoices-select-period-form"
+          phx-change="select_period"
+          phx-submit="generate"
+          class="flex items-end gap-4"
+        >
           <fieldset class="fieldset">
             <legend class="fieldset-legend">Year</legend>
             <select name="year" class="select select-sm w-28">

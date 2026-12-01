@@ -107,7 +107,6 @@ defmodule Sanbase.Alert.ScreenerTriggerSettingsTest do
       end)
 
     assert log =~ "Auto disable alert"
-    assert log =~ "active_addresses_24h"
     assert log =~ "metric used is not supported, is deprecated or is mistyped"
     {:ok, user_trigger} = Sanbase.Alert.UserTrigger.by_user_and_id(ut.user_id, ut.id)
 

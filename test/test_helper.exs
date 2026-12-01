@@ -11,10 +11,15 @@ max_cases =
     value -> String.to_integer(value)
   end
 
+# capture_log: logs a test emits are printed only when that test fails, so expected
+# errors (a stubbed service being down, retries, ...) do not flood the output. Only
+# warnings and errors are kept: the default Logger level is :debug, and a failing
+# test's report would otherwise hold every request and query logged meanwhile.
 ExUnit.configure(
   # metricshub_live tests call a live metricshub server. Run them with `--only metricshub_live`
-  exclude: [skip_suite: true, metricshub_live: true],
-  max_cases: max_cases
+  exclude: [metricshub_live: true],
+  max_cases: max_cases,
+  capture_log: [level: :warning]
 )
 
 # What the VM sees of the machine. In CI, 4 partitions share one node's CPU.

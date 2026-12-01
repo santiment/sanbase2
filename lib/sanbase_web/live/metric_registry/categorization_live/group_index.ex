@@ -55,7 +55,7 @@ defmodule SanbaseWeb.Categorization.GroupLive.Index do
   def category_filter(assigns) do
     ~H"""
     <div class="mb-4">
-      <.simple_form for={%{}} as={:filter} phx-change="filter">
+      <.simple_form id="group-index-filter-form" for={%{}} as={:filter} phx-change="filter">
         <.input
           type="select"
           name="category_id"

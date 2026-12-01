@@ -89,7 +89,7 @@ defmodule SanbaseWeb.TagLive.Index do
   def filters(assigns) do
     ~H"""
     <div class="card bg-base-100 border border-base-300 shadow p-4 my-4">
-      <.simple_form for={%{}} as={:filters} phx-change="filter">
+      <.simple_form id="metric-tags-filter-form" for={%{}} as={:filters} phx-change="filter">
         <div class="flex flex-col sm:flex-row sm:flex-wrap gap-4">
           <AdminSharedComponents.metric_catalog_filter_inputs
             search_query={@search_query}

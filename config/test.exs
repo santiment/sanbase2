@@ -50,6 +50,11 @@ config :sanbase, Sanbase.PresignedS3Url.S3,
 
 config :sanbase, Sanbase.Messaging.Insight, enabled: "false"
 
+# No debug logs in tests (mostly one line per SQL query): a failing test's
+# captured logs would be flooded, also in tests tagged `capture_log: true`, which
+# keep every level. Tests that need debug logs raise the level themselves.
+config :logger, level: :info
+
 # Print only warnings and errors during test. Do not log JSON in tests.
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",

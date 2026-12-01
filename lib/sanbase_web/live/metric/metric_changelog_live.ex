@@ -168,7 +168,7 @@ defmodule SanbaseWeb.MetricChangelogLive do
 
   def search_form(assigns) do
     ~H"""
-    <form phx-submit="search" phx-change="suggest" class="mb-4">
+    <form id="metric-changelog-suggest-form" phx-submit="search" phx-change="suggest" class="mb-4">
       <div class="join w-full">
         <div class="relative flex-grow">
           <input

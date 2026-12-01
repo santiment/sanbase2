@@ -37,8 +37,9 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-    |> Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
@@ -64,8 +65,9 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-    |> Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
@@ -91,8 +93,9 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-    |> Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
@@ -118,8 +121,9 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
-    |> Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)

@@ -1,20 +1,13 @@
 defmodule Sanbase.Graphql.ApiMetricSocialMetricsTimeframeRestrictionTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
-  import Sanbase.TestHelpers
-
-  alias Sanbase.Metric
-
-  setup_all_with_mocks([
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]}
-  ]) do
-    []
-  end
 
   setup do
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
     user = insert(:user)
     project = insert(:random_erc20_project)
 
@@ -42,7 +35,7 @@ defmodule Sanbase.Graphql.ApiMetricSocialMetricsTimeframeRestrictionTest do
 
       result = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
 
       assert result =~
                "Both `from` and `to` parameters are outside the allowed interval you can query"
@@ -56,7 +49,7 @@ defmodule Sanbase.Graphql.ApiMetricSocialMetricsTimeframeRestrictionTest do
       query = metric_query(metric, slug, from, to, interval)
       result = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
 
       assert result =~
                "Both `from` and `to` parameters are outside the allowed interval you can query"
@@ -77,7 +70,7 @@ defmodule Sanbase.Graphql.ApiMetricSocialMetricsTimeframeRestrictionTest do
       query = metric_query(metric, slug, from, to, interval)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -89,7 +82,7 @@ defmodule Sanbase.Graphql.ApiMetricSocialMetricsTimeframeRestrictionTest do
       query = metric_query(metric, slug, from, to, interval)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end

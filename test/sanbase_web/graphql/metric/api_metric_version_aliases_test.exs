@@ -60,39 +60,37 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
       description: "Point-in-time seven"
     })
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_versions/1, {:ok, ["7.0", "7.1"]})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # Basic auth is not restricted by plan, so 7.0, which has no alias row, is listed
-      versions =
-        basic_auth_conn()
-        |> execute_query(available_versions_query(nil), "getMetric")
-        |> get_in(["metadata", "availableVersions"])
+    Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["7.0", "7.1"]} end)
 
-      assert %{
-               "version" => "7.1",
-               "versionNum" => "7.1",
-               "versionName" => "seven_pit:v1",
-               "description" => "Point-in-time seven"
-             } in versions
+    # Basic auth is not restricted by plan, so 7.0, which has no alias row, is listed
+    versions =
+      basic_auth_conn()
+      |> execute_query(available_versions_query(nil), "getMetric")
+      |> get_in(["metadata", "availableVersions"])
 
-      assert %{
-               "version" => "7.0",
-               "versionNum" => "7.0",
-               "versionName" => "7.0",
-               "description" => nil
-             } in versions
-    end)
+    assert %{
+             "version" => "7.1",
+             "versionNum" => "7.1",
+             "versionName" => "seven_pit:v1",
+             "description" => "Point-in-time seven"
+           } in versions
+
+    assert %{
+             "version" => "7.0",
+             "versionNum" => "7.0",
+             "versionName" => "7.0",
+             "description" => nil
+           } in versions
   end
 
   test "an alias edit is visible on the next request, without waiting for the GraphQL cache" do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_versions/1, {:ok, ["7.1"]})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert [%{"versionName" => "7.1"}] = available_version_names(basic_auth_conn())
+    Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["7.1"]} end)
 
-      create_alias!(%{version_num: "7.1", version_name: "seven_pit:v1"})
+    assert [%{"versionName" => "7.1"}] = available_version_names(basic_auth_conn())
 
-      assert [%{"versionName" => "seven_pit:v1"}] = available_version_names(basic_auth_conn())
-    end)
+    create_alias!(%{version_num: "7.1", version_name: "seven_pit:v1"})
+
+    assert [%{"versionName" => "seven_pit:v1"}] = available_version_names(basic_auth_conn())
   end
 
   test "an unknown version name is rejected with the known names", ctx do
@@ -149,26 +147,20 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
       {:ok, apikey} = Sanbase.Accounts.Apikey.generate_apikey(insert(:user))
       apikey_conn = setup_apikey_auth(build_conn(), apikey)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/1,
-        {:ok, ["1.0", "7.0", "8.0"]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert version_nums(available_version_names(ctx.conn)) == ["1.0", "8.0"]
-        assert version_nums(available_version_names(apikey_conn)) == ["1.0", "7.0"]
-        assert version_nums(available_version_names(build_conn())) == ["1.0"]
-      end)
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["1.0", "7.0", "8.0"]} end)
+
+      assert version_nums(available_version_names(ctx.conn)) == ["1.0", "8.0"]
+      assert version_nums(available_version_names(apikey_conn)) == ["1.0", "7.0"]
+      assert version_nums(available_version_names(build_conn())) == ["1.0"]
     end
 
     test "in getAccessRestrictions, for the product asked about", ctx do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/0,
+      Mimic.stub(Sanbase.Metric, :available_versions, fn ->
         {:ok, %{@metric => ["1.0", "7.0", "8.0"]}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert restriction_version_nums(ctx.conn, "SANAPI") == ["1.0", "7.0"]
-        assert restriction_version_nums(ctx.conn, "SANBASE") == ["1.0", "8.0"]
       end)
+
+      assert restriction_version_nums(ctx.conn, "SANAPI") == ["1.0", "7.0"]
+      assert restriction_version_nums(ctx.conn, "SANBASE") == ["1.0", "8.0"]
     end
   end
 
@@ -182,49 +174,40 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
     end
 
     test "in the metric metadata, for the caller's plan", ctx do
-      Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_versions/1, {:ok, ctx.versions})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert metadata_version_nums(apikey_conn(:subscription_business_max_yearly)) ==
-                 ["1.0", "5.0", "5.1"]
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ctx.versions} end)
 
-        assert metadata_version_nums(apikey_conn(:subscription_business_max_monthly)) ==
-                 ["1.0", "5.0"]
+      assert metadata_version_nums(apikey_conn(:subscription_business_max_yearly)) ==
+               ["1.0", "5.0", "5.1"]
 
-        assert metadata_version_nums(apikey_conn(nil)) == ["1.0"]
-        assert metadata_version_nums(build_conn()) == ["1.0"]
-        # Sanbase plans have every version
-        assert metadata_version_nums(ctx.conn) == ["1.0", "5.0", "5.1"]
-      end)
+      assert metadata_version_nums(apikey_conn(:subscription_business_max_monthly)) ==
+               ["1.0", "5.0"]
+
+      assert metadata_version_nums(apikey_conn(nil)) == ["1.0"]
+      assert metadata_version_nums(build_conn()) == ["1.0"]
+      # Sanbase plans have every version
+      assert metadata_version_nums(ctx.conn) == ["1.0", "5.0", "5.1"]
     end
 
     test "in getAccessRestrictions, a named plan at its best", ctx do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/0,
-        {:ok, %{@metric => ctx.versions}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert restriction_version_nums(ctx.conn, "SANAPI", "FREE") == ["1.0"]
-        assert restriction_version_nums(ctx.conn, "SANAPI", "BUSINESS_PRO") == ["1.0", "5.0"]
-        # Point-in-time needs a yearly Business Max - which a named plan can be
-        assert restriction_version_nums(ctx.conn, "SANAPI", "BUSINESS_MAX") ==
-                 ["1.0", "5.0", "5.1"]
+      Mimic.stub(Sanbase.Metric, :available_versions, fn -> {:ok, %{@metric => ctx.versions}} end)
 
-        assert restriction_version_nums(ctx.conn, "SANBASE", "FREE") == ["1.0", "5.0", "5.1"]
-      end)
+      assert restriction_version_nums(ctx.conn, "SANAPI", "FREE") == ["1.0"]
+      assert restriction_version_nums(ctx.conn, "SANAPI", "BUSINESS_PRO") == ["1.0", "5.0"]
+      # Point-in-time needs a yearly Business Max - which a named plan can be
+      assert restriction_version_nums(ctx.conn, "SANAPI", "BUSINESS_MAX") ==
+               ["1.0", "5.0", "5.1"]
+
+      assert restriction_version_nums(ctx.conn, "SANBASE", "FREE") == ["1.0", "5.0", "5.1"]
     end
 
     test "in getAccessRestrictions, the caller's own plan by its subscription", ctx do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/0,
-        {:ok, %{@metric => ctx.versions}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert restriction_version_nums(apikey_conn(:subscription_business_max_monthly), "SANAPI") ==
-                 ["1.0", "5.0"]
+      Mimic.stub(Sanbase.Metric, :available_versions, fn -> {:ok, %{@metric => ctx.versions}} end)
 
-        assert restriction_version_nums(apikey_conn(:subscription_business_max_yearly), "SANAPI") ==
-                 ["1.0", "5.0", "5.1"]
-      end)
+      assert restriction_version_nums(apikey_conn(:subscription_business_max_monthly), "SANAPI") ==
+               ["1.0", "5.0"]
+
+      assert restriction_version_nums(apikey_conn(:subscription_business_max_yearly), "SANAPI") ==
+               ["1.0", "5.0", "5.1"]
     end
 
     test "in getAccessRestrictions about SanAPI, a web app user gets their API key's answer" do
@@ -237,21 +220,19 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
       %{user: sanbase_pro} = insert(:subscription_pro_sanbase, user: insert(:user))
       %{user: sanapi_pro} = insert(:subscription_pro, user: insert(:user))
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/0,
+      Mimic.stub(Sanbase.Metric, :available_versions, fn ->
         {:ok, %{@metric => ["1.0", "6.0"]}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for {user, expected} <- [{sanbase_pro, ["1.0"]}, {sanapi_pro, ["1.0", "6.0"]}] do
-          {:ok, apikey} = Sanbase.Accounts.Apikey.generate_apikey(user)
-
-          assert restriction_version_nums(setup_jwt_auth(build_conn(), user), "SANAPI") ==
-                   expected
-
-          assert restriction_version_nums(setup_apikey_auth(build_conn(), apikey), "SANAPI") ==
-                   expected
-        end
       end)
+
+      for {user, expected} <- [{sanbase_pro, ["1.0"]}, {sanapi_pro, ["1.0", "6.0"]}] do
+        {:ok, apikey} = Sanbase.Accounts.Apikey.generate_apikey(user)
+
+        assert restriction_version_nums(setup_jwt_auth(build_conn(), user), "SANAPI") ==
+                 expected
+
+        assert restriction_version_nums(setup_apikey_auth(build_conn(), apikey), "SANAPI") ==
+                 expected
+      end
     end
 
     test "in getAccessRestrictions, a FREE caller's own plan has no billing interval", ctx do
@@ -261,16 +242,14 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
         plan_access: [%{product: "SANAPI", plan: "ANY", billing_interval: "month"}]
       })
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/0,
+      Mimic.stub(Sanbase.Metric, :available_versions, fn ->
         {:ok, %{@metric => ["1.0", "6.0"]}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        # As getMetric would answer: a monthly-only row does not match no subscription
-        assert restriction_version_nums(apikey_conn(nil), "SANAPI") == ["1.0"]
-        # FREE asked about by name has no billing interval either
-        assert restriction_version_nums(ctx.conn, "SANAPI", "FREE") == ["1.0"]
       end)
+
+      # As getMetric would answer: a monthly-only row does not match no subscription
+      assert restriction_version_nums(apikey_conn(nil), "SANAPI") == ["1.0"]
+      # FREE asked about by name has no billing interval either
+      assert restriction_version_nums(ctx.conn, "SANAPI", "FREE") == ["1.0"]
     end
 
     test "while plan access enforcement is off, every exposed version is listed", ctx do
@@ -279,10 +258,9 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
       try do
         Application.put_env(:sanbase, Sanbase.Billing.Plan.MetricVersionAccess, enforce: false)
 
-        Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_versions/1, {:ok, ctx.versions})
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          assert metadata_version_nums(apikey_conn(nil)) == ["1.0", "5.0", "5.1"]
-        end)
+        Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ctx.versions} end)
+
+        assert metadata_version_nums(apikey_conn(nil)) == ["1.0", "5.0", "5.1"]
       after
         Application.put_env(:sanbase, Sanbase.Billing.Plan.MetricVersionAccess, config)
       end

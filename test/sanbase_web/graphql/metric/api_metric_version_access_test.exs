@@ -527,13 +527,12 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAccessTest do
       { getMetric(metric: "#{@metric}") { metadata { availableVersions { versionNum } } } }
       """
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_versions/1, {:ok, ["1.0", "2.0"]})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for conn <- [build_conn(), apikey_conn(:subscription_business_max_yearly)] do
-          assert %{"metadata" => %{"availableVersions" => [%{"versionNum" => "1.0"}]}} =
-                   execute_query(conn, query, "getMetric")
-        end
-      end)
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["1.0", "2.0"]} end)
+
+      for conn <- [build_conn(), apikey_conn(:subscription_business_max_yearly)] do
+        assert %{"metadata" => %{"availableVersions" => [%{"versionNum" => "1.0"}]}} =
+                 execute_query(conn, query, "getMetric")
+      end
     end
   end
 

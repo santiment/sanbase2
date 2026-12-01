@@ -87,23 +87,19 @@ defmodule Sanbase.MCP.BanTest do
     {:ok, fresh} = User.by_id(user.id)
     User.mcp_unban!(fresh)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.available_slugs/1,
-      {:ok, ["bitcoin"]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        try_few_times(
-          fn ->
-            Sanbase.MCP.Client.call_tool("metrics_and_assets_discovery_tool", %{
-              metric: "price_usd"
-            })
-          end,
-          attempts: 3,
-          sleep: 250
-        )
+    Mimic.stub(Sanbase.Metric, :available_slugs, fn _ -> {:ok, ["bitcoin"]} end)
 
-      assert {:ok, %Anubis.MCP.Response{is_error: false}} = result
-    end)
+    result =
+      try_few_times(
+        fn ->
+          Sanbase.MCP.Client.call_tool("metrics_and_assets_discovery_tool", %{
+            metric: "price_usd"
+          })
+        end,
+        attempts: 3,
+        sleep: 250
+      )
+
+    assert {:ok, %Anubis.MCP.Response{is_error: false}} = result
   end
 end

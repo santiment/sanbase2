@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.GetMostUsedApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
@@ -396,6 +396,10 @@ defmodule SanbaseWeb.Graphql.GetMostUsedApiTest do
   test "get most used screeners with metrics filter", context do
     %{conn: conn} = context
 
+    # valid_function?/1 below evaluates the filters; answer them without ClickHouse.
+    # The stub belongs to this test only.
+    Mimic.stub(Sanbase.Metric, :slugs_by_filter, fn _, _, _, _, _, _ -> {:ok, []} end)
+
     function = fn metrics ->
       function = %Sanbase.WatchlistFunction{
         name: "selector",
@@ -414,10 +418,8 @@ defmodule SanbaseWeb.Graphql.GetMostUsedApiTest do
         }
       }
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_by_filter/6, {:ok, []})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert Sanbase.WatchlistFunction.valid_function?(function)
-      end)
+      # valid_function?/1 returns true or {:error, reason}; a bare assert would accept both
+      assert Sanbase.WatchlistFunction.valid_function?(function) == true
 
       function
     end

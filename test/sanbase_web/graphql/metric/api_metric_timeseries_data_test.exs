@@ -196,29 +196,27 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
         :label in selectors and :owner in selectors
       end)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.timeseries_data/6,
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok, [%{datetime: ~U[2020-01-01 00:00:00Z], value: 1.0}]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for metric <- label_metrics do
-        result =
-          get_timeseries_metric(
-            conn,
-            metric,
-            %{slug: slug, owner: "Binance", label: "centralized_exchange"},
-            from,
-            to,
-            interval,
-            :avg
-          )
-          |> extract_timeseries_data()
-
-        assert result == [
-                 %{"value" => 1.0, "datetime" => "2020-01-01T00:00:00Z"}
-               ]
-      end
     end)
+
+    for metric <- label_metrics do
+      result =
+        get_timeseries_metric(
+          conn,
+          metric,
+          %{slug: slug, owner: "Binance", label: "centralized_exchange"},
+          from,
+          to,
+          interval,
+          :avg
+        )
+        |> extract_timeseries_data()
+
+      assert result == [
+               %{"value" => 1.0, "datetime" => "2020-01-01T00:00:00Z"}
+             ]
+    end
   end
 
   test "timeseriesDataJson", context do
@@ -313,35 +311,33 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
 
     metrics = Metric.available_timeseries_metrics() |> Enum.shuffle() |> Enum.take(100)
 
-    Sanbase.Mock.prepare_mock2(
-      &Metric.timeseries_data/6,
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        for metric <- metrics do
-          get_timeseries_metric(
-            conn,
-            metric,
-            %{slug: slug},
-            from,
-            to,
-            interval,
-            aggregation
-          )
-          |> extract_timeseries_data()
-        end
-
-      # Assert that all results are lists where we have a map with values
-      assert Enum.all?(
-               result,
-               &match?([%{"datetime" => _, "value" => _} | _], &1)
-             )
     end)
+
+    result =
+      for metric <- metrics do
+        get_timeseries_metric(
+          conn,
+          metric,
+          %{slug: slug},
+          from,
+          to,
+          interval,
+          aggregation
+        )
+        |> extract_timeseries_data()
+      end
+
+    # Assert that all results are lists where we have a map with values
+    assert Enum.all?(
+             result,
+             &match?([%{"datetime" => _, "value" => _} | _], &1)
+           )
   end
 
   test "returns data for all available aggregations of a metric", context do

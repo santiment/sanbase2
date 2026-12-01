@@ -2,11 +2,11 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.TestHelpers
 
-  alias Sanbase.Metric
   alias Sanbase.Signal
   alias Sanbase.Clickhouse.TopHolders
 
@@ -18,7 +18,6 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
   setup_all_with_mocks([
     {Sanbase.Price, [:passthrough], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]},
     {Sanbase.Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]},
     {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]},
     {Sanbase.Alert.UserTrigger, [:passthrough],
@@ -28,6 +27,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
   end
 
   setup do
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
     user = insert(:user, metric_access_level: "alpha")
     project = insert(:random_erc20_project)
 
@@ -47,7 +48,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -83,8 +84,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -109,7 +110,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -125,7 +126,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
       assert result != nil
     end
 
@@ -170,7 +171,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end
@@ -190,7 +191,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -226,7 +227,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -328,7 +329,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -340,8 +341,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -353,8 +354,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -366,7 +367,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -378,7 +379,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -390,7 +391,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -402,7 +403,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -414,7 +415,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end

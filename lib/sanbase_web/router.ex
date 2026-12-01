@@ -512,6 +512,7 @@ defmodule SanbaseWeb.Router do
 
   scope "/", SanbaseWeb do
     get("/metric_registry_export", MetricRegistryController, :export_json)
+    get("/metric_registry_dump", MetricRegistryController, :export_dump)
     post("/sync_metric_registry", MetricRegistryController, :sync)
 
     post(

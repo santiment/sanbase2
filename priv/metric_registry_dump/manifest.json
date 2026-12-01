@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "source": "local",
+  "released_only": true,
+  "tables": {
+    "metric_categories": 0,
+    "metric_groups": 0,
+    "metric_tags": 5,
+    "ui_metadata_categories": 0,
+    "ui_metadata_groups": 0,
+    "metric_registry": 804,
+    "metric_category_mappings": 0,
+    "metric_ui_metadata": 0,
+    "metric_tag_mappings": 0,
+    "metric_display_order": 0
+  }
+}

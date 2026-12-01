@@ -283,3 +283,25 @@ are out of sync. It can be run only from stage.
 The `History` button on the metric page lists all the changes applied to a metric, each
 marked with what caused it: an approved or undone change request (on stage) or a sync
 (on production).
+
+---
+
+## The Local Dump
+
+The registry lives only in the database. There are no metric JSON files any more, and the
+application never falls back to a file when the database is unavailable.
+
+For local development and the tests, a dump of the production registry is committed in
+`priv/metric_registry_dump/`: a `manifest.json` and one JSON file per table. It covers
+the registry and the tables depending on it (categories, groups, mappings, ui metadata,
+tags and display order), with all columns and the original ids. Only **released**
+metrics are included, because the repository is public.
+
+- `mix metric_registry.load` replaces the local tables with the dump. It runs only
+  against a local `sanbase_dev`/`sanbase_test` database, refuses anything that looks like
+  stage or production (including a set `DATABASE_URL`), and asks you to type `yes` before
+  deleting any data. `--dry-run` shows what would change. `mix ecto.setup` runs it on the
+  fresh database, and the test seeds load the dump on every test run.
+- `mix metric_registry.dump` refreshes the dump from production (it needs the
+  `METRIC_REGISTRY_EXPORT_SECRET` env var). Run it when production has changed, review the
+  diff and commit it. The dump is refreshed by hand, so it can be behind production.

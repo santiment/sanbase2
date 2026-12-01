@@ -13,6 +13,9 @@ properties([
 slaveTemplates = new podTemplates()
 
 def numPartitions = 4
+// Repo connections per test partition (each partition has its own Postgres).
+// The partition runs that many minus 4 async test modules at once (config/test.exs).
+def testPoolSize = 20
 
 slaveTemplates.dockerTemplate { label ->
   node(label) {
@@ -95,6 +98,7 @@ slaveTemplates.dockerTemplate { label ->
                   --network ${networkName} \
                   --env DATABASE_URL=postgres://postgres:password@${dbHost}:5432/postgres \
                   --env MIX_TEST_PARTITION=${partition} \
+                  --env TEST_POOL_SIZE=${testPoolSize} \
                   --env ELIXIR_ERL_OPTIONS='+sbwt none +sbwtdcpu none +sbwtdio none' \
                   -v ${failuresDir}:/app/_build/test/failures \
                   -t ${imageTag} \

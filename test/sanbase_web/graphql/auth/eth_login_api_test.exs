@@ -18,12 +18,24 @@ defmodule SanbaseWeb.Graphql.EthLoginApiTest do
     signature = "0xeba4d1a091ca6e7cb0_signature_check_will_be_mocked"
 
     # Mock the external call to Ethauth. Mock the call to trial subscription creation.
-    Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-    |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
+    Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+      true
+    end)
+
+    Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+      :ok
+    end)
+
+    Mimic.stub(Sanbase.SmartContracts.UniswapPair, :total_supply, fn _ ->
+      10.00
+    end)
+
+    Mimic.stub(Sanbase.SmartContracts.UniswapPair, :get_san_position, fn _ ->
+      1
+    end)
+
+    Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
     |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v3/1, false)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.SmartContracts.UniswapPair.total_supply/1, 10.00)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.SmartContracts.UniswapPair.get_san_position/1, 1)
     |> Sanbase.Mock.run_with_mocks(fn ->
       result =
         eth_login(context.conn, address, signature, message_hash)
@@ -47,9 +59,15 @@ defmodule SanbaseWeb.Graphql.EthLoginApiTest do
     signature = "0xeba4d1a091ca6e7cb0_signature_check_will_be_mocked"
 
     # Mock the external call to Ethauth. Mock the call to trial subscription creation.
-    Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-    |> Sanbase.Mock.prepare_mock2(
+    Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+      true
+    end)
+
+    Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+      :ok
+    end)
+
+    Sanbase.Mock.prepare_mock2(
       &LiquiditySubscription.user_staked_in_uniswap_v2/1,
       false
     )
@@ -82,9 +100,15 @@ defmodule SanbaseWeb.Graphql.EthLoginApiTest do
     signature = "0xeba4d1a091ca6e7cb0_signature_check_will_be_mocked"
 
     # Mock the external call to Ethauth. Mock the call to trial subscription creation.
-    Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-    |> Sanbase.Mock.prepare_mock2(
+    Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+      true
+    end)
+
+    Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+      :ok
+    end)
+
+    Sanbase.Mock.prepare_mock2(
       &LiquiditySubscription.user_staked_in_uniswap_v2/1,
       false
     )
@@ -117,20 +141,24 @@ defmodule SanbaseWeb.Graphql.EthLoginApiTest do
     signature = "0xeba4d1a091ca6e7cb0_signature_check_will_be_mocked"
 
     # Mock the external call to Ethauth
-    Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      log =
-        capture_log(fn ->
-          error_msg =
-            eth_login(context.conn, address, signature, message_hash)
-            |> get_in(["errors", Access.at(0), "message"])
-
-          assert error_msg == "Wallet Login verification failed"
-        end)
-
-      assert log =~ "Login failed: invalid signature"
+    Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+      true
     end)
+
+    Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+      :ok
+    end)
+
+    log =
+      capture_log(fn ->
+        error_msg =
+          eth_login(context.conn, address, signature, message_hash)
+          |> get_in(["errors", Access.at(0), "message"])
+
+        assert error_msg == "Wallet Login verification failed"
+      end)
+
+    assert log =~ "Login failed: invalid signature"
   end
 
   defp eth_login(conn, address, signature, message_hash) do

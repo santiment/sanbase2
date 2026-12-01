@@ -2,7 +2,6 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
   # Mock (meck) replaces modules globally, so these tests cannot be async.
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
   import ExUnit.CaptureLog
@@ -73,7 +72,9 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
   end
 
   describe "email login with registration disabled" do
-    setup_with_mocks([{Sanbase.Accounts.Turnstile, [], [validate: fn _, _ -> :ok end]}]) do
+    setup do
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ -> :ok end)
+
       Sanbase.MimicHelpers.stub_mocks([
         {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]}
       ])
@@ -121,20 +122,24 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
     test "a new address gets an error and no user is created", context do
       users_count_before = Sanbase.Repo.aggregate(User, :count)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-      |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        log =
-          capture_log(fn ->
-            error_msg =
-              eth_login(context.conn)
-              |> get_in(["errors", Access.at(0), "message"])
-
-            assert error_msg == @message
-          end)
-
-        assert log =~ "registrations are disabled"
+      Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+        true
       end)
+
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+        :ok
+      end)
+
+      log =
+        capture_log(fn ->
+          error_msg =
+            eth_login(context.conn)
+            |> get_in(["errors", Access.at(0), "message"])
+
+          assert error_msg == @message
+        end)
+
+      assert log =~ "registrations are disabled"
 
       assert Sanbase.Repo.aggregate(User, :count) == users_count_before
       assert Sanbase.Accounts.EthAccount.by_address(@address) == nil
@@ -145,9 +150,15 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
       {:ok, user} = Sanbase.Accounts.create_user_with_eth_address(@address)
       {:ok, _} = FeatureToggle.disable_user_registration()
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-      |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-      |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
+      Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+        true
+      end)
+
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+        :ok
+      end)
+
+      Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
       |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v3/1, false)
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = eth_login(context.conn) |> get_in(["data", "ethLogin"])
@@ -173,16 +184,20 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
     test "a new address gets an error and no user is created", context do
       users_count_before = Sanbase.Repo.aggregate(User, :count)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-      |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        capture_log(fn ->
-          error_msg =
-            eth_login(context.conn)
-            |> get_in(["errors", Access.at(0), "message"])
+      Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+        true
+      end)
 
-          assert error_msg == @message
-        end)
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+        :ok
+      end)
+
+      capture_log(fn ->
+        error_msg =
+          eth_login(context.conn)
+          |> get_in(["errors", Access.at(0), "message"])
+
+        assert error_msg == @message
       end)
 
       assert Sanbase.Repo.aggregate(User, :count) == users_count_before
@@ -194,9 +209,15 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
       {:ok, user} = Sanbase.Accounts.create_user_with_eth_address(@address)
       {:ok, _} = FeatureToggle.disable_eth_registration()
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.InternalServices.Ethauth.valid_signature?/2, true)
-      |> Sanbase.Mock.prepare_mock2(&Sanbase.Accounts.Turnstile.validate/2, :ok)
-      |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
+      Mimic.stub(Sanbase.InternalServices.Ethauth, :valid_signature?, fn _, _ ->
+        true
+      end)
+
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ ->
+        :ok
+      end)
+
+      Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
       |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v3/1, false)
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = eth_login(context.conn) |> get_in(["data", "ethLogin"])

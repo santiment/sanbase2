@@ -46,23 +46,24 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
         {:ok, trending_words_response(from)}
       end)
 
-      Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        top_words = get_top_words(context.conn, from, to)
-
-        assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
-
-        for word <- top_words do
-          assert word["summary"] == "#{word["word"]} summary"
-          assert word["bullishSummary"] == "#{word["word"]} bullish summary"
-          assert word["bearishSummary"] == "#{word["word"]} bearish summary"
-          assert word["summaries"] == [%{"summary" => "#{word["word"]} summary"}]
-          refute inspect(word) =~ "***"
-        end
-
-        assert [%{"word" => "word1", "topDocuments" => [document]} | _] = top_words
-        assert %{"text" => "word1 document", "screenName" => "santiment"} = document
+      Mimic.stub(Req, :get, fn _, _ ->
+        documents_response()
       end)
+
+      top_words = get_top_words(context.conn, from, to)
+
+      assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
+
+      for word <- top_words do
+        assert word["summary"] == "#{word["word"]} summary"
+        assert word["bullishSummary"] == "#{word["word"]} bullish summary"
+        assert word["bearishSummary"] == "#{word["word"]} bearish summary"
+        assert word["summaries"] == [%{"summary" => "#{word["word"]} summary"}]
+        refute inspect(word) =~ "***"
+      end
+
+      assert [%{"word" => "word1", "topDocuments" => [document]} | _] = top_words
+      assert %{"text" => "word1 document", "screenName" => "santiment"} = document
     end
 
     test "is not masked when a FREE user made the same request first", context do
@@ -72,31 +73,30 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
         {:ok, trending_words_response(from)}
       end)
 
-      Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        free_top_words = get_top_words(context.free_conn, from, to)
-        assert Enum.map(free_top_words, & &1["word"]) == ["***", "***", "***", "word4"]
-
-        top_words = get_top_words(context.conn, from, to)
-        assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
+      Mimic.stub(Req, :get, fn _, _ ->
+        documents_response()
       end)
+
+      free_top_words = get_top_words(context.free_conn, from, to)
+      assert Enum.map(free_top_words, & &1["word"]) == ["***", "***", "***", "word4"]
+
+      top_words = get_top_words(context.conn, from, to)
+      assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
     end
 
     test "trending stories are not masked when a FREE user made the same request first",
          context do
       {from, to} = from_to(1, 0)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.SocialData.TrendingStories.get_trending_stories/5,
+      Mimic.stub(Sanbase.SocialData.TrendingStories, :get_trending_stories, fn _, _, _, _, _ ->
         {:ok, trending_stories_response(from)}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        free_titles = get_top_story_titles(context.free_conn, from, to)
-        assert free_titles == ["***", "***", "***", "story4"]
-
-        titles = get_top_story_titles(context.conn, from, to)
-        assert titles == ["story1", "story2", "story3", "story4"]
       end)
+
+      free_titles = get_top_story_titles(context.free_conn, from, to)
+      assert free_titles == ["***", "***", "***", "story4"]
+
+      titles = get_top_story_titles(context.conn, from, to)
+      assert titles == ["story1", "story2", "story3", "story4"]
     end
 
     test "realtime data and 2 years of history are passed through unchanged", context do

@@ -48,8 +48,11 @@ defmodule SanbaseWeb.Graphql.EcosystemsDataFetchErrorTest do
 
     fetch = Sanbase.Mock.wrap_consecutives([failing_fetch(context.failure)], arity: context.arity)
 
+    Mimic.stub(Sanbase.Parallel, :dataloader_timeout, fn ->
+      300
+    end)
+
     Sanbase.Mock.prepare_mock(Sanbase.Ecosystem.Metric, context.fun, fetch)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Parallel.dataloader_timeout/0, 300)
     |> Sanbase.Mock.run_with_mocks(fn ->
       result =
         context.conn

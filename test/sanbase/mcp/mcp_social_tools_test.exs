@@ -150,22 +150,20 @@ defmodule SanbaseWeb.Graphql.MCPSocialToolsTest do
     end
 
     defp stories_for(time_period, stories) do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.SocialData.TrendingStories.get_trending_stories/4,
+      Mimic.stub(Sanbase.SocialData.TrendingStories, :get_trending_stories, fn _, _, _, _ ->
         {:ok, stories}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert {:ok, response} =
-                 call_tool("combined_trends_tool", %{
-                   time_period: time_period,
-                   include_words: false
-                 })
-
-        %{"metadata" => metadata, "trends" => %{"trending_stories" => periods}} =
-          decode(response)
-
-        {metadata, periods}
       end)
+
+      assert {:ok, response} =
+               call_tool("combined_trends_tool", %{
+                 time_period: time_period,
+                 include_words: false
+               })
+
+      %{"metadata" => metadata, "trends" => %{"trending_stories" => periods}} =
+        decode(response)
+
+      {metadata, periods}
     end
 
     defp period_hours_ago(now, %{"datetime" => datetime}) do

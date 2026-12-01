@@ -27,8 +27,11 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
 
       rows = trending_words_rows(context)
 
+      Mimic.stub(Req, :get, fn _, _ ->
+        req_response()
+      end)
+
       Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, req_response())
       |> Sanbase.Mock.run_with_mocks(fn ->
         args = %{from: dt1, to: dt3, interval: "1d", size: 2}
 
@@ -165,8 +168,11 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
 
       rows = trending_words_rows(context)
 
+      Mimic.stub(Req, :get, fn _, _ ->
+        req_response()
+      end)
+
       Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, req_response())
       |> Sanbase.Mock.run_with_mocks(fn ->
         args = %{from: from, to: now, interval: "1d", size: 2}
 
@@ -314,18 +320,19 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
         {:error, "Something broke"}
       end)
 
-      Sanbase.Mock.prepare_mock2(&Req.get/2, req_response())
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        args = %{from: dt1, to: dt2, interval: "1h", size: 10}
-
-        query = trending_words_query(args)
-
-        error_msg =
-          execute(context.conn, query)
-          |> get_error_message()
-
-        assert error_msg =~ "Something broke"
+      Mimic.stub(Req, :get, fn _, _ ->
+        req_response()
       end)
+
+      args = %{from: dt1, to: dt2, interval: "1h", size: 10}
+
+      query = trending_words_query(args)
+
+      error_msg =
+        execute(context.conn, query)
+        |> get_error_message()
+
+      assert error_msg =~ "Something broke"
     end
   end
 

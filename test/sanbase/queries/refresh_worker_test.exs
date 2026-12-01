@@ -106,13 +106,12 @@ defmodule Sanbase.Queries.RefreshWorkerTest do
     test "the transient ClickHouse error #{error} is retried and keeps the next scheduled refresh" do
       job = refresh_job()
 
-      mock_run_query({:error, "[9eaa0d5b] " <> unquote(error)})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert {:error, error} = RefreshWorker.perform(job)
-        assert error =~ unquote(error)
+      stub_run_query({:error, "[9eaa0d5b] " <> unquote(error)})
 
-        assert [%Oban.Job{state: "scheduled"}] = scheduled_refresh_jobs()
-      end)
+      assert {:error, error} = RefreshWorker.perform(job)
+      assert error =~ unquote(error)
+
+      assert [%Oban.Job{state: "scheduled"}] = scheduled_refresh_jobs()
     end
   end
 
@@ -124,14 +123,13 @@ defmodule Sanbase.Queries.RefreshWorkerTest do
     test "the deterministic ClickHouse error #{error} cancels the job and the next scheduled refresh" do
       job = refresh_job()
 
-      mock_run_query({:error, "[9eaa0d5b] " <> unquote(error)})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert {:cancel, error} = RefreshWorker.perform(job)
-        assert error =~ "query_id=#{job.args["query_id"]}"
-        assert error =~ unquote(error)
+      stub_run_query({:error, "[9eaa0d5b] " <> unquote(error)})
 
-        assert [%Oban.Job{state: "cancelled"}] = scheduled_refresh_jobs()
-      end)
+      assert {:cancel, error} = RefreshWorker.perform(job)
+      assert error =~ "query_id=#{job.args["query_id"]}"
+      assert error =~ unquote(error)
+
+      assert [%Oban.Job{state: "cancelled"}] = scheduled_refresh_jobs()
     end
   end
 
@@ -149,10 +147,10 @@ defmodule Sanbase.Queries.RefreshWorkerTest do
     }
   end
 
-  defp mock_run_query(result) do
-    Sanbase.Mock.prepare_mock(Sanbase.Queries, :run_query, fn _query, _user, _metadata, _opts ->
-      result
-    end)
+  # Sanbase.Queries is copied by Mimic (see Sanbase.MimicHelpers)
+  defp stub_run_query(result) do
+    Mimic.stub(Sanbase.Queries, :run_query, fn _query, _user, _metadata, _opts -> result end)
+    :ok
   end
 
   defp scheduled_refresh_jobs() do

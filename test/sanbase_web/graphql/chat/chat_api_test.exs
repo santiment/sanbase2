@@ -7,7 +7,6 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   import Sanbase.Factory
   import Sanbase.TestHelpers
   import Mox
-  import Mock
 
   alias Sanbase.Chat
 
@@ -64,14 +63,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     # These tests check the chat plumbing, not the Academy answer. Without this mock
     # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
     # answer).
-    setup_with_mocks([
-      {Sanbase.AI.AcademyAIService, [:passthrough],
-       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
-         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
-       end}
-    ]) do
-      :ok
-    end
+    setup :stub_academy_answer
 
     test "creates a new chat when chat_id not provided", %{conn: conn, user: user} do
       mutation = """
@@ -207,14 +199,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     # These tests check the chat plumbing, not the Academy answer. Without this mock
     # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
     # answer).
-    setup_with_mocks([
-      {Sanbase.AI.AcademyAIService, [:passthrough],
-       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
-         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
-       end}
-    ]) do
-      :ok
-    end
+    setup :stub_academy_answer
 
     setup %{user: user} do
       {:ok, chat} = Chat.create_chat(%{title: "Test Chat", user_id: user.id, type: "academy_qa"})
@@ -613,14 +598,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     # These tests check the chat plumbing, not the Academy answer. Without this mock
     # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
     # answer).
-    setup_with_mocks([
-      {Sanbase.AI.AcademyAIService, [:passthrough],
-       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
-         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
-       end}
-    ]) do
-      :ok
-    end
+    setup :stub_academy_answer
 
     test "full conversation flow", %{conn: conn} do
       # 1. Create a new chat with first message
@@ -920,5 +898,13 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     |> json_response(200)
     |> Map.get("errors")
     |> hd()
+  end
+
+  defp stub_academy_answer(_context) do
+    Mimic.stub(Sanbase.AI.AcademyAIService, :generate_local_response, fn _, _, _, _ ->
+      {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
+    end)
+
+    :ok
   end
 end

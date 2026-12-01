@@ -258,7 +258,7 @@ defmodule Sanbase.Knowledge.AcademyQuestionsTest do
 
       markdown = "# MVRV\n\n" <> String.duplicate("MVRV compares market and realized value. ", 30)
 
-      Sanbase.Mock.prepare_mock(Req, :get, fn url, _opts ->
+      Mimic.stub(Req, :get, fn url, _opts ->
         cond do
           url =~ "/git/trees/" ->
             {:ok,
@@ -274,12 +274,12 @@ defmodule Sanbase.Knowledge.AcademyQuestionsTest do
             {:ok, %Req.Response{status: 200, body: github_file(markdown)}}
         end
       end)
-      |> Sanbase.Mock.prepare_mock(Sanbase.AI.Embedding, :generate_embeddings, fn texts, size ->
+
+      Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn texts, size ->
         {:ok, Enum.map(texts, fn _ -> List.duplicate(0.1, size) end)}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert :ok = Academy.reindex_academy(force: true)
-      end)
+
+      assert :ok = Academy.reindex_academy(force: true)
 
       reindexed = Repo.get_by!(AcademyArticle, github_path: path)
       assert reindexed.content_sha == "new-sha"

@@ -12,111 +12,105 @@ defmodule SanbaseWeb.RepoReaderControllerTest do
 
   describe "validation" do
     test "validator webhook with exception", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         raise("Some exception")
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_validator_webhook/#{context.secret}", %{
-                   "fork_repo" => "not_santiment/projects",
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "Some exception"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_validator_webhook/#{context.secret}", %{
+                 "fork_repo" => "not_santiment/projects",
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "Some exception"
     end
 
     test "validator webhook with match error", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         {:error, "Some unexpected error"}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_validator_webhook/#{context.secret}", %{
-                   "fork_repo" => "not_santiment/projects",
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "Some unexpected error"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_validator_webhook/#{context.secret}", %{
+                 "fork_repo" => "not_santiment/projects",
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "Some unexpected error"
     end
 
     test "validator webhook - correct", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         clone_repo_mock(context.path, Path.join(__DIR__, "data_correct.json"))
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        context.conn
-        |> post("/projects_data_validator_webhook/#{context.secret}", %{
-          "fork_repo" => "not_santiment/projects",
-          "branch" => "some_branch",
-          "changed_files" => "projects/santiment/data.json"
-        })
-        |> json_response(200)
-      end)
+
+      context.conn
+      |> post("/projects_data_validator_webhook/#{context.secret}", %{
+        "fork_repo" => "not_santiment/projects",
+        "branch" => "some_branch",
+        "changed_files" => "projects/santiment/data.json"
+      })
+      |> json_response(200)
     end
 
     @tag capture_log: true
     test "validator webhook - missing slug", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         clone_repo_mock(context.path, Path.join(__DIR__, "data_missing_slug.json"))
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_validator_webhook/#{context.secret}", %{
-                   "fork_repo" => "not_santiment/projects",
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "in directory santiment"
-        assert error =~ "No slug found or it is not a string"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_validator_webhook/#{context.secret}", %{
+                 "fork_repo" => "not_santiment/projects",
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "in directory santiment"
+      assert error =~ "No slug found or it is not a string"
     end
 
     test "validator webhook - wrong decimals type", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         clone_repo_mock(context.path, Path.join(__DIR__, "data_wrong_type.json"))
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_validator_webhook/#{context.secret}", %{
-                   "fork_repo" => "not_santiment/projects",
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "Type mismatch. Expected Integer but got String"
-        assert error =~ "#/blockchain/contracts/0/decimals"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_validator_webhook/#{context.secret}", %{
+                 "fork_repo" => "not_santiment/projects",
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "Type mismatch. Expected Integer but got String"
+      assert error =~ "#/blockchain/contracts/0/decimals"
     end
 
     test "validator webhook - invalid url", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         clone_repo_mock(context.path, Path.join(__DIR__, "data_invalid_url.json"))
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_validator_webhook/#{context.secret}", %{
-                   "fork_repo" => "not_santiment/projects",
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "The discord URL discord.com/santiment is invalid"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_validator_webhook/#{context.secret}", %{
+                 "fork_repo" => "not_santiment/projects",
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "The discord URL discord.com/santiment is invalid"
     end
   end
 
@@ -124,37 +118,35 @@ defmodule SanbaseWeb.RepoReaderControllerTest do
     alias Sanbase.Project
 
     test "reader webhook with exception", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         raise("Some exception")
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_reader_webhook/#{context.secret}", %{
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "Some exception"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_reader_webhook/#{context.secret}", %{
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "Some exception"
     end
 
     test "reader webhook with match error", context do
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         {:error, "Some unexpected error"}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert %{"error" => error} =
-                 context.conn
-                 |> post("/projects_data_reader_webhook/#{context.secret}", %{
-                   "branch" => "some_branch",
-                   "changed_files" => "projects/santiment/data.json"
-                 })
-                 |> json_response(400)
 
-        assert error =~ "Some unexpected error"
-      end)
+      assert %{"error" => error} =
+               context.conn
+               |> post("/projects_data_reader_webhook/#{context.secret}", %{
+                 "branch" => "some_branch",
+                 "changed_files" => "projects/santiment/data.json"
+               })
+               |> json_response(400)
+
+      assert error =~ "Some unexpected error"
     end
 
     test "reader webhook", context do
@@ -163,16 +155,15 @@ defmodule SanbaseWeb.RepoReaderControllerTest do
         Project.changeset(%Project{}, %{ticker: "SAN", name: "Santiment", slug: "santiment"})
         |> Sanbase.Repo.insert()
 
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         clone_repo_mock(context.path, Path.join(__DIR__, "data_correct.json"))
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        context.conn
-        |> post("/projects_data_reader_webhook/#{context.secret}", %{
-          "changed_files" => "projects/santiment/data.json"
-        })
-        |> json_response(200)
-      end)
+
+      context.conn
+      |> post("/projects_data_reader_webhook/#{context.secret}", %{
+        "changed_files" => "projects/santiment/data.json"
+      })
+      |> json_response(200)
 
       project =
         Project.by_slug("santiment", preload: [:github_organizations, :contract_addresses])
@@ -197,16 +188,15 @@ defmodule SanbaseWeb.RepoReaderControllerTest do
         address: "0x7c5a0ce9267ed19b22f8cae653f198e3e8daf098"
       })
 
-      Sanbase.Mock.prepare_mock(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
+      Mimic.stub(Sanbase.RepoReader.Utils, :clone_repo, fn _, _ ->
         clone_repo_mock(context.path, Path.join(__DIR__, "data_correct.json"))
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        context.conn
-        |> post("/projects_data_reader_webhook/#{context.secret}", %{
-          "changed_files" => "projects/santiment/data.json"
-        })
-        |> json_response(200)
-      end)
+
+      context.conn
+      |> post("/projects_data_reader_webhook/#{context.secret}", %{
+        "changed_files" => "projects/santiment/data.json"
+      })
+      |> json_response(200)
 
       project = Project.by_slug("santiment", preload: [:contract_addresses])
 

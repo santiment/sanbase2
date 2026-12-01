@@ -18,13 +18,13 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
     datetime = ~U[2020-01-01 12:45:40Z]
     clickhouse_response = {:ok, %{rows: [[datetime |> DateTime.to_unix()]]}}
 
+    Mimic.stub(Sanbase.Twitter.MetricAdapter, :last_datetime_computed_at, fn _, _, _ ->
+      {:ok, datetime}
+    end)
+
     Sanbase.Mock.prepare_mock2(
       &Sanbase.ClickhouseRepo.query/3,
       clickhouse_response
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Twitter.MetricAdapter.last_datetime_computed_at/3,
-      {:ok, datetime}
     )
     |> Sanbase.Mock.run_with_mocks(fn ->
       for metric <- metrics do

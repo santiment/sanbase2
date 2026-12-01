@@ -146,12 +146,13 @@ defmodule Sanbase.Metric.VersionAliasTest do
       VersionAlias.clear_cache()
 
       # An admin change lands (and clears the cache) while the rows are being read
-      Sanbase.Mock.prepare_mock(Sanbase.Repo, :all, fn query ->
-        result = :meck.passthrough([query])
+      clear_during_read = fn query ->
+        result = Mimic.call_original(Sanbase.Repo, :all, [query])
         VersionAlias.clear_local_cache()
         result
-      end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: clear_during_read]}], fn ->
         assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
       end)
 

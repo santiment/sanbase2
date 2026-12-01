@@ -2,8 +2,6 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
   # A slow or failing fan-out fails its whole field, never part of it, without exiting the batch
   use Sanbase.DataCase, async: false
 
-  import Mock
-
   alias SanbaseWeb.Graphql.ClickhouseDataloader
   alias SanbaseWeb.Graphql.LabelsDataloader
   alias SanbaseWeb.Graphql.PriceDataloader
@@ -27,12 +25,12 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
       _metric, %{slug: slugs}, _from, _to, _opts -> {:ok, Map.new(slugs, &{&1, 10.0})}
     end)
 
-    with_mock Sanbase.Parallel, [:passthrough], dataloader_timeout: fn -> 300 end do
-      result = ClickhouseDataloader.query(:aggregated_metric, args, nil)
+    Mimic.stub(Sanbase.Parallel, :dataloader_timeout, fn -> 300 end)
 
-      assert Map.get(result, fast_selector) == %{"bitcoin" => 10.0}
-      refute Map.has_key?(result, slow_selector)
-    end
+    result = ClickhouseDataloader.query(:aggregated_metric, args, nil)
+
+    assert Map.get(result, fast_selector) == %{"bitcoin" => 10.0}
+    refute Map.has_key?(result, slow_selector)
   end
 
   describe "PriceDataloader.query(:volume_change_24h, ..)" do
@@ -78,16 +76,15 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
     # 50 addresses fill the first chunk; the "bad" address lands alone in the second one
     addresses = Enum.map(1..50, &"0xaddress#{&1}") ++ ["0xbad"]
 
-    with_mock Sanbase.Clickhouse.Label, [:passthrough],
-      get_address_labels: fn nil, addresses ->
-        if "0xbad" in addresses,
-          do: {:error, "boom"},
-          else: {:ok, Map.new(addresses, &{&1, [%{name: "label"}]})}
-      end do
-      result = LabelsDataloader.query(:address_labels, addresses, nil)
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn nil, addresses ->
+      if "0xbad" in addresses,
+        do: {:error, "boom"},
+        else: {:ok, Map.new(addresses, &{&1, [%{name: "label"}]})}
+    end)
 
-      assert map_size(result) == 51
-      assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
-    end
+    result = LabelsDataloader.query(:address_labels, addresses, nil)
+
+    assert map_size(result) == 51
+    assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
   end
 end

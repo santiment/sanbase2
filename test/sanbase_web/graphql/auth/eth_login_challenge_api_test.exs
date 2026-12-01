@@ -2,9 +2,10 @@ defmodule SanbaseWeb.Graphql.EthLoginChallengeApiTest do
   # Mock replaces modules globally, so these tests cannot be async.
   use SanbaseWeb.ConnCase, async: false
 
+  import Sanbase.MimicHelpers, only: [called?: 3]
+
   import SanbaseWeb.Graphql.TestHelpers
   import ExUnit.CaptureLog
-  import Mock, only: [assert_called: 1, called: 1]
 
   alias Sanbase.Accounts.{EthLoginChallenge, Turnstile}
   alias Sanbase.Billing.Subscription.LiquiditySubscription
@@ -42,9 +43,13 @@ defmodule SanbaseWeb.Graphql.EthLoginChallengeApiTest do
       true
     end
 
-    Sanbase.Mock.prepare_mock(Ethauth, :valid_signature?, verify)
-    |> Sanbase.Mock.prepare_mock2(&Turnstile.validate/2, :ok)
-    |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
+    Mimic.stub(Ethauth, :valid_signature?, verify)
+
+    Mimic.stub(Turnstile, :validate, fn _, _ ->
+      :ok
+    end)
+
+    Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
     |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v3/1, false)
     |> Sanbase.Mock.run_with_mocks(fn ->
       result = eth_login(context.conn, %{nonce: nonce}) |> get_in(["data", "ethLogin"])
@@ -136,7 +141,7 @@ defmodule SanbaseWeb.Graphql.EthLoginChallengeApiTest do
         assert eth_login(context.conn, %{nonce: nonce, token: "tt-123"})
                |> get_in(["data", "ethLogin", "accessToken"])
 
-        assert_called(Turnstile.validate("tt-123", "127.0.0.1"))
+        assert called?(Turnstile, :validate, ["tt-123", "127.0.0.1"])
       end)
     end
 
@@ -152,7 +157,7 @@ defmodule SanbaseWeb.Graphql.EthLoginChallengeApiTest do
           end)
 
         assert log =~ "Wallet login without a Turnstile token"
-        refute called(Turnstile.validate(:_, :_))
+        refute called?(Turnstile, :validate, [:_, :_])
       end)
     end
 
@@ -217,10 +222,19 @@ defmodule SanbaseWeb.Graphql.EthLoginChallengeApiTest do
   end
 
   defp with_login_mocks(signature_valid?, turnstile_result \\ :ok, fun) do
-    Sanbase.Mock.prepare_mock2(&Turnstile.validate/2, turnstile_result)
-    |> Sanbase.Mock.prepare_mock2(&Ethauth.valid_signature?/2, signature_valid?)
-    |> Sanbase.Mock.prepare_mock2(&Ethauth.valid_signature?/3, signature_valid?)
-    |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
+    Mimic.stub(Turnstile, :validate, fn _, _ ->
+      turnstile_result
+    end)
+
+    Mimic.stub(Ethauth, :valid_signature?, fn _, _ ->
+      signature_valid?
+    end)
+
+    Mimic.stub(Ethauth, :valid_signature?, fn _, _, _ ->
+      signature_valid?
+    end)
+
+    Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
     |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v3/1, false)
     |> Sanbase.Mock.run_with_mocks(fun)
   end

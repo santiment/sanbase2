@@ -27,8 +27,11 @@ defmodule Sanbase.MCP.Knowledge.ToolsTest do
 
   # Embeddings always return @embedding; the query plan skips its LLM call.
   defp with_mocks(fun) do
-    Sanbase.Mock.prepare_mock2(&Sanbase.AI.Embedding.generate_embeddings/2, {:ok, [@embedding]})
-    |> Sanbase.Mock.prepare_mock(QueryPlan, :build, fn question, _opts ->
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
+      {:ok, [@embedding]}
+    end)
+
+    Sanbase.Mock.prepare_mock(QueryPlan, :build, fn question, _opts ->
       %QueryPlan{semantic_query: question}
     end)
     |> Sanbase.Mock.run_with_mocks(fun)

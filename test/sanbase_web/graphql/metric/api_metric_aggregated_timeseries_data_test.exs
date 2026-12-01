@@ -1,7 +1,7 @@
 defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
   import ExUnit.CaptureLog
   import SanbaseWeb.Graphql.TestHelpers
@@ -28,34 +28,24 @@ defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
     # PricePair module instead of the Price module
     %{conn: conn, slug: slug, from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.PricePair.aggregated_timeseries_data/5,
+    Mimic.stub(Sanbase.PricePair, :aggregated_timeseries_data, fn _, _, _, _, _ ->
       {:ok, %{slug => 154.44}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_aggregated_timeseries_metric(
-          conn,
-          "price_usd",
-          %{slug: slug, source: "cryptocompare"},
-          from,
-          to,
-          :last
-        )
-        |> extract_aggregated_timeseries_data()
-
-      assert result == 154.44
-
-      assert_called(
-        Sanbase.PricePair.aggregated_timeseries_data(
-          slug,
-          "USD",
-          from,
-          to,
-          :_
-        )
-      )
     end)
+
+    result =
+      get_aggregated_timeseries_metric(
+        conn,
+        "price_usd",
+        %{slug: slug, source: "cryptocompare"},
+        from,
+        to,
+        :last
+      )
+      |> extract_aggregated_timeseries_data()
+
+    assert result == 154.44
+
+    assert called?(Sanbase.PricePair, :aggregated_timeseries_data, [slug, "USD", from, to, :_])
   end
 
   test "returns data for an available metric", context do

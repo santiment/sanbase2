@@ -30,31 +30,26 @@ defmodule Sanbase.Billing.SanrNFTSubscriptionTest do
   test "create subscription", context do
     %{user: user, address: address, start_date: start_date, end_date: end_date} = context
 
-    Sanbase.Mock.prepare_mock(
-      Req,
-      :get,
-      fn req, _params ->
-        case req.options.base_url do
-          "https://zksync-mainnet.g.alchemy.com" ->
-            Sanbase.SanrNFTMocks.get_owners_for_contract_mock(address)
+    Mimic.stub(Req, :get, fn req, _params ->
+      case req.options.base_url do
+        "https://zksync-mainnet.g.alchemy.com" ->
+          Sanbase.SanrNFTMocks.get_owners_for_contract_mock(address)
 
-          "https://api.sanr.app/v1/SanbaseSubscriptionNFTCollection/all" ->
-            Sanbase.SanrNFTMocks.sanr_nft_collections_mock(start_date, end_date)
-        end
+        "https://api.sanr.app/v1/SanbaseSubscriptionNFTCollection/all" ->
+          Sanbase.SanrNFTMocks.sanr_nft_collections_mock(start_date, end_date)
       end
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert Subscription.user_has_active_sanbase_subscriptions?(user.id) == false
-
-      [{:ok, subscription}] = Sanbase.Billing.Subscription.SanrNFT.maybe_create()
-
-      assert subscription.user_id == user.id
-      assert subscription.current_period_end == end_date
-      assert subscription.type == :sanr_points_nft
-      assert subscription.status == :active
-
-      assert Subscription.user_has_active_sanbase_subscriptions?(user.id) == true
     end)
+
+    assert Subscription.user_has_active_sanbase_subscriptions?(user.id) == false
+
+    [{:ok, subscription}] = Sanbase.Billing.Subscription.SanrNFT.maybe_create()
+
+    assert subscription.user_id == user.id
+    assert subscription.current_period_end == end_date
+    assert subscription.type == :sanr_points_nft
+    assert subscription.status == :active
+
+    assert Subscription.user_has_active_sanbase_subscriptions?(user.id) == true
   end
 
   test "remove subscription", %{user: user} do

@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
   use SanbaseWeb.ConnCase
 
-  import Mock
   import Mox
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
@@ -88,23 +87,24 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
 
       new_now = DateTime.utc_now() |> DateTime.to_unix() |> Kernel.+(3600)
 
-      Sanbase.Mock.prepare_mock2(&Guardian.timestamp/0, new_now)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        new_conn =
-          conn
-          |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
-
-        # Still logged in
-        assert json_response(new_conn, 200)["data"]["currentUser"]["id"] == to_string(user.id)
-
-        old_session = Plug.Conn.get_session(conn)
-        new_session = Plug.Conn.get_session(new_conn)
-
-        # Asser that the access token has been silently updated as 1 hour has
-        # passed since it was issued
-        assert old_session["refresh_token"] == new_session["refresh_token"]
-        assert old_session["access_token"] != new_session["access_token"]
+      Mimic.stub(Guardian, :timestamp, fn ->
+        new_now
       end)
+
+      new_conn =
+        conn
+        |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
+
+      # Still logged in
+      assert json_response(new_conn, 200)["data"]["currentUser"]["id"] == to_string(user.id)
+
+      old_session = Plug.Conn.get_session(conn)
+      new_session = Plug.Conn.get_session(new_conn)
+
+      # Asser that the access token has been silently updated as 1 hour has
+      # passed since it was issued
+      assert old_session["refresh_token"] == new_session["refresh_token"]
+      assert old_session["access_token"] != new_session["access_token"]
     end
 
     test "with invalid token for a user, fail to login", %{conn: conn} do
@@ -216,7 +216,9 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
   end
 
   describe "Email login" do
-    setup_with_mocks([{Sanbase.Accounts.Turnstile, [], [validate: fn _, _ -> :ok end]}]) do
+    setup do
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ -> :ok end)
+
       Sanbase.MimicHelpers.stub_mocks([
         {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]}
       ])

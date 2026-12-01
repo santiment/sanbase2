@@ -42,18 +42,17 @@ defmodule Sanbase.Accounts.User.UniswapStakingTransientErrorTest do
         [fn -> error end, fn -> {:ok, [2.0]} end, fn -> {:ok, [2.0]} end]
         |> Sanbase.Mock.wrap_consecutives(arity: 2, cycle?: false)
 
-      mocks(balances_of, test_pid)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        capture_log(fn ->
-          assert {:ok, {1, _}} = UniswapStaking.update_all_uniswap_san_staked_users()
-        end)
+      stub_uniswap_and_sentry(balances_of, test_pid)
 
-        assert [%UniswapStaking{user_id: user_id}] =
-                 UniswapStaking.fetch_all_uniswap_staked_users()
-
-        assert user_id == user.id
-        refute_received {:sentry_exception, _}
+      capture_log(fn ->
+        assert {:ok, {1, _}} = UniswapStaking.update_all_uniswap_san_staked_users()
       end)
+
+      assert [%UniswapStaking{user_id: user_id}] =
+               UniswapStaking.fetch_all_uniswap_staked_users()
+
+      assert user_id == user.id
+      refute_received {:sentry_exception, _}
     end
   end
 
@@ -65,27 +64,30 @@ defmodule Sanbase.Accounts.User.UniswapStakingTransientErrorTest do
       {:error, :contract_reverted}
     end
 
-    mocks(balances_of, test_pid)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      capture_log(fn ->
-        assert {:error, :contract_reverted} =
-                 UniswapStaking.update_all_uniswap_san_staked_users()
-      end)
+    stub_uniswap_and_sentry(balances_of, test_pid)
 
-      assert_received :balances_of_called
-      refute_received :balances_of_called
-      assert_received {:sentry_exception, _}
+    capture_log(fn ->
+      assert {:error, :contract_reverted} =
+               UniswapStaking.update_all_uniswap_san_staked_users()
     end)
+
+    assert_received :balances_of_called
+    refute_received :balances_of_called
+    assert_received {:sentry_exception, _}
   end
 
-  defp mocks(balances_of, test_pid) do
-    Sanbase.Mock.prepare_mock(UniswapPair, :balances_of, balances_of)
-    |> Sanbase.Mock.prepare_mock2(&UniswapPair.total_supply/1, 10.0)
-    |> Sanbase.Mock.prepare_mock2(&UniswapPair.reserves/1, {5.0, 3.0})
-    |> Sanbase.Mock.prepare_mock2(&UniswapPair.get_san_position/1, 0)
-    |> Sanbase.Mock.prepare_mock(Sentry, :capture_exception, fn exception, _opts ->
+  defp stub_uniswap_and_sentry(balances_of, test_pid) do
+    # Sentry and UniswapPair are copied by Mimic (see Sanbase.MimicHelpers)
+    Mimic.stub(Sentry, :capture_exception, fn exception, _opts ->
       send(test_pid, {:sentry_exception, exception})
       {:ok, "mocked"}
     end)
+
+    Mimic.stub(UniswapPair, :balances_of, balances_of)
+    Mimic.stub(UniswapPair, :total_supply, fn _ -> 10.0 end)
+    Mimic.stub(UniswapPair, :reserves, fn _ -> {5.0, 3.0} end)
+    Mimic.stub(UniswapPair, :get_san_position, fn _ -> 0 end)
+
+    :ok
   end
 end

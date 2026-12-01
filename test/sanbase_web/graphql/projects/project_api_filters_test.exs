@@ -74,23 +74,21 @@ defmodule SanbaseWeb.Graphql.ProjectApiFiltersTest do
       {:ok, [p1.slug, p2.slug, p3.slug]}
     end)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Price.MetricAdapter.slugs_by_filter/6,
+    Mimic.stub(Sanbase.Price.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, [p2.slug, p3.slug, p4.slug, p5.slug]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      slugs =
-        filtered_projects(conn, [filter1, filter2])
-        |> get_in(["data", "allProjects"])
-        |> Enum.map(& &1["slug"])
-
-      assert p2.slug in slugs
-      assert p3.slug in slugs
-
-      refute p1.slug in slugs
-      refute p4.slug in slugs
-      refute p5.slug in slugs
     end)
+
+    slugs =
+      filtered_projects(conn, [filter1, filter2])
+      |> get_in(["data", "allProjects"])
+      |> Enum.map(& &1["slug"])
+
+    assert p2.slug in slugs
+    assert p3.slug in slugs
+
+    refute p1.slug in slugs
+    refute p4.slug in slugs
+    refute p5.slug in slugs
   end
 
   defp filtered_projects(conn, filters) do

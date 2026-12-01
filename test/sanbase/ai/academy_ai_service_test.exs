@@ -271,11 +271,12 @@ defmodule Sanbase.AI.AcademyAIServiceTest do
   # Mocks the embedding (reporting the embedded texts) and `Question.ask/2`:
   # the rewrite call is answered by `rewrite`, the answer call cites source [1].
   defp answer_mocks(parent, rewrite) do
-    Sanbase.Mock.prepare_mock(Sanbase.AI.Embedding, :generate_embeddings, fn texts, _size ->
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn texts, _size ->
       send(parent, {:embedded, texts})
       {:ok, [unit_vector(0)]}
     end)
-    |> Sanbase.Mock.prepare_mock(Sanbase.OpenAI.Question, :ask, fn prompt, opts ->
+
+    Sanbase.Mock.prepare_mock(Sanbase.OpenAI.Question, :ask, fn prompt, opts ->
       case opts[:generation_name] do
         "academy.qa.rewrite" ->
           send(parent, {:prompt, :rewrite, prompt})
@@ -334,10 +335,10 @@ defmodule Sanbase.AI.AcademyAIServiceTest do
   end
 
   defp with_query_embedding(embedding, fun) do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.AI.Embedding.generate_embeddings/2,
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
       {:ok, [embedding]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fun)
+    end)
+
+    fun.()
   end
 end

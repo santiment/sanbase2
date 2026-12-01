@@ -3,10 +3,24 @@
 
 {:ok, _} = Finch.start_link(name: Anubis.Finch, pools: %{default: [size: 15]})
 
+# TEST_MAX_CASES overrides how many test modules run at once (e.g. to measure CI
+# partitions that share one machine's CPU).
+max_cases =
+  case System.get_env("TEST_MAX_CASES") do
+    nil -> System.schedulers_online() * 2
+    value -> String.to_integer(value)
+  end
+
 ExUnit.configure(
   # metricshub_live tests call a live metricshub server. Run them with `--only metricshub_live`
   exclude: [skip_suite: true, metricshub_live: true],
-  max_cases: System.schedulers_online() * 2
+  max_cases: max_cases
+)
+
+# What the VM sees of the machine. In CI, 4 partitions share one node's CPU.
+IO.puts(
+  "ExUnit: max_cases=#{max_cases} schedulers_online=#{System.schedulers_online()} " <>
+    "cpu_quota=#{inspect(:erlang.system_info(:cpu_quota))}"
 )
 
 # Set test environment variable for OpenAI to prevent runtime errors

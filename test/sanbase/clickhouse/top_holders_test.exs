@@ -1,5 +1,5 @@
 defmodule Sanbase.Clickhouse.TopHoldersTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 

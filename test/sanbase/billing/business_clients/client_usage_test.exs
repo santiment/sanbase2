@@ -1,5 +1,5 @@
 defmodule Sanbase.Billing.BusinessClients.ClientUsageTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   @moduletag capture_log: true
 

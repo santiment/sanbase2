@@ -100,8 +100,7 @@ slaveTemplates.dockerTemplate { label ->
                   -t ${imageTag} \
                   mix test --partitions ${numPartitions} \
                     --formatter Sanbase.FailedTestFormatter \
-                    --formatter ExUnit.CLIFormatter \
-                    --slowest 20"
+                    --formatter ExUnit.CLIFormatter"
               }
             }
 

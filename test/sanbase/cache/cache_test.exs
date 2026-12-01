@@ -76,4 +76,29 @@ defmodule Sanbase.CacheTest do
       refute Cache.hash(a) == Cache.hash(b)
     end
   end
+
+  describe "clear/2" do
+    setup do
+      name = :"cache_clear_test_#{System.unique_integer([:positive])}"
+      start_supervised!(Cache.child_spec(name: name, id: name))
+      %{cache: name}
+    end
+
+    test "removes a plain key", %{cache: cache} do
+      Cache.store(cache, "plain_key", :value)
+      assert Cache.get(cache, "plain_key") == :value
+
+      Cache.clear(cache, "plain_key")
+      assert Cache.get(cache, "plain_key") == nil
+    end
+
+    test "removes an entry stored with a {key, ttl} key", %{cache: cache} do
+      Cache.store(cache, {"ttl_key", 60}, :value)
+      assert Cache.get(cache, {"ttl_key", 60}) == :value
+
+      Cache.clear(cache, {"ttl_key", 60})
+      assert Cache.get(cache, {"ttl_key", 60}) == nil
+      assert Cache.get(cache, "ttl_key") == nil
+    end
+  end
 end

@@ -500,8 +500,15 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
     # The worker has a fresh process dictionary, so flags must be forwarded explicitly.
     store_executed_sql? = Process.get(:__store_executed_clickhouse_sql__, false)
 
+    # A raw spawn does not set $callers like Task does. Without it, process-owned
+    # resources (Ecto sandbox connections, per-test caches and stubs) cannot find
+    # the process that started this work.
+    callers = [parent | List.wrap(Process.get(:"$callers"))]
+
     {_pid, monitor_ref} =
       spawn_monitor(fn ->
+        Process.put(:"$callers", callers)
+
         Process.flag(:max_heap_size, %{
           size: @max_heap_size_in_words,
           kill: true,

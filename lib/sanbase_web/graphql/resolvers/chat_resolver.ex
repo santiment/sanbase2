@@ -284,12 +284,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
          {:ok, suggestions} <- AcademyAIService.autocomplete_questions(query) do
       {:ok, suggestions}
     else
+      # autocomplete_questions/1 cannot fail, so validation is the only error
       {:error, {:invalid_argument, message}} ->
         {:error, message}
-
-      {:error, reason} ->
-        Logger.error("academyAutocompleteQuestions failed: #{inspect(reason)}")
-        {:error, "Academy question suggestions are temporarily unavailable"}
     end
   end
 

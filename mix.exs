@@ -21,7 +21,8 @@ defmodule Sanbase.Mixfile do
       homepage_url: "https://app.santiment.net/projects",
       # Supress errors that should not be shown
       test_ignore_filters: [~r/test_seeds\.exs$/],
-      elixirc_options: [no_warn_undefined: [Oban]],
+      # Mockery.Proxy.MacroProxy dispatches the mocked calls dynamically (tests only)
+      elixirc_options: [no_warn_undefined: [Oban, Mockery.Proxy.MacroProxy]],
       dialyzer: [
         plt_ignore_apps: [:stripity_stripe]
       ]

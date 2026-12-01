@@ -33,8 +33,6 @@ defmodule SanbaseWeb.Plug.ClientIp do
 
   import Bitwise
 
-  require Logger
-
   # Published at https://www.cloudflare.com/ips/ (checked 2026-11-02).
   @cloudflare_ranges ~w[
     173.245.48.0/20

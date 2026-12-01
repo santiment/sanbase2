@@ -65,6 +65,10 @@ config :sanbase, Sanbase.Accounts.Interaction,
   interaction_cooldown_seconds: 0,
   datetime_module: Sanbase.Interaction.DateTime
 
+# Mockery.Macro.mockable/2 returns its proxy in tests. Detecting the test env
+# through Mix.env/0 is deprecated.
+config :mockery, enable: true
+
 # Test adapter that allows mocking
 config :tesla, adapter: Tesla.Mock
 

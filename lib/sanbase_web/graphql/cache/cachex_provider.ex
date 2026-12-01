@@ -111,12 +111,7 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
 
   @impl SanbaseWeb.Graphql.CacheProvider
   def clear_all(cache) do
-    if clear_everything?(cache) do
-      {:ok, _} = Cachex.clear(cache)
-    else
-      for key <- scoped_keys(cache), do: Cachex.del(cache, key)
-    end
-
+    clear_entries(cache)
     :ok
   end
 
@@ -295,13 +290,19 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
   # Sanbase.TestCacheScope (test/support). Other builds use the key as is.
   if Application.compile_env(:sanbase, :env) == :test do
     defp scoped_key(cache, key), do: Sanbase.TestCacheScope.scoped_key(cache, key)
-    defp scoped_keys(cache), do: Sanbase.TestCacheScope.scoped_keys(cache, :cachex)
-    defp clear_everything?(cache), do: not Sanbase.TestCacheScope.scoped?(cache)
+
+    # In a test's scope, clear only that test's entries
+    defp clear_entries(cache) do
+      if Sanbase.TestCacheScope.scoped?(cache) do
+        for key <- Sanbase.TestCacheScope.scoped_keys(cache, :cachex), do: Cachex.del(cache, key)
+      else
+        {:ok, _} = Cachex.clear(cache)
+      end
+    end
   else
-    @compile {:inline, scoped_key: 2, clear_everything?: 1}
+    @compile {:inline, scoped_key: 2}
     defp scoped_key(_cache, key), do: key
-    defp scoped_keys(_cache), do: []
-    defp clear_everything?(_cache), do: true
+    defp clear_entries(cache), do: {:ok, _} = Cachex.clear(cache)
   end
 
   defp compress_value(value) do

@@ -669,8 +669,6 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
     end)
   end
 
-  defp pick_snapshots(other, _items_key, _count, _per_snapshot), do: other
-
   defp far_enough_back?(period, newer_period) do
     DateTime.diff(snapshot_datetime(newer_period), snapshot_datetime(period), :second) >=
       @snapshot_span_hours * 3600

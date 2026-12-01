@@ -7,7 +7,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
   setup do
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
-    eth_infrastructure = insert(:infrastructure, code: "ETH")
+    eth_infrastructure = committed_infrastructure("ETH")
 
     %{
       user: user,

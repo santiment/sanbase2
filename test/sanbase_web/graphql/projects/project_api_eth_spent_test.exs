@@ -10,7 +10,7 @@ defmodule SanbaseWeb.Graphql.ProjecApiEthSpentTest do
     datetime2 = Timex.shift(datetime1, days: -10)
     datetime3 = Timex.shift(datetime1, days: -15)
 
-    eth_infr = insert(:infrastructure, %{code: "ETH"})
+    eth_infr = committed_infrastructure("ETH")
 
     project = insert(:random_erc20_project, infrastructure: eth_infr)
 

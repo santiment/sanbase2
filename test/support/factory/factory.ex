@@ -346,6 +346,18 @@ defmodule Sanbase.Factory do
     }
   end
 
+  @doc ~s"""
+  The shared infrastructure row for `code` that test_seeds.exs commits (ETH and
+  BTC), inserted only if the seeds did not run.
+
+  Inserting it in every test's transaction made concurrent async tests wait on
+  each other's uncommitted row, and deadlock when they also inserted another
+  fixed key (e.g. an ecosystem) in the opposite order.
+  """
+  def committed_infrastructure(code) do
+    Sanbase.Repo.get_by(Infrastructure, code: code) || insert(:infrastructure, code: code)
+  end
+
   def infrastructure_factory() do
     %Infrastructure{
       code: "ETH"

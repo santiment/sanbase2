@@ -30,6 +30,33 @@ defmodule Sanbase.ClickhouseFakeTest do
     end)
   end
 
+  test "blocks that overlap without nesting each remove their own handler" do
+    parent = self()
+    a = fn _, _, _ -> {:ok, %{rows: [[:a]]}} end
+    b = fn _, _, _ -> {:ok, %{rows: [[:b]]}} end
+
+    task =
+      ClickhouseFake.with_stub(a, fn ->
+        task =
+          Task.async(fn ->
+            ClickhouseFake.with_stub(b, fn ->
+              send(parent, :b_entered)
+
+              receive do
+                :query -> query("bitcoin")
+              end
+            end)
+          end)
+
+        assert_receive :b_entered
+        task
+      end)
+
+    # Block A has exited, block B is still running in the task
+    send(task.pid, :query)
+    assert {:ok, [[:b]]} = Task.await(task)
+  end
+
   test "records the answered queries" do
     ClickhouseFake.with_stub(fn _, _, _ -> {:ok, %{rows: []}} end, fn ->
       query("bitcoin")
@@ -65,6 +92,14 @@ defmodule Sanbase.ClickhouseFakeTest do
 
         Sanbase.TestCacheScope.unregister(self())
       end)
+
+    # Let it unregister even when an assertion below fails. Killing it (e.g. as a
+    # start_supervised! child) would skip with_handlers' cleanup.
+    on_exit(fn ->
+      ref = Process.monitor(other_test)
+      send(other_test, :done)
+      assert_receive {:DOWN, ^ref, :process, ^other_test, _}
+    end)
 
     assert_receive :stubbed
     assert {:error, _} = query("bitcoin")

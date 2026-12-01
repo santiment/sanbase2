@@ -40,6 +40,7 @@ defmodule Sanbase.DataCase do
     end
 
     Sanbase.CaseHelpers.checkout_shared(tags)
+    Sanbase.ClickhouseFake.setup(tags)
 
     product_and_plans = Sanbase.Billing.TestSeed.seed_products_and_plans()
 

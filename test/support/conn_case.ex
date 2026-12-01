@@ -45,6 +45,7 @@ defmodule SanbaseWeb.ConnCase do
     end
 
     Sanbase.CaseHelpers.checkout_shared(tags)
+    Sanbase.ClickhouseFake.setup(tags)
 
     conn = Phoenix.ConnTest.build_conn()
 

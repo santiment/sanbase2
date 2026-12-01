@@ -484,6 +484,61 @@ defmodule Sanbase.Cache.RehydratingCacheTest do
     end
   end
 
+  describe "task results" do
+    # A blocking function: reports {:started, run_number, task_pid} and returns
+    # {:ok, run_number} once the test sends the task :release
+    defp blocking_fun(test_pid) do
+      counter = :counters.new(1, [])
+
+      fn ->
+        :ok = :counters.add(counter, 1, 1)
+        n = :counters.get(counter, 1)
+        send(test_pid, {:started, n, self()})
+        receive do: (:release -> :ok)
+        {:ok, n}
+      end
+    end
+
+    @tag run_interval: 3_600_000
+    test "a tick queued before a finished task's result does not run the function again" do
+      key = {:rc_test, :tick_before_result}
+      :ok = RehydratingCache.register_function(blocking_fun(self()), key, 600, 300)
+      assert_receive {:started, 1, task}, 1_000
+
+      # Queue a tick, then let the task send its result (behind the tick) and
+      # exit, so the tick sees a dead task that is still marked :running
+      cache = Process.whereis(RehydratingCache.name())
+      :ok = :sys.suspend(cache)
+      send(cache, :run)
+      ref = Process.monitor(task)
+      send(task, :release)
+      assert_receive {:DOWN, ^ref, :process, ^task, :normal}, 1_000
+      :ok = :sys.resume(cache)
+
+      assert {:ok, 1} = RehydratingCache.get(key, 1_000)
+      refute_received {:started, 2, _}
+      assert %{status: :scheduled} = :sys.get_state(cache).entries[key].progress
+    end
+
+    @tag run_interval: 3_600_000
+    test "a result from a task that is no longer tracked is ignored" do
+      key = {:rc_test, :untracked_result}
+      :ok = RehydratingCache.register_function(blocking_fun(self()), key, 600, 300)
+      assert_receive {:started, 1, task}, 1_000
+
+      # E.g. a task killed as stuck that sent its result just before the kill
+      other_pid = spawn(fn -> :ok end)
+      send(RehydratingCache.name(), {:store_result, key, other_pid, {:ok, :stale}})
+
+      progress = :sys.get_state(RehydratingCache.name()).entries[key].progress
+      assert %{status: :running, pid: ^task} = progress
+
+      # The tracked task's result is the one stored
+      send(task, :release)
+      assert {:ok, 1} = RehydratingCache.get(key, 1_000)
+    end
+  end
+
   # --- helpers ---
 
   defp eventually(fun, attempts \\ 200, interval_ms \\ 10) do
@@ -501,9 +556,8 @@ defmodule Sanbase.Cache.RehydratingCacheTest do
   defp advance(clock, seconds), do: :atomics.add(clock, 1, seconds)
 
   # Run one :run tick and wait until the tasks it started have finished and
-  # their results are stored. No task may be running when the tick starts: a
-  # tick that runs after a task exited but before its result is handled sees a
-  # dead :running task and restarts it.
+  # their results are stored. Earlier tasks are awaited first, so the tick
+  # starts from a settled state.
   defp tick() do
     await_tasks()
     send(RehydratingCache.name(), :run)

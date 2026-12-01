@@ -28,9 +28,18 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
     |> Enum.count()
   end
 
+  defp summary_count(view, selector) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#{selector} .font-bold")
+    |> LazyHTML.text()
+    |> String.to_integer()
+  end
+
   defp filter_by_name(view, name) do
     view
-    |> element("form[phx-change=apply_filters]")
+    |> element("#metric-registry-filters")
     |> render_change(%{"match_metric" => name, "sort_by" => "ID ↑"})
   end
 
@@ -69,12 +78,16 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
     })
   end
 
-  test "there are no bulk verify/unverify buttons", %{conn: conn} do
-    {:ok, view, _html} = live(conn, "/admin/metric_registry")
+  test "the dead render shows a loading text instead of 0 counters", %{conn: conn} do
+    document =
+      conn
+      |> get("/admin/metric_registry")
+      |> html_response(200)
+      |> LazyHTML.from_document()
 
-    refute has_element?(view, "#verify-all-filtered")
-    refute has_element?(view, "#unverify-all-filtered")
-    refute has_element?(view, ~s|[phx-click="stage_verified_for_visible"]|)
+    assert document |> LazyHTML.query("#metric-registry-summary") |> Enum.empty?()
+    assert document |> LazyHTML.query("#metrics-count") |> Enum.empty?()
+    assert LazyHTML.text(document) =~ "Loading metrics..."
   end
 
   test "toggled metrics are saved only after confirmation", %{conn: conn, metrics: metrics} do
@@ -150,7 +163,12 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
       filter_by_name(view, "zz_bulk_verify")
 
       assert has_element?(view, "#metrics-#{m.id}", "1 pending change request")
-      assert has_element?(view, "#summary-pending-change-requests", "pending change requests")
+
+      assert has_element?(
+               view,
+               "#summary-pending-change-requests",
+               ~r/^\s*1\s+pending change request\s*$/
+             )
     end
   end
 
@@ -205,6 +223,55 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
 
       refute has_element?(view, "#metrics-#{m.id}")
       assert rendered_rows_count(view) == 0
+    end
+
+    test "staged toggles do not change the filtered rows or the counters", %{
+      conn: conn,
+      metrics: [m | _]
+    } do
+      {:ok, view, _html} = live(conn, "/admin/metric_registry")
+      filter_by_name(view, "zz_bulk_verify")
+      view |> element("#filter-verified") |> render_click()
+      unverified_count = summary_count(view, "#summary-unverified")
+
+      toggle_verified(view, m, false)
+
+      # Changing another filter keeps the staged row, so the toggle can be reverted
+      view
+      |> element("#metric-registry-filters")
+      |> render_change(%{"match_metric" => "zz_bulk_verify_", "sort_by" => "ID ↑"})
+
+      assert has_element?(view, "#metrics-#{m.id}")
+      assert summary_count(view, "#summary-unverified") == unverified_count
+    end
+
+    test "a form change keeps the chip state", %{conn: conn, metrics: [m | _]} do
+      {:ok, view, _html} = live(conn, "/admin/metric_registry")
+      filter_by_name(view, "zz_bulk_verify")
+      view |> element("#filter-verified") |> render_click()
+
+      # The chips are not form inputs, so a form change (even one sent before the
+      # chip click was rendered) cannot reset them
+      filter_by_name(view, "zz_bulk_verify_")
+
+      assert has_element?(view, "#filter-verified[data-state=yes]")
+      assert has_element?(view, "#metrics-#{m.id}")
+      assert rendered_rows_count(view) == 1
+    end
+
+    test "the counters match the lists they open", %{conn: conn} do
+      {:ok, view, _html} = live(conn, "/admin/metric_registry")
+
+      for {counter, filter} <- [
+            {"#summary-unverified", "verified=no"},
+            {"#summary-ready-to-sync", "synced=no"}
+          ] do
+        count = summary_count(view, counter)
+        view |> element(counter) |> render_click()
+
+        assert has_element?(view, "#metrics-count", "Showing #{count} metrics"),
+               "#{counter} (#{filter}) does not match the list it opens"
+      end
     end
 
     test "a filter chip cycles any -> yes -> no -> any", %{conn: conn, metrics: [m | rest]} do

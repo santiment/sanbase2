@@ -8,7 +8,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiEthSpentOverTimeTest do
   setup do
     ticker = "TESTXYZ"
 
-    p = insert(:project, %{name: "Santiment", ticker: ticker, slug: "santiment"})
+    p = insert(:project, %{name: "Santiment", ticker: ticker, slug: unique_str("santiment")})
     insert(:project_eth_address, %{project_id: p.id})
     insert(:project_eth_address, %{project_id: p.id})
 

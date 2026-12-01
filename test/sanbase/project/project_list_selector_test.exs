@@ -75,7 +75,7 @@ defmodule Sanbase.ProjectListSelectorTest do
       insert(:random_project)
       insert(:random_project)
 
-      defi_segment = insert(:market_segment, name: "DeFi")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
 
       p1 = insert(:random_project, market_segments: [defi_segment])
 
@@ -91,7 +91,7 @@ defmodule Sanbase.ProjectListSelectorTest do
         filters: [
           %{
             name: "market_segments",
-            args: %{market_segments: ["DeFi"]}
+            args: %{market_segments: [defi_segment.name]}
           }
         ]
       }
@@ -140,8 +140,8 @@ defmodule Sanbase.ProjectListSelectorTest do
     end
 
     test "combine market segments with 'or'" do
-      defi_segment = insert(:market_segment, name: "DeFi")
-      mineable_segment = insert(:market_segment, name: "Mineable")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
+      mineable_segment = insert(:market_segment, name: unique_str("Mineable"))
 
       p1 = insert(:random_project, market_segments: [defi_segment])
       p2 = insert(:random_project, market_segments: [mineable_segment])
@@ -169,8 +169,8 @@ defmodule Sanbase.ProjectListSelectorTest do
     end
 
     test "combine market segments with 'and'" do
-      defi_segment = insert(:market_segment, name: "DeFi")
-      mineable_segment = insert(:market_segment, name: "Mineable")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
+      mineable_segment = insert(:market_segment, name: unique_str("Mineable"))
 
       _p1 = insert(:random_project, market_segments: [defi_segment])
       _p2 = insert(:random_project, market_segments: [mineable_segment])
@@ -196,7 +196,7 @@ defmodule Sanbase.ProjectListSelectorTest do
     end
 
     test "fetch by metric and market segments" do
-      defi_segment = insert(:market_segment, name: "DeFi")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
 
       p1 = insert(:random_project)
       p2 = insert(:random_project, market_segments: [defi_segment])
@@ -207,7 +207,7 @@ defmodule Sanbase.ProjectListSelectorTest do
         filters: [
           %{
             name: "market_segments",
-            args: %{market_segments: ["DeFi"]}
+            args: %{market_segments: [defi_segment.name]}
           },
           %{
             name: "metric",

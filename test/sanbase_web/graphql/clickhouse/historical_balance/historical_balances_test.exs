@@ -9,15 +9,18 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
   @moduletag :historical_balance
 
   setup do
-    project_without_contract = insert(:project, %{slug: "someid1", contract_addresses: []})
+    project_without_contract =
+      insert(:project, %{slug: unique_str("someid1"), contract_addresses: []})
 
     project_with_contract =
       insert(:random_erc20_project, %{
         contract_addresses: [build(:contract_address)],
-        slug: "someid2",
+        slug: unique_str("someid2"),
         token_decimals: 18
       })
 
+    # Must be "ethereum": HistoricalBalance special-cases that slug. The test's
+    # other slugs are unique, so the one fixed key cannot deadlock with another test.
     insert(:random_erc20_project, %{slug: "ethereum", ticker: "ETH"})
 
     [
@@ -309,7 +312,8 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
                  "Can't fetch Historical Balances for selector #{inspect(selector)}"
       end)
 
-    assert log =~ "Can't find contract address or infrastructure of project with slug: someid1"
+    assert log =~
+             "Can't find contract address or infrastructure of project with slug: #{context.project_without_contract.slug}"
   end
 
   test "historical balances when clickhouse returns error", context do

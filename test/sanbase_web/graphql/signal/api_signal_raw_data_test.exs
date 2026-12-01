@@ -144,30 +144,32 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
     %{conn: conn, from: from, to: to} = context
 
     # When the slugs in the selector are validated they must exist
-    insert(:random_erc20_project, slug: "multi-collateral-dai")
-    insert(:random_erc20_project, slug: "not-dai")
+    dai = unique_str("multi-collateral-dai")
+    insert(:random_erc20_project, slug: dai)
+    not_dai = unique_str("not-dai")
+    insert(:random_erc20_project, slug: not_dai)
 
     rows = [
       [
         ~U[2019-01-01 00:00:00Z] |> DateTime.to_unix(),
         "project_in_trends",
-        "multi-collateral-dai",
+        dai,
         572.494344,
-        ~s|{"rank": 1, "word": "dai", "project": "DAI_multi-collateral-dai", "total_score": 572.4943440755209}|
+        ~s|{"rank": 1, "word": "dai", "project": "DAI_#{dai}", "total_score": 572.4943440755209}|
       ],
       [
         ~U[2019-01-02 00:00:00Z] |> DateTime.to_unix(),
         "project_in_trends",
-        "not-dai",
+        not_dai,
         169.057078,
-        ~s|{"rank": 10, "word": "not-dai", "project": "NOTDAI_not-dai", "total_score": 169.05707804361978}|
+        ~s|{"rank": 10, "word": "not-dai", "project": "NOTDAI_#{not_dai}", "total_score": 169.05707804361978}|
       ]
     ]
 
     Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       result =
-        get_raw_signals(conn, :all, ["multi-collateral-dai"], from, to)
+        get_raw_signals(conn, :all, [dai], from, to)
         |> get_in(["data", "getRawSignals"])
 
       assert result == [
@@ -176,12 +178,12 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
                  "metadata" => %{
                    "rank" => 1,
                    "word" => "dai",
-                   "project" => "DAI_multi-collateral-dai",
+                   "project" => "DAI_#{dai}",
                    "total_score" => 572.4943440755209
                  },
                  "value" => 572.494344,
                  "signal" => "anomaly_project_in_trending_words",
-                 "slug" => "multi-collateral-dai",
+                 "slug" => dai,
                  "isHidden" => false
                }
              ]
@@ -190,20 +192,21 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
 
   test "restricted signal shown for fro user", context do
     %{free_conn: free_conn, from: from, to: to} = context
-    insert(:random_erc20_project, slug: "multi-collateral-dai")
+    dai = unique_str("multi-collateral-dai")
+    insert(:random_erc20_project, slug: dai)
 
     rows = [
       [
         ~U[2019-01-01 00:00:00Z] |> DateTime.to_unix(),
         "total_liquidations",
-        "multi-collateral-dai",
+        dai,
         21_029,
         ~s|{"txHash": "0xecdeb8435aff6e18e08177bb94d52b2da6dd15b95aee7f442021911a7c9861e6", "address": "0x183c9077fb7b74f02d3badda6c85a19c92b1f648"}|
       ],
       [
         ~U[2019-01-02 00:00:00Z] |> DateTime.to_unix(),
         "total_liquidations",
-        "multi-collateral-dai",
+        dai,
         12_308_120,
         ~s|{"txHash": "0x0bb27622fa4fcdf39344251e9b0776467eaa5d9dbf0f025d254f55093848f2bd", "address": "0x61c808d82a3ac53231750dadc13c777b59310bd9"}|
       ]
@@ -225,7 +228,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
                      "0xecdeb8435aff6e18e08177bb94d52b2da6dd15b95aee7f442021911a7c9861e6"
                  },
                  "signal" => "anomaly_total_liquidations",
-                 "slug" => "multi-collateral-dai",
+                 "slug" => dai,
                  "value" => 21_029.0
                },
                %{
@@ -237,7 +240,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
                  },
                  "value" => 12_308_120.0,
                  "signal" => "anomaly_total_liquidations",
-                 "slug" => "multi-collateral-dai",
+                 "slug" => dai,
                  "isHidden" => false
                }
              ]
@@ -246,20 +249,21 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
 
   test "restricted signal not shown for free user", context do
     %{conn: conn, from: from, to: to} = context
-    insert(:random_erc20_project, slug: "multi-collateral-dai")
+    dai = unique_str("multi-collateral-dai")
+    insert(:random_erc20_project, slug: dai)
 
     rows = [
       [
         ~U[2019-01-01 00:00:00Z] |> DateTime.to_unix(),
         "total_liquidations",
-        "multi-collateral-dai",
+        dai,
         21_029,
         ~s|{"txHash": "0xecdeb8435aff6e18e08177bb94d52b2da6dd15b95aee7f442021911a7c9861e6", "address": "0x183c9077fb7b74f02d3badda6c85a19c92b1f648"}|
       ],
       [
         ~U[2019-01-02 00:00:00Z] |> DateTime.to_unix(),
         "total_liquidations",
-        "multi-collateral-dai",
+        dai,
         12_308_120,
         ~s|{"txHash": "0x0bb27622fa4fcdf39344251e9b0776467eaa5d9dbf0f025d254f55093848f2bd", "address": "0x61c808d82a3ac53231750dadc13c777b59310bd9"}|
       ]
@@ -281,7 +285,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
                      "0xecdeb8435aff6e18e08177bb94d52b2da6dd15b95aee7f442021911a7c9861e6"
                  },
                  "signal" => "anomaly_total_liquidations",
-                 "slug" => "multi-collateral-dai",
+                 "slug" => dai,
                  "value" => 21_029.0
                },
                %{
@@ -293,7 +297,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalRawDataTest do
                  },
                  "value" => 12_308_120.0,
                  "signal" => "anomaly_total_liquidations",
-                 "slug" => "multi-collateral-dai",
+                 "slug" => dai,
                  "isHidden" => false
                }
              ]

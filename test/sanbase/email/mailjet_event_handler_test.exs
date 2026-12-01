@@ -8,7 +8,7 @@ defmodule Sanbase.Email.MailjetEventHandlerTest do
 
   describe "handle_unsubscribe/2" do
     setup do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
 
       insert(:user_settings,
         user: user,
@@ -46,9 +46,9 @@ defmodule Sanbase.Email.MailjetEventHandlerTest do
     end
 
     @tag capture_log: true
-    test "returns error for unknown list id" do
+    test "returns error for unknown list id", %{user: user} do
       assert {:error, :unknown_list_id} =
-               MailjetEventHandler.handle_unsubscribe("test@example.com", "99999")
+               MailjetEventHandler.handle_unsubscribe(user.email, "99999")
     end
 
     test "returns error for non-existent user" do

@@ -43,7 +43,7 @@ defmodule Sanbase.Billing.SubscriptionTest do
     end
 
     test "SAN_HOLDER_1000 coupon with sufficient balance retrieves Stripe coupon", context do
-      user = insert(:staked_user, email: "test@example.com")
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_pro_sanbase
 
       {:ok, subscription} = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
@@ -53,7 +53,7 @@ defmodule Sanbase.Billing.SubscriptionTest do
     end
 
     test "SAN_HOLDER_1000 coupon with insufficient balance returns error", context do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_pro_sanbase
 
       result = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
@@ -63,7 +63,7 @@ defmodule Sanbase.Billing.SubscriptionTest do
     end
 
     test "automatic discount (no coupon) with sufficient balance creates coupon", context do
-      user = insert(:staked_user, email: "test@example.com")
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_pro_sanbase
 
       {:ok, subscription} = Subscription.subscribe(user, plan, "card_token", nil)
@@ -77,7 +77,7 @@ defmodule Sanbase.Billing.SubscriptionTest do
 
     test "automatic discount (no coupon) with insufficient balance applies no discount",
          context do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_pro_sanbase
 
       {:ok, subscription} = Subscription.subscribe(user, plan, "card_token", nil)
@@ -87,7 +87,9 @@ defmodule Sanbase.Billing.SubscriptionTest do
     end
 
     test "user with exactly 1000 SAN qualifies for SAN_HOLDER_1000 coupon", context do
-      user = insert(:user, email: "test@example.com", san_balance: Decimal.new(1000))
+      user =
+        insert(:user, email: unique_str("test") <> "@example.com", san_balance: Decimal.new(1000))
+
       plan = context.plans.plan_pro_sanbase
 
       {:ok, subscription} = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
@@ -97,7 +99,9 @@ defmodule Sanbase.Billing.SubscriptionTest do
     end
 
     test "user with 999 SAN does not qualify for SAN_HOLDER_1000 coupon", context do
-      user = insert(:user, email: "test@example.com", san_balance: Decimal.new(999))
+      user =
+        insert(:user, email: unique_str("test") <> "@example.com", san_balance: Decimal.new(999))
+
       plan = context.plans.plan_pro_sanbase
 
       result = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
@@ -106,7 +110,7 @@ defmodule Sanbase.Billing.SubscriptionTest do
     end
 
     test "other coupons pass through unchanged", context do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_pro_sanbase
 
       Sanbase.MimicHelpers.stub_mocks([

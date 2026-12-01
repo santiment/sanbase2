@@ -5,12 +5,12 @@ defmodule Sanbase.Project.InfoTest do
   import SanbaseWeb.Graphql.TestHelpers
 
   test "get project's available metrics", context do
-    insert(:project, slug: "bitcoin")
-    insert(:project, slug: "ethereum")
+    %{slug: btc} = insert(:project, slug: unique_str("bitcoin"))
+    %{slug: eth} = insert(:project, slug: unique_str("ethereum"))
 
     rows = [
-      ["bitcoin", "bitcoin full info", "short btc info"],
-      ["ethereum", "ethereum full info", "short eth info"]
+      [btc, "bitcoin full info", "short btc info"],
+      [eth, "ethereum full info", "short eth info"]
     ]
 
     Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
@@ -20,12 +20,12 @@ defmodule Sanbase.Project.InfoTest do
 
       assert %{
                "info" => %{"full" => "bitcoin full info", "summary" => "short btc info"},
-               "slug" => "bitcoin"
+               "slug" => btc
              } in result
 
       assert %{
                "info" => %{"full" => "ethereum full info", "summary" => "short eth info"},
-               "slug" => "ethereum"
+               "slug" => eth
              } in result
     end)
   end

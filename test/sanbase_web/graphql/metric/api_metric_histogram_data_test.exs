@@ -281,6 +281,50 @@ defmodule SanbaseWeb.Graphql.ApiMetricHistogramDataTest do
       end)
     end
 
+    test "returns an error when __typename and only another type are selected", context do
+      %{conn: conn, slug: slug, from: from, to: to} = context
+
+      values_selection = """
+      values {
+        __typename
+        ... on FloatList { data }
+      }
+      """
+
+      Sanbase.Mock.prepare_mock2(
+        &Sanbase.Clickhouse.MetricAdapter.histogram_data/6,
+        {:ok, context.datetime_range_data}
+      )
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        result = run_histogram_query(conn, "age_distribution", slug, from, to, values_selection)
+
+        assert %{"errors" => [%{"message" => error_msg}]} = result
+        assert error_msg =~ "returns histogram data of type DatetimeRangeFloatValueList"
+        assert error_msg =~ "(selected: FloatList)"
+      end)
+    end
+
+    test "does not return an error when the matching fragment is skipped", context do
+      %{conn: conn, slug: slug, from: from, to: to} = context
+
+      values_selection = """
+      values {
+        ... on DatetimeRangeFloatValueList @skip(if: true) { data { value } }
+      }
+      """
+
+      Sanbase.Mock.prepare_mock2(
+        &Sanbase.Clickhouse.MetricAdapter.histogram_data/6,
+        {:ok, context.datetime_range_data}
+      )
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        result = run_histogram_query(conn, "age_distribution", slug, from, to, values_selection)
+
+        refute Map.has_key?(result, "errors")
+        assert get_in(result, ["data", "getMetric", "histogramData", "values"]) == %{}
+      end)
+    end
+
     test "does not return an error when the data is empty", context do
       %{conn: conn, slug: slug, from: from, to: to} = context
 

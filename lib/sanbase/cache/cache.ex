@@ -46,7 +46,8 @@ defmodule Sanbase.Cache do
   end
 
   def clear(cache \\ @cache_name, key) do
-    ConCache.delete(cache, key)
+    # Same key resolution as get/store: a `{key, ttl}` entry is stored under `key`.
+    ConCache.delete(cache, true_key(key))
   end
 
   @impl Sanbase.Cache.Behaviour

@@ -106,7 +106,7 @@ config :sanbase, Sanbase.Repo,
   username: "postgres",
   password: "postgres",
   database: "sanbase_test#{System.get_env("MIX_TEST_PARTITION")}",
-  pool_size: 5,
+  pool_size: 12,
   ssl: false
 
 config :sanbase, Sanbase.ClickhouseRepo,

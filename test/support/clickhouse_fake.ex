@@ -82,11 +82,16 @@ defmodule Sanbase.ClickhouseFake do
   `sql, args, opts`). When several are given, the last one answers, like
   repeated meck expectations. The call record starts empty for the outermost
   block, like a fresh meck mock.
+
+  Each block pops the frame it pushed, so blocks that overlap without nesting
+  (e.g. a Task that outlives the block it started in) restore the right handler.
   """
   def with_handlers(owner, handlers, fun) when is_pid(owner) and is_list(handlers) do
+    frame_ref = make_ref()
+
     update!(owner, fn meta ->
       calls = if meta.stack == [], do: [], else: meta.calls
-      %{meta | stack: [Enum.reverse(handlers) | meta.stack], calls: calls}
+      %{meta | stack: [{frame_ref, Enum.reverse(handlers)} | meta.stack], calls: calls}
     end)
 
     :ets.update_counter(@active, owner, 1, {owner, 0})
@@ -94,7 +99,7 @@ defmodule Sanbase.ClickhouseFake do
     try do
       fun.()
     after
-      update!(owner, fn meta -> %{meta | stack: tl(meta.stack)} end)
+      update!(owner, fn meta -> %{meta | stack: List.keydelete(meta.stack, frame_ref, 0)} end)
 
       if :ets.update_counter(@active, owner, -1) <= 0, do: :ets.delete(@active, owner)
     end
@@ -150,8 +155,11 @@ defmodule Sanbase.ClickhouseFake do
 
       result =
         NimbleOwnership.get_and_update(@server, owner, @key, fn
-          %{stack: [[handler | _] | _]} = meta -> {handler, %{meta | calls: [call | meta.calls]}}
-          meta -> {nil, meta}
+          %{stack: [{_frame_ref, [handler | _]} | _]} = meta ->
+            {handler, %{meta | calls: [call | meta.calls]}}
+
+          meta ->
+            {nil, meta}
         end)
 
       case result do

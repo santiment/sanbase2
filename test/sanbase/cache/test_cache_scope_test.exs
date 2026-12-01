@@ -18,6 +18,38 @@ defmodule Sanbase.TestCacheScopeTest do
     result
   end
 
+  # A process that a different "test" owns, kept alive to run several funs in
+  # the same scope. Stop it with stop_other_scope/1.
+  defp start_other_scope() do
+    spawn_link(fn ->
+      TestCacheScope.register(self())
+      other_scope_loop()
+    end)
+  end
+
+  defp other_scope_loop() do
+    receive do
+      {:run, from, fun} ->
+        send(from, {:result, fun.()})
+        other_scope_loop()
+
+      {:stop, from} ->
+        TestCacheScope.unregister(self())
+        send(from, :stopped)
+    end
+  end
+
+  defp run_in(pid, fun) do
+    send(pid, {:run, self(), fun})
+    assert_receive {:result, result}
+    result
+  end
+
+  defp stop_other_scope(pid) do
+    send(pid, {:stop, self()})
+    assert_receive :stopped
+  end
+
   defp in_unowned_process(fun) do
     parent = self()
     spawn_link(fn -> send(parent, {:result, fun.()}) end)
@@ -51,14 +83,19 @@ defmodule Sanbase.TestCacheScopeTest do
 
   test "clear_all in a test clears only that test's entries", %{key: key} do
     other_key = key <> "_other"
-    in_other_scope(fn -> Sanbase.Cache.store(other_key, :theirs) end)
+    other_scope = start_other_scope()
+    run_in(other_scope, fn -> Sanbase.Cache.store(other_key, :theirs) end)
     in_unowned_process(fn -> Sanbase.Cache.store(other_key, :global) end)
     Sanbase.Cache.store(key, :mine)
 
     Sanbase.Cache.clear_all()
 
     assert Sanbase.Cache.get(key) == nil
+    assert run_in(other_scope, fn -> Sanbase.Cache.get(other_key) end) == :theirs
     assert in_unowned_process(fn -> Sanbase.Cache.get(other_key) end) == :global
+
+    run_in(other_scope, fn -> Sanbase.Cache.clear(other_key) end)
+    stop_other_scope(other_scope)
     in_unowned_process(fn -> Sanbase.Cache.clear(other_key) end)
   end
 

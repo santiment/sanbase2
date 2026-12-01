@@ -1,5 +1,5 @@
 defmodule Sanbase.ExternalServices.ProjectInfoTest do
-  use Sanbase.DataCase, async: true
+  use Sanbase.DataCase, async: false
 
   import ExUnit.CaptureLog
   import Mock

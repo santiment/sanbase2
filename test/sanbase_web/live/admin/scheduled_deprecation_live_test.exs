@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.ScheduledDeprecationLiveTest do
-  use SanbaseWeb.ConnCase, async: true
+  use SanbaseWeb.ConnCase, async: false
   use Oban.Testing, repo: Sanbase.Repo
 
   import Phoenix.LiveViewTest

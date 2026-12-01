@@ -11,7 +11,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
   setup do
     clean_task_supervisor_children()
 
-    infr = insert(:infrastructure, code: "ETH")
+    infr = committed_infrastructure("ETH")
 
     user = insert(:user)
     user2 = insert(:user)

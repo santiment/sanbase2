@@ -7,7 +7,7 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
   import Sanbase.Factory
 
   setup do
-    infr_eth = insert(:infrastructure, %{code: "ETH"})
+    infr_eth = committed_infrastructure("ETH")
 
     stablecoin = insert(:market_segment, %{name: "stablecoin"})
     coin = insert(:market_segment, %{name: "coin"})

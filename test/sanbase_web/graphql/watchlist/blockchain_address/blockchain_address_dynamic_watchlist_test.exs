@@ -7,7 +7,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
   setup do
     user = insert(:user)
 
-    insert(:infrastructure, %{code: "ETH"})
+    committed_infrastructure("ETH")
     conn = setup_jwt_auth(build_conn(), user)
 
     %{conn: conn, user: user}

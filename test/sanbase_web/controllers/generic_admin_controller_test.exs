@@ -42,7 +42,7 @@ defmodule SanbaseWeb.GenericAdminControllerTest do
   end
 
   test "a viewer cannot open the edit form" do
-    infrastructure = insert(:infrastructure)
+    infrastructure = committed_infrastructure("ETH")
 
     conn =
       get(
@@ -55,7 +55,7 @@ defmodule SanbaseWeb.GenericAdminControllerTest do
   end
 
   test "even an owner cannot delete a resource that does not declare :delete" do
-    infrastructure = insert(:infrastructure)
+    infrastructure = committed_infrastructure("ETH")
 
     conn =
       delete(

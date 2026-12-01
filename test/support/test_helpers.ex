@@ -1,6 +1,33 @@
 defmodule Sanbase.TestHelpers do
   @moduledoc false
 
+  @doc ~s"""
+  Calls `fun` until it returns a truthy value, sleeping `interval_ms` (10)
+  between calls. Returns `true` when it does, `false` once `timeout_ms` (5000)
+  has passed without it, so the usual use is
+
+      assert eventually(fn -> Cache.count(cache) == 0 end)
+  """
+  def eventually(fun, opts \\ []) when is_function(fun, 0) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, 5_000)
+    interval_ms = Keyword.get(opts, :interval_ms, 10)
+    do_eventually(fun, System.monotonic_time(:millisecond) + timeout_ms, interval_ms)
+  end
+
+  defp do_eventually(fun, deadline, interval_ms) do
+    cond do
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(interval_ms)
+        do_eventually(fun, deadline, interval_ms)
+    end
+  end
+
   def wait_for_mcp_initialization(attempts \\ 10) do
     if Sanbase.MCP.Client.get_server_capabilities() do
       :ok

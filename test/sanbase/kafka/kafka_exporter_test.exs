@@ -1,6 +1,8 @@
 defmodule KafkaExporterTest do
   use ExUnit.Case, async: false
 
+  import Sanbase.TestHelpers, only: [eventually: 1]
+
   import ExUnit.CaptureLog
 
   setup do
@@ -173,19 +175,6 @@ defmodule KafkaExporterTest do
   end
 
   defp topic_data(topic), do: Sanbase.InMemoryKafka.Producer.get_state() |> Map.get(topic)
-
-  # Polls every 10ms, for up to 5s
-  defp eventually(condition_fun, attempts \\ 500)
-  defp eventually(_condition_fun, 0), do: false
-
-  defp eventually(condition_fun, attempts) do
-    if condition_fun.() do
-      true
-    else
-      Process.sleep(10)
-      eventually(condition_fun, attempts - 1)
-    end
-  end
 
   defp rand_atom(), do: :crypto.strong_rand_bytes(12) |> Base.encode64() |> String.to_atom()
 end

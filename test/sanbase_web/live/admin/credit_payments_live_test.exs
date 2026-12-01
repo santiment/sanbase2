@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
   use SanbaseWeb.ConnCase, async: false
 
+  import Sanbase.TestHelpers, only: [eventually: 1]
+
   @moduletag capture_log: true
 
   # The report loads in an `assign_async` task running several queries. On a busy CI
@@ -218,15 +220,6 @@ defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
     # $6,000.00 paid for, $49.00 created by Stripe
     assert html =~ "from credit Stripe created itself"
     assert html =~ "$49.00"
-  end
-
-  # The import runs in a supervised task, so the page catches up a moment later.
-  defp eventually(fun, attempts \\ 50) do
-    cond do
-      fun.() -> true
-      attempts <= 0 -> false
-      true -> Process.sleep(20) && eventually(fun, attempts - 1)
-    end
   end
 
   defp invoice(overrides) do

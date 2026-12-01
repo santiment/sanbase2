@@ -36,7 +36,10 @@ defmodule Sanbase.ExAudit.Patch do
     content_tag(:ul, Enum.map(list_changes, &format_list_change/1), class: "ml-4")
   end
 
-  defp format_change({:changed, nested}) when is_map(nested), do: format_nested(nested)
+  # Braces keep the grouping visible when maps are nested: `a: {b: 1 → 2, c: 3 → 4}`
+  defp format_change({:changed, nested}) when is_map(nested),
+    do: [text("{"), format_nested(nested), text("}")]
+
   defp format_change({:added, value}), do: marked(:added, nil, format_element(value))
   defp format_change({:removed, value}), do: marked(:removed, nil, format_element(value))
   defp format_change(other), do: text(inspect(other))

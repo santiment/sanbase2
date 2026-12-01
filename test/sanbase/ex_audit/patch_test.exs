@@ -49,6 +49,14 @@ defmodule Sanbase.ExAudit.PatchTest do
     assert text(html) =~ "+ [1] timebound: 2y"
   end
 
+  test "nested map changes keep their grouping" do
+    old = %{params: %{a: %{b: 1}, d: 3}}
+    new = %{params: %{a: %{b: 10}, d: 30}}
+
+    assert text(render(old, new)) =~ "a: {b: 1 → 10}"
+    assert text(render(old, new)) =~ ~r/^params: \{.*\}$/
+  end
+
   test "values are HTML escaped and non-http links are not linkified" do
     html = render(%{docs: []}, %{docs: [%Doc{link: "httpx<script>"}]})
 

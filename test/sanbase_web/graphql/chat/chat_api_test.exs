@@ -5,6 +5,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
+  import Ecto.Query, only: [from: 2]
   import Sanbase.TestHelpers
   import Mox
 
@@ -373,17 +374,13 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   describe "myChats query" do
     test "returns user's chats ordered by most recent", %{conn: conn, user: user} do
       {:ok, chat1} = Chat.create_chat(%{title: "First Chat", user_id: user.id})
-
-      # Ensure different timestamps
-      Process.sleep(1000)
-
       {:ok, chat2} = Chat.create_chat(%{title: "Second Chat", user_id: user.id})
-
-      # Add messages to chats to update their updated_at timestamps
       {:ok, _} = Chat.add_message_to_chat(chat1.id, "Message 1", :user)
 
-      # Wait and then add message to chat2 to make it more recent
-      Process.sleep(1000)
+      # chat2 starts out older than chat1; adding a message to it must make it
+      # the most recent
+      backdate_chat(chat2.id, 120)
+      backdate_chat(chat1.id, 60)
       {:ok, _} = Chat.add_message_to_chat(chat2.id, "Message 2", :user)
 
       query = """
@@ -898,6 +895,20 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     |> json_response(200)
     |> Map.get("errors")
     |> hd()
+  end
+
+  # Move a chat's updated_at `seconds` into the past. Timestamps have second
+  # precision, so this orders chats without sleeping between writes.
+  defp backdate_chat(chat_id, seconds) do
+    updated_at =
+      NaiveDateTime.utc_now() |> NaiveDateTime.add(-seconds) |> NaiveDateTime.truncate(:second)
+
+    {1, _} =
+      Sanbase.Repo.update_all(from(c in Sanbase.Chat.Chat, where: c.id == ^chat_id),
+        set: [updated_at: updated_at]
+      )
+
+    :ok
   end
 
   defp stub_academy_answer(_context) do

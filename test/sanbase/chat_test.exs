@@ -2,6 +2,7 @@ defmodule Sanbase.ChatTest do
   use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
+  import Ecto.Query, only: [from: 2]
   alias Sanbase.Chat
 
   describe "create_chat_with_message/3" do
@@ -214,14 +215,11 @@ defmodule Sanbase.ChatTest do
       other_user = insert(:user)
 
       {:ok, chat1} = Chat.create_chat(%{title: "First Chat", user_id: user.id})
-
-      # Sleep to ensure different timestamps
-      Process.sleep(1000)
-
       {:ok, chat2} = Chat.create_chat(%{title: "Second Chat", user_id: user.id})
 
-      # Sleep again and update chat2 to ensure it has a newer updated_at timestamp
-      Process.sleep(1000)
+      # chat2 starts out older than chat1; updating it must make it the most recent
+      backdate_chat(chat2.id, 120)
+      backdate_chat(chat1.id, 60)
       {:ok, updated_chat2} = Chat.update_chat_title(chat2.id, "Updated Second Chat")
 
       {:ok, _other_chat} = Chat.create_chat(%{title: "Other User Chat", user_id: other_user.id})
@@ -413,5 +411,19 @@ defmodule Sanbase.ChatTest do
       refute changeset.valid?
       assert changeset.errors[:type]
     end
+  end
+
+  # Move a chat's updated_at `seconds` into the past. Timestamps have second
+  # precision, so this orders chats without sleeping between writes.
+  defp backdate_chat(chat_id, seconds) do
+    updated_at =
+      NaiveDateTime.utc_now() |> NaiveDateTime.add(-seconds) |> NaiveDateTime.truncate(:second)
+
+    {1, _} =
+      Sanbase.Repo.update_all(from(c in Sanbase.Chat.Chat, where: c.id == ^chat_id),
+        set: [updated_at: updated_at]
+      )
+
+    :ok
   end
 end

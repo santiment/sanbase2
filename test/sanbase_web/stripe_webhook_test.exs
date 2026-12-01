@@ -144,7 +144,10 @@ defmodule SanbaseWeb.StripeWebhookTest do
 
       response = post_stripe_webhook(:payment_succeded)
 
-      refute_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+      # The controller handles the request in the test process and returns 200
+      # for a known event without starting the processing task, so nothing can
+      # arrive later
+      refute_received({_, {:ok, %StripeEvent{is_processed: true}}})
       assert response.status == 200
     end
 
@@ -161,7 +164,8 @@ defmodule SanbaseWeb.StripeWebhookTest do
           )
           |> post("/stripe_webhook", payload)
 
-        refute_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+        # Rejected before the controller, so no processing task was started
+        refute_received({_, {:ok, %StripeEvent{is_processed: true}}})
         refute response.status == 200
         assert response.resp_body =~ "Request signature not verified"
       end)
@@ -180,7 +184,9 @@ defmodule SanbaseWeb.StripeWebhookTest do
       capture_log(fn ->
         response = post_stripe_webhook(:payment_succeded)
 
-        refute_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+        # The processing task replies with the error instead of a processed event
+        assert_receive({_, {:error, _}}, 1000)
+        refute_received({_, {:ok, %StripeEvent{is_processed: true}}})
         assert response.status == 200
       end)
     end

@@ -21,9 +21,7 @@ defmodule KafkaExporterTest do
 
     data = api_call_data()
     :ok = Sanbase.KafkaExporter.persist_async(data, exporter_pid)
-    Process.sleep(100)
-    state = Sanbase.InMemoryKafka.Producer.get_state()
-    assert Map.get(state, topic) == data
+    assert eventually(fn -> topic_data(topic) == data end)
   end
 
   # Setting kafka_flush_timeout to 100 flushes the buffer to kafka each 100ms
@@ -39,9 +37,7 @@ defmodule KafkaExporterTest do
 
     data = api_call_data()
     :ok = Sanbase.KafkaExporter.persist_async(data, exporter_pid)
-    Process.sleep(200)
-    state = Sanbase.InMemoryKafka.Producer.get_state()
-    assert Map.get(state, topic) == data
+    assert eventually(fn -> topic_data(topic) == data end)
   end
 
   test "batching api calls works after flush timeout time has passed", %{topic: topic} do
@@ -53,25 +49,20 @@ defmodule KafkaExporterTest do
       Sanbase.KafkaExporter.start_link(
         name: rand_atom(),
         buffering_max_messages: 5000,
-        kafka_flush_timeout: 1000,
+        kafka_flush_timeout: 500,
         can_send_after_interval: 0,
         topic: topic
       )
 
     for data <- payloads, do: :ok = Sanbase.KafkaExporter.persist_async(data, exporter_pid)
 
-    # No data even after 50 api calls were persisted and some time has passed
-    Process.sleep(200)
-
-    state = Sanbase.InMemoryKafka.Producer.get_state()
-
-    assert Map.get(state, topic) == nil
+    # The exporter has handled all 50 casts, but the flush timeout has not
+    # passed yet, so nothing is sent
+    _ = :sys.get_state(exporter_pid)
+    assert topic_data(topic) == nil
 
     # After the kafka flush timeout has been reached the data is flushed
-    Process.sleep(1500)
-    state = Sanbase.InMemoryKafka.Producer.get_state()
-    topic_data = Map.get(state, topic)
-    assert length(topic_data) == 50
+    assert eventually(fn -> length(topic_data(topic) || []) == 50 end)
   end
 
   test "batching api calls works after max messages number is reached", %{topic: topic} do
@@ -86,12 +77,8 @@ defmodule KafkaExporterTest do
 
     for _ <- 1..600, do: :ok = Sanbase.KafkaExporter.persist_async(api_call_data(), exporter_pid)
 
-    Process.sleep(100)
-    state = Sanbase.InMemoryKafka.Producer.get_state()
-    topic_data = Map.get(state, topic)
-
     # buffering_max_messages has been sent, another 100 are still waiting in the exporter
-    assert length(topic_data) == 500
+    assert eventually(fn -> length(topic_data(topic) || []) == 500 end)
   end
 
   test "trigger multiple batch sends", %{topic: topic} do
@@ -107,10 +94,7 @@ defmodule KafkaExporterTest do
     for _ <- 1..10_000,
         do: :ok = Sanbase.KafkaExporter.persist_async(api_call_data(), exporter_pid)
 
-    Process.sleep(300)
-    state = Sanbase.InMemoryKafka.Producer.get_state()
-    topic_data = Map.get(state, topic)
-    assert length(topic_data) == 10_000
+    assert eventually(fn -> length(topic_data(topic) || []) == 10_000 end)
   end
 
   test "the periodic flush keeps firing across intervals", %{topic: topic} do
@@ -125,11 +109,8 @@ defmodule KafkaExporterTest do
 
     for round <- 1..3 do
       :ok = Sanbase.KafkaExporter.persist_async(api_call_data(), exporter_pid)
-      Process.sleep(300)
 
-      topic_data = Sanbase.InMemoryKafka.Producer.get_state() |> Map.get(topic)
-
-      assert length(topic_data) == round,
+      assert eventually(fn -> length(topic_data(topic) || []) == round end),
              "expected #{round} flushed message(s) after round #{round}"
     end
   end
@@ -189,6 +170,21 @@ defmodule KafkaExporterTest do
     octet4 = :rand.uniform(255)
 
     "#{octet1}.#{octet2}.#{octet3}.#{octet4}"
+  end
+
+  defp topic_data(topic), do: Sanbase.InMemoryKafka.Producer.get_state() |> Map.get(topic)
+
+  # Polls every 10ms, for up to 5s
+  defp eventually(condition_fun, attempts \\ 500)
+  defp eventually(_condition_fun, 0), do: false
+
+  defp eventually(condition_fun, attempts) do
+    if condition_fun.() do
+      true
+    else
+      Process.sleep(10)
+      eventually(condition_fun, attempts - 1)
+    end
   end
 
   defp rand_atom(), do: :crypto.strong_rand_bytes(12) |> Base.encode64() |> String.to_atom()

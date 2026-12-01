@@ -67,6 +67,9 @@ defmodule Sanbase.Cache.RehydratingCache do
       unused_key_pause_ms: Keyword.get(opts, :unused_key_pause_ms, @unused_key_pause_ms),
       unused_key_drop_ms: Keyword.get(opts, :unused_key_drop_ms, @unused_key_drop_ms),
       max_spawns_per_run: Keyword.get(opts, :max_spawns_per_run, @max_spawns_per_run),
+      # A 0-arity function returning unix seconds. Tests pass a fake clock to move
+      # time forward without sleeping.
+      clock: Keyword.get(opts, :clock, fn -> System.system_time(:second) end),
       # `key => Entry.t` - all per-key state. See `Sanbase.Cache.RehydratingCache.Entry`.
       entries: %{},
       # `key => [{from, deadline}]` - callers parked on a first computation. Transient,
@@ -225,7 +228,7 @@ defmodule Sanbase.Cache.RehydratingCache do
     case Map.get(state.entries, key) do
       # The entry was dropped while the task was running - discard the result.
       nil -> {:noreply, state}
-      entry -> store_result_handle_info(data, state, key, entry, now_unix())
+      entry -> store_result_handle_info(data, state, key, entry, now_unix(state))
     end
   end
 
@@ -297,7 +300,7 @@ defmodule Sanbase.Cache.RehydratingCache do
   # Build an entry from a registration and start its first computation.
   defp do_register_function(state, registration) do
     %{key: key, function: function} = registration
-    now_unix = now_unix()
+    now_unix = now_unix(state)
     %{pid: pid} = run_function(self(), key, function, state.task_supervisor)
 
     entry = %Entry{
@@ -315,7 +318,7 @@ defmodule Sanbase.Cache.RehydratingCache do
 
   # Compute for an idle entry, refreshing its read time so it is not paused again.
   defp restart_entry(state, entry) do
-    now_unix = now_unix()
+    now_unix = now_unix(state)
     %{pid: pid} = run_function(self(), entry.key, entry.function, state.task_supervisor)
     entry = %{entry | progress: Progress.running(pid, now_unix), last_access_unix: now_unix}
     %{state | entries: Map.put(state.entries, entry.key, entry)}
@@ -361,7 +364,7 @@ defmodule Sanbase.Cache.RehydratingCache do
   # Re-evaluate the due entries, threading each next progress into a fresh accumulator.
   # Also collects the keys to forget and caps the tasks a single tick spawns.
   defp do_run(state) do
-    now_unix = now_unix()
+    now_unix = now_unix(state)
     state = Map.put(state, :now_unix, now_unix)
 
     {new_entries, drop_keys, _spawns} =
@@ -469,7 +472,8 @@ defmodule Sanbase.Cache.RehydratingCache do
   defp entry_unread_ms(entry, now_unix), do: elapsed_ms(entry.last_access_unix, now_unix)
 
   # The single time source for the second-granularity domain, so every "now" compares.
-  defp now_unix(), do: System.system_time(:second)
+  # Unix seconds from the configured clock (the system clock unless a test sets one)
+  defp now_unix(state), do: state.clock.()
 
   # The cache's time domain is unix seconds, the interval attributes are ms.
   defp elapsed_ms(from_unix, now_unix), do: (now_unix - from_unix) * 1000
@@ -492,7 +496,7 @@ defmodule Sanbase.Cache.RehydratingCache do
         state
 
       entry ->
-        now_unix = now_unix()
+        now_unix = now_unix(state)
         entry = %{entry | last_access_unix: now_unix}
 
         entry =

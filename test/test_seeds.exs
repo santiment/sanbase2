@@ -11,3 +11,9 @@ IO.puts(
 IO.puts("Seeding metric vocabulary tags...")
 
 :ok = Sanbase.Metric.Tag.seed_vocabulary_tags()
+
+IO.puts("Seeding billing products and plans...")
+
+# Committed once here instead of being inserted in every test's transaction.
+# See Sanbase.Billing.TestSeed.
+_ = Sanbase.Billing.TestSeed.seed_committed!()

@@ -57,74 +57,50 @@ represented as `{datetime, number}` pairs. Histogram metrics do not have a
 specific format - they can vary from `{string, number}` pairs, `{string, string,
 number}` pairs, `{[datetime, datetime], string}` pairs, etc.
 
-The first step is to add a JSON map describing the metric in one of the JSON
-files in the `../lib/sanbase/clickhouse/metric/metric_files` directory. If there
-is no proper JSON file do define the new metric, a new JSON file can be created
-and injected in the [file
-handler](../lib/sanbase/clickhouse/metric/file_handler.ex) file by adding a new
-line like:
+Clickhouse metrics are defined in the Metric Registry - a database table
+managed through the admin UI on stage and synced to production. See the [Metric
+Registry docs](./metric_registry/index.md) for creating a metric, verifying the
+change and syncing it. There are no metric JSON files: the registry lives only in
+the database.
 
-```elixir
-@external_resource Path.join(__DIR__, "metric_files/new_metrics_file.json")
-```
+If the metric added is a timeseries metric then creating the registry record is
+all that needs to be done apart from [adding the metric to the
+tests](#adding-tests).
 
-If the metric added is a timeseries metric then defining the JSON map is all
-that needs to be done apart from [adding the metric to the tests](#adding-tests).
+The main fields of a registry record are:
 
-A JSON map describing a metric looks like this:
-
-```json
-{
-  "human_readable_name": "Age Consumed",
-  "name": "age_consumed",
-  "metric": "stack_age_consumed_5min",
-  "version": "2019-01-01",
-  "access": "restricted",
-  "selectors": ["slug"],
-  "min_plan": {
-    "SANAPI": "free",
-    "SANBASE": "free"
-  },
-  "aggregation": "sum",
-  "min_interval": "5m",
-  "table": "intraday_metrics",
-  "has_incomplete_data": false,
-  "data_type": "timeseries"
-}
-```
-
-- `human_readable_name` - Shows how the metric will be displayed in places where
-  a human readable name is needed like the payload of an alert
-- `name` - The name with which the metric will be exposed in the
-  `Sanbase.Metric` module and public API.
-- `metric` - The name of the metric used internally in the database. This should
-  correspond to a row in the `metric_metadata` Clickhouse table.
-- `version` - The `version` of the metric stored in the `metric_metadata`
-  Clickhouse table
-- `access` - `free` or `restricted`. If `restricted` is chosen, the access will
-  be restricted based on the subscription plan the user has.
-- `selectors` - How to uniquely identify the metric in the database. Metrics
-  like price are uniquely identified by the project slug. Other metrics might
-  have labels and/or other columns that form the unique key.
-- `min_plan` - Requires two fields - `SANAPI` and `SANBASE`. It choose the
-  minimal subscription plan for which the metric is accessible. If instead of
-  `free`, the value is `pro` the metric will be visible only to users with `pro`
-  or higher subscription plan.
-- `aggregation` - The default aggregation which is used if many data points are
-  used to determine a single value. For example if `price_usd` metric is fetched
-  with a daily interval, the `aggregation` will choose whether to show the
-  average/min/max/highest/lowest/first/last/etc. price for that day.
-- `min_interval` - What is the granularity of the data in the database. There
-  are mainly daily metrics with 1 value per day available and intraday metrics
-  with 1 value per 5 minutes/1 hour/etc.
-- `table` - The table in which the metric is stored
+- `metric` - The name with which the metric is exposed in the `Sanbase.Metric`
+  module and the public API.
+- `internal_metric` - The name of the metric used internally in the database. This
+  should correspond to a row in the `metric_metadata` Clickhouse table.
+- `human_readable_name` - Shows how the metric is displayed in places where a
+  human readable name is needed, like the payload of an alert.
+- `access` - `free` or `restricted`. If `restricted` is chosen, the access is
+  restricted based on the subscription plan the user has.
+- `sanbase_min_plan` / `sanapi_min_plan` - The minimal subscription plan for which
+  the metric is accessible. If instead of `free` the value is `pro`, the metric is
+  visible only to users with a `pro` or higher subscription plan.
+- `selectors` - How to uniquely identify the metric in the database. Metrics like
+  price are uniquely identified by the project slug. Other metrics might have
+  labels and/or other columns that form the unique key.
+- `default_aggregation` - The aggregation used when many data points are combined
+  into a single value. For example if `price_usd` is fetched with a daily
+  interval, the aggregation chooses whether to show the
+  average/min/max/first/last/etc. price for that day.
+- `min_interval` - The granularity of the data in the database. There are mainly
+  daily metrics with 1 value per day and intraday metrics with 1 value per 5
+  minutes/1 hour/etc.
+- `tables` - The tables in which the metric is stored.
 - `has_incomplete_data` - Mostly used for daily metrics. Shows whether the last
-  data point stored is computed by not having all the necessary data and can
-  change. For example fetching the `daily_active_addresses` for today cannot
-  include the full day data before the next day comes. The value of
-  `daily_active_addresses` for today will include only data for 1 hour, 2 hours,
-  3 hours, and so until the day finishes.
-- `data_type` - `"timeseries"` or `"histogram"`
+  data point is computed without all the necessary data and can change. For
+  example `daily_active_addresses` for today includes only the data for the hours
+  passed so far.
+- `data_type` - `timeseries` or `histogram`.
+- `status` - `alpha`, `beta` or `released`.
+
+To get a new metric into a local database, sync it to production and refresh the
+committed dump with `mix metric_registry.dump`, then load it with `mix
+metric_registry.load`. See [The Local Dump](./metric_registry/index.md#the-local-dump).
 
 Adding a new histogram metric is more complicated. A few steps must be done:
 

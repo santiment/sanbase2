@@ -83,6 +83,19 @@ defmodule Sanbase.TestCacheScope do
   def scoped_key(_cache, key), do: key
 
   @doc ~s"""
+  Namespace a `:persistent_term` key that caches DB or ClickHouse data, so an
+  async test computes its own value instead of reading one that another test
+  stored (or a stub answered). Sync tests and unowned processes keep the shared
+  key, as before.
+  """
+  def scoped_term_key(key) do
+    case current() do
+      :global -> key
+      scope -> {__MODULE__, scope, key}
+    end
+  end
+
+  @doc ~s"""
   Whether `clear_all/1` on `cache`, called from the current process, should
   delete `key`. In a test scope it deletes only that scope's entries; elsewhere
   it deletes everything, as before.

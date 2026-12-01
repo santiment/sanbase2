@@ -31,17 +31,18 @@ defmodule SanbaseWeb.ConnCase do
   setup tags do
     require Sanbase.CaseHelpers
 
-    # Async tests get their own namespace in the app-wide caches (empty, so
-    # nothing to clear). Sync tests run alone and clear the shared caches.
+    # Async tests get their own namespace in the app-wide caches and the
+    # test-scoped :persistent_term caches (empty, so nothing to clear). Sync
+    # tests run alone, so they reset the shared state. The global resets must not
+    # run in async tests: they would wipe state other running tests use.
     if tags[:async] do
       Sanbase.TestCacheScope.start()
     else
       SanbaseWeb.Graphql.Cache.clear_all()
       Sanbase.Cache.clear_all()
+      Sanbase.Metric.VersionAlias.clear_cache()
+      Sanbase.Price.Validator.clean_state()
     end
-
-    Sanbase.Metric.VersionAlias.clear_cache()
-    Sanbase.Price.Validator.clean_state()
 
     Sanbase.CaseHelpers.checkout_shared(tags)
 

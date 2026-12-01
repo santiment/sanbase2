@@ -77,4 +77,13 @@ defmodule Sanbase.TestCacheScopeTest do
     refute TestCacheScope.scoped?(:some_private_cache)
     assert TestCacheScope.scoped?(:sanbase_cache)
   end
+
+  test "persistent_term keys are scoped per test", %{scope: scope} do
+    assert TestCacheScope.scoped_term_key(:some_term) == {TestCacheScope, scope, :some_term}
+
+    other = in_other_scope(fn -> TestCacheScope.scoped_term_key(:some_term) end)
+    refute other == TestCacheScope.scoped_term_key(:some_term)
+
+    assert in_unowned_process(fn -> TestCacheScope.scoped_term_key(:some_term) end) == :some_term
+  end
 end

@@ -84,7 +84,7 @@ defmodule SanbaseWeb.MetricsAccessLiveTest do
       assert has_element?(view, "#plan-metric-rows[phx-update=stream]")
       refute has_element?(view, "#compare-metric-rows")
 
-      # One sticky bar: the five plans and Compare all plans, in one control.
+      # One sticky bar: the five plans and the two compare views, in one control.
       assert has_element?(view, "#plan-bar #plan-picker")
 
       options =
@@ -95,7 +95,7 @@ defmodule SanbaseWeb.MetricsAccessLiveTest do
         |> LazyHTML.attribute("id")
 
       assert options ==
-               ~w(plan-free plan-sanbase_pro plan-sanbase_max plan-business_pro plan-business_max view-compare)
+               ~w(plan-free plan-sanbase_pro plan-sanbase_max plan-business_pro plan-business_max view-compare view-diff)
 
       # The plan view shows both channels: the channel control says so, display only.
       assert has_element?(view, "#plan-bar #channel-switch[data-mode=both]")
@@ -758,6 +758,8 @@ defmodule SanbaseWeb.MetricsAccessLiveTest do
       # The channel is a real toggle here, in the sticky bar.
       assert has_element?(view, "#plan-bar #channel-switch[data-mode=toggle]")
       assert text(view, "#channel-label") == "Showing access via"
+      # Says the two can differ, right where the channel is picked.
+      assert has_element?(view, "#channel-switch[aria-describedby=channel-note] #channel-note")
       assert has_element?(view, "#channel-switch a#channel-api[aria-current=true]")
       refute has_element?(view, "#channel-sanbase[aria-current]")
       assert has_element?(view, "#bar-key")
@@ -885,12 +887,15 @@ defmodule SanbaseWeb.MetricsAccessLiveTest do
       refute has_element?(view, "#table-caption [data-channel]")
     end
 
-    test "the plan bar and the table header stick while the rows scroll", %{conn: conn} do
-      for path <- ["/metrics_access", "/metrics_access?view=compare"] do
+    test "a slim bar and the table header stick while the rows scroll", %{conn: conn} do
+      for path <- ["/metrics_access", "/metrics_access?view=compare", "/metrics_access?view=diff"] do
         {:ok, view, _html} = live(conn, path)
 
-        # The bar measures its height for the header's offset.
-        assert has_element?(view, "#plan-bar.sticky[phx-hook=PlanBarHeight]")
+        # The plan bar scrolls away; its hook shows the slim bar in its place and
+        # measures it for the header's offset.
+        assert has_element?(view, "#plan-bar[phx-hook=PlanBarHeight]")
+        refute has_element?(view, "#plan-bar.sticky")
+        assert has_element?(view, ".sticky > #compact-bar")
         # From md only: below it the table scrolls sideways in its own box, and a
         # sticky header there would be offset inside that box.
         assert has_element?(view, "table thead.md\\:sticky")
@@ -1395,6 +1400,212 @@ defmodule SanbaseWeb.MetricsAccessLiveTest do
     end
   end
 
+  describe "compare two plans" do
+    test "opens on Free → Sanbase Max via the API, only the differences", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/metrics_access?view=diff")
+
+      assert has_element?(view, "#view-diff[aria-current=true]")
+      refute has_element?(view, "#view-compare[aria-current=true]")
+      assert has_element?(view, "#pair-form #diff-from option[value=free][selected]")
+      assert has_element?(view, "#pair-form #diff-to option[value=sanbase_max][selected]")
+
+      assert has_element?(
+               view,
+               "#channel-switch[data-mode=toggle] #channel-api[aria-current=true]"
+             )
+
+      assert has_element?(view, "#only-changes[role=switch][aria-checked=true]")
+      assert has_element?(view, "#diff-summary")
+      assert has_element?(view, "#diff-table #diff-metric-rows[phx-update=stream]")
+      refute has_element?(view, "#plan-table")
+      refute has_element?(view, "#show-locked")
+      refute has_element?(view, "#access-select")
+
+      # One header cell per column (the arrow column too), so the labels line up.
+      document = view |> render() |> LazyHTML.from_fragment()
+      cols = document |> LazyHTML.query("#diff-table colgroup col") |> Enum.count()
+      heads = document |> LazyHTML.query("#diff-table thead tr:last-child th") |> Enum.count()
+      assert cols == 5
+      assert heads == cols
+
+      # 1,000 → 80,000 calls a month.
+      assert has_element?(view, "#diff-tile-calls_month", "+79K")
+      assert has_element?(view, "#diff-tile-calls_month", "1K → 80K")
+    end
+
+    test "hides the rows both plans give the same access, until asked", %{
+      conn: conn,
+      price_row: price_row,
+      mvrv_row: mvrv_row
+    } do
+      change =
+        PlanMetricAccess.rows()
+        |> row_for("mvrv_usd")
+        |> SanbaseWeb.MetricsAccessDiff.row_change("free", "sanbase_max", :api)
+
+      refute change.kind == :same
+
+      {:ok, view, _html} = live(conn, ~p"/metrics_access?view=diff&category=#{@category_slug}")
+
+      # price_usd has full access on every plan.
+      refute has_element?(view, "#diff-#{price_row}")
+      assert has_element?(view, "#diff-#{mvrv_row}[data-change=#{change.kind}]")
+      assert has_element?(view, "#diff-#{mvrv_row}-changes [data-tone]")
+      assert has_element?(view, "#diff-#{mvrv_row}-to [data-history-move]")
+      assert has_element?(view, "#diff-tile-same", "same access on both plans")
+      assert href(view, "#diff-show-same") =~ "changes=all"
+
+      view |> element("#only-changes") |> render_click()
+
+      assert_patch(
+        view,
+        ~p"/metrics_access?view=diff&category=#{@category_slug}&changes=all"
+      )
+
+      assert has_element?(view, "#diff-#{price_row}[data-change=same]")
+      assert has_element?(view, "#diff-#{price_row}-changes [data-tone=same]", "Same")
+      refute has_element?(view, "#diff-#{price_row}-to [data-history-move]")
+      assert has_element?(view, "#diff-tile-same", "same access on both plans")
+      refute has_element?(view, "#diff-show-same")
+    end
+
+    test "the plans come from the From / To selects; an unknown plan is ignored", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/metrics_access?view=diff")
+
+      view
+      |> form("#pair-form", %{"from" => "business_pro", "to" => "business_max"})
+      |> render_change()
+
+      assert_patch(view, ~p"/metrics_access?view=diff&from=business_pro&to=business_max")
+
+      render_change(view, "pair", %{"from" => "enterprise", "to" => "free"})
+      assert_patch(view, ~p"/metrics_access?view=diff&from=business_pro&to=free")
+    end
+
+    test "the swap link reverses the plans; a downgrade counts losses", %{conn: conn} do
+      {:ok, view, _html} =
+        live(conn, ~p"/metrics_access?view=diff&from=business_max&to=free")
+
+      assert href(view, "#diff-swap") == "/metrics_access?view=diff&to=business_max"
+      assert has_element?(view, "#diff-summary", "What you lose going from")
+      assert has_element?(view, "#diff-tile-calls_month[data-tone=loss]", "−1.2M")
+    end
+
+    test "says what the other channel changes, and links to it", %{conn: conn} do
+      rows = PlanMetricAccess.rows()
+
+      api =
+        SanbaseWeb.MetricsAccessDiff.summary(rows, "sanbase_max", "business_max", :api)
+
+      {:ok, view, _html} =
+        live(conn, ~p"/metrics_access?view=diff&from=sanbase_max&to=business_max&channel=sanbase")
+
+      note =
+        if has_element?(view, "#metric-empty"), do: "#empty-other-channel", else: "#other-channel"
+
+      # What is on screen first, then the other channel.
+      assert has_element?(
+               view,
+               "#{note}-current",
+               "You are looking at access in the Sanbase web app."
+             )
+
+      assert has_element?(
+               view,
+               note,
+               "Via the API, Business Max gives much more than Sanbase Max:"
+             )
+
+      assert has_element?(view, note, "1.2M API calls a month instead of 80K")
+      if api.improved > 0, do: assert(has_element?(view, note, "more history or fresher data"))
+
+      # The same pair via the API (the default channel, left out of the URL).
+      assert href(view, "#{note}-link") ==
+               "/metrics_access?view=diff&from=sanbase_max&to=business_max"
+    end
+
+    test "when nothing differs, the empty state names the channel", %{conn: conn} do
+      {:ok, view, _html} =
+        live(
+          conn,
+          ~p"/metrics_access?view=diff&from=sanbase_max&to=business_max&channel=sanbase&category=#{@category_slug}"
+        )
+
+      # Every paid plan gives the same access in Sanbase.
+      assert has_element?(view, "#metric-empty")
+      assert has_element?(view, "#empty-channel[data-channel=sanbase]", "in the Sanbase web app")
+      assert has_element?(view, "#empty-other-channel", "1.2M API calls a month instead of 80K")
+    end
+
+    test "the slim bar names the two plans and has its own channel toggle", %{conn: conn} do
+      {:ok, view, _html} =
+        live(conn, ~p"/metrics_access?view=diff&from=sanbase_max&to=business_max")
+
+      # The plans change in place, through the same event as the plan bar's form.
+      assert has_element?(
+               view,
+               "#compact-pair-form #compact-from option[value=sanbase_max][selected]"
+             )
+
+      assert has_element?(
+               view,
+               "#compact-pair-form #compact-to option[value=business_max][selected]"
+             )
+
+      assert has_element?(view, "#compact-channel-api[aria-current=true]")
+      assert href(view, "#compact-swap") == href(view, "#diff-swap")
+      # Sanbase Max is the default To, left out of the URL.
+      assert href(view, "#compact-swap") == "/metrics_access?view=diff&from=business_max"
+
+      view
+      |> form("#compact-pair-form", %{"from" => "business_pro", "to" => "business_max"})
+      |> render_change()
+
+      assert_patch(view, ~p"/metrics_access?view=diff&from=business_pro&to=business_max")
+
+      view |> element("#compact-channel-sanbase") |> render_click()
+
+      assert_patch(
+        view,
+        ~p"/metrics_access?view=diff&channel=sanbase&from=business_pro&to=business_max"
+      )
+
+      assert has_element?(view, "#compact-channel-sanbase[aria-current=true]")
+      assert has_element?(view, "#channel-sanbase[aria-current=true]")
+    end
+
+    test "the slim bar picks the plan of the plan view in place", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/metrics_access")
+
+      assert has_element?(view, "#compact-plan-form #compact-plan option[value=free][selected]")
+
+      view |> form("#compact-plan-form", %{"plan" => "business_pro"}) |> render_change()
+      assert_patch(view, ~p"/metrics_access?plan=business_pro")
+
+      render_change(view, "plan", %{"plan" => "enterprise"})
+      assert has_element?(view, "#plan-business_pro[aria-current=true]")
+
+      {:ok, view, _html} = live(conn, ~p"/metrics_access?view=compare")
+      assert has_element?(view, "#compact-context", "All plans")
+    end
+
+    test "the same plan twice asks for two different plans", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/metrics_access?view=diff&from=free&to=free")
+
+      assert has_element?(view, "#diff-summary", "Pick two different plans")
+      assert has_element?(view, "#metric-empty", "Pick two different plans")
+      refute has_element?(view, "#empty-show-all")
+    end
+
+    test "the diff params belong to the diff view only", %{conn: conn} do
+      {:ok, view, _html} =
+        live(conn, ~p"/metrics_access?view=compare&from=business_pro&changes=all")
+
+      assert href(view, "#view-diff") == "/metrics_access?view=diff"
+      assert href(view, "#plan-free") == "/metrics_access"
+    end
+  end
+
   describe "documentation links" do
     test "a metric name opens its documentation in a new tab, in both views", %{
       conn: conn,
@@ -1493,11 +1704,15 @@ defmodule SanbaseWeb.MetricsAccessLiveTest do
       assert has_element?(view, "#plan-table colgroup col.max-md\\:last\\:w-\\[80px\\]")
     end
 
-    test "the plan options scroll sideways in one row; the plan view drops the channel line",
+    test "phones pick the view and the plan with a switch and a select; the plan view drops the channel line",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/metrics_access")
 
-      assert has_element?(view, "#plan-picker.max-md\\:flex-nowrap.max-md\\:overflow-x-auto")
+      # Phones get a three-way view switch and a plan select instead of the row of
+      # plan buttons, which is desktop only.
+      assert has_element?(view, ".md\\:hidden#mobile-picker #mobile-view-plan[aria-current=true]")
+      assert has_element?(view, "#mobile-plan-form #mobile-plan option[value=free][selected]")
+      assert has_element?(view, ".max-md\\:hidden #plan-picker")
       assert has_element?(view, ".max-md\\:hidden #channel-switch[data-mode=both]")
 
       # The compare view keeps its channel toggle.

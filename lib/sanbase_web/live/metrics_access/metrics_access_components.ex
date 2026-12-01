@@ -78,10 +78,12 @@ defmodule SanbaseWeb.MetricsAccessComponents do
 
   @doc """
   The bar that sticks to the top of the viewport: one control picking a plan
-  (the plan view) or Compare all plans (the compare view), and the channel
-  control. The plan view shows both channels, so there the channel control only
-  says so; in the compare view it is the toggle between them, coloured so it
-  cannot be missed.
+  (the plan view), Compare all plans (the compare view) or Compare two plans
+  (the diff view), and the channel control. The plan view shows both channels,
+  so there the channel control only says so; in the compare and diff views it is
+  a row of two cards, one per channel, the selected one in the channel's colour,
+  so it cannot be missed. The diff view adds a
+  second line: the two plans it compares, and a swap.
   """
   attr :plans, :list, required: true
   attr :view, :atom, required: true
@@ -89,17 +91,62 @@ defmodule SanbaseWeb.MetricsAccessComponents do
   attr :channel, :atom, required: true
   attr :plan_path, :any, required: true, doc: "plan key => URL"
   attr :compare_path, :string, required: true
+  attr :diff_path, :string, required: true
   attr :channel_path, :any, required: true, doc: "channel => URL"
+  attr :pair_form, :any, default: nil, doc: "the diff view's From / To form"
+  attr :swap_path, :string, default: nil, doc: "the diff view with its plans swapped"
+  attr :plan_form, :any, required: true, doc: "the plan view's plan (the phone select)"
 
   def plan_bar(assigns) do
     ~H"""
     <div
       id="plan-bar"
       phx-hook="PlanBarHeight"
-      class="sticky top-[env(safe-area-inset-top,0px)] z-30 -mx-1 bg-base-100 px-1 pt-3 pb-2"
+      class="-mx-1 scroll-mt-4 px-1 pt-3 pb-2"
     >
       <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-base-300 bg-base-100 px-4 py-3 shadow-sm">
-        <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 max-md:w-full max-md:flex-nowrap">
+        <%!-- Phones: the view as a three-way switch, and the plan as a select. --%>
+        <div id="mobile-picker" class="grid w-full gap-2 md:hidden">
+          <nav
+            id="mobile-view-picker"
+            aria-label="View"
+            class="grid grid-cols-3 gap-0.5 rounded-lg border border-base-300 bg-base-200 p-0.5"
+          >
+            <.link
+              :for={
+                {id, label, view, path} <- [
+                  {"mobile-view-plan", "One plan", :plan, @plan_path.(@selected)},
+                  {"mobile-view-compare", "All plans", :compare, @compare_path},
+                  {"mobile-view-diff", "Two plans", :diff, @diff_path}
+                ]
+              }
+              id={id}
+              patch={path}
+              aria-current={@view == view && "true"}
+              class={[plan_option_class(@view == view), "justify-center"]}
+            >
+              {label}
+            </.link>
+          </nav>
+          <.form :if={@view == :plan} for={@plan_form} id="mobile-plan-form" phx-change="plan">
+            <.prefixed_select
+              id="mobile-plan"
+              name={@plan_form[:plan].name}
+              prefix="Plan"
+              pad="pl-12"
+            >
+              <option
+                :for={plan <- @plans}
+                value={plan.key}
+                selected={plan.key == @plan_form[:plan].value}
+              >
+                {plan.label}
+              </option>
+            </.prefixed_select>
+          </.form>
+        </div>
+
+        <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 max-md:hidden">
           <span id="plan-label" class="text-sm font-semibold">Plan</span>
           <nav
             id="plan-picker"
@@ -132,67 +179,293 @@ defmodule SanbaseWeb.MetricsAccessComponents do
             >
               <.icon name="hero-squares-2x2-mini" class="mr-1.5 size-4" /> Compare all plans
             </.link>
+            <.link
+              id="view-diff"
+              patch={@diff_path}
+              aria-current={@view == :diff && "true"}
+              class={plan_option_class(@view == :diff)}
+            >
+              <.icon name="hero-arrows-right-left-mini" class="mr-1.5 size-4" /> Compare two plans
+            </.link>
           </nav>
         </div>
 
         <%!-- The plan view's channel line is informational: hidden below md. --%>
-        <div class={[
-          "flex flex-wrap items-center gap-x-3 gap-y-2",
-          @view == :plan && "max-md:hidden"
-        ]}>
-          <span id="channel-label" class="text-sm text-base-content/70">
-            {if @view == :compare, do: "Showing access via", else: "Showing access in"}
-          </span>
-          <%= if @view == :compare do %>
+        <div :if={@view == :plan} class="flex flex-wrap items-center gap-x-3 gap-y-2 max-md:hidden">
+          <span id="channel-label" class="text-sm text-base-content/70">Showing access in</span>
+          <div
+            id="channel-switch"
+            data-mode="both"
+            title="This view shows both"
+            class="flex h-10 cursor-default items-stretch gap-1 rounded-lg border border-base-300 bg-base-200 p-0.5"
+          >
+            <span
+              :for={option <- channel_options()}
+              id={"channel-#{option.key}"}
+              class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-base-100 px-3 text-sm font-medium text-base-content/80 shadow-sm"
+            >
+              <.icon name="hero-check-mini" class="size-4 text-success" />
+              {option.label}
+            </span>
+            <span class="sr-only">This view shows both channels</span>
+          </div>
+        </div>
+
+        <%!-- The compare views show one channel: two cards, each saying what the
+             channel is, the selected one in the channel's colour. --%>
+        <nav
+          :if={@view in [:compare, :diff]}
+          id="channel-switch"
+          data-mode="toggle"
+          aria-labelledby="channel-label"
+          aria-describedby="channel-note"
+          class="grid w-full grid-cols-2 gap-2 border-t border-base-300 pt-3 md:gap-3"
+        >
+          <span id="channel-label" class="sr-only">Showing access via</span>
+          <p
+            id="channel-note"
+            class="col-span-2 flex items-start gap-1.5 text-sm leading-5 text-base-content/80"
+          >
+            <.icon
+              name="hero-information-circle-mini"
+              class="mt-0.5 size-4 shrink-0 text-base-content/50"
+            />
+            <span>
+              <span class="font-semibold text-base-content">Where will you use the data?</span>
+              <span class="max-sm:hidden">
+                Plans give different access in the Sanbase web app and through the API. Pick the one you will get your data from.
+              </span>
+              <span class="sm:hidden">Plans give different access in each.</span>
+            </span>
+          </p>
+          <.link
+            :for={option <- channel_options()}
+            id={"channel-#{option.key}"}
+            patch={@channel_path.(option.key)}
+            aria-current={@channel == option.key && "true"}
+            class={[
+              "flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border-[1.5px] px-3 py-2 outline-none max-sm:gap-2 max-sm:px-2.5",
+              "transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-offset-1",
+              option.ring,
+              if(@channel == option.key,
+                do: option.card,
+                else: "border-base-300 hover:border-base-content/30 hover:bg-base-200/50"
+              )
+            ]}
+          >
+            <span class={[
+              "grid size-9 shrink-0 place-items-center rounded-lg transition-colors duration-150 max-sm:size-7",
+              if(@channel == option.key,
+                do: [option.fill, "text-white"],
+                else: "bg-base-200 text-base-content/60"
+              )
+            ]}>
+              <.icon name={option.icon} class="size-5" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <%!-- Phones: the short name, which fits half the width. --%>
+              <span class="block truncate text-sm font-semibold">
+                <span class="sm:hidden">{option.label}</span><span class="max-sm:hidden">{option.title}</span>
+              </span>
+              <span class="block truncate text-xs text-base-content/70 max-sm:hidden">
+                {option.description}
+              </span>
+            </span>
+            <span
+              aria-hidden="true"
+              class={[
+                "size-[18px] shrink-0 rounded-full transition-all duration-150",
+                if(@channel == option.key,
+                  do: ["border-[5px]", option.radio],
+                  else: "border-2 border-base-content/30"
+                )
+              ]}
+            />
+          </.link>
+        </nav>
+
+        <.form
+          :if={@view == :diff}
+          for={@pair_form}
+          id="pair-form"
+          phx-change="pair"
+          aria-label="Plans to compare"
+          class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-t border-base-300 pt-3 md:flex md:flex-wrap"
+        >
+          <.prefixed_select
+            id="diff-from"
+            name={@pair_form[:from].name}
+            prefix="From"
+            pad="pl-[3.25rem]"
+            class="md:w-60"
+          >
+            <option
+              :for={plan <- @plans}
+              value={plan.key}
+              selected={plan.key == @pair_form[:from].value}
+            >
+              {plan.label}
+            </option>
+          </.prefixed_select>
+          <.link
+            id="diff-swap"
+            patch={@swap_path}
+            aria-label="Swap the two plans"
+            title="Swap the two plans"
+            class="inline-flex size-9 cursor-pointer items-center justify-center rounded-lg border border-base-300 text-base-content/70 outline-none transition-colors duration-150 hover:border-base-content/30 hover:bg-base-200 hover:text-base-content focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <.icon name="hero-arrows-right-left-mini" class="size-4" />
+          </.link>
+          <.prefixed_select
+            id="diff-to"
+            name={@pair_form[:to].name}
+            prefix="To"
+            pad="pl-9"
+            class="md:w-60"
+          >
+            <option
+              :for={plan <- @plans}
+              value={plan.key}
+              selected={plan.key == @pair_form[:to].value}
+            >
+              {plan.label}
+            </option>
+          </.prefixed_select>
+        </.form>
+      </div>
+    </div>
+    """
+  end
+
+  @doc """
+  The slim bar that takes over at the top of the window once the plan bar has
+  scrolled away: what is on screen - the plan, all plans, or the two plans - as
+  small selects that change it in place (no scrolling back up), and in the
+  compare views a small channel toggle.
+
+  It sits in a zero-height sticky box, so showing it moves nothing. It is shown
+  while `<html>` has `data-plan-bar-gone`, which the plan bar's `PlanBarHeight`
+  hook sets - on the root, outside LiveView's patches. Its height is published
+  as `--plan-bar-h` for the sticky table header.
+  """
+  attr :view, :atom, required: true
+  attr :plan, :map, required: true, doc: "the plan of the plan view"
+  attr :from, :map, required: true
+  attr :to, :map, required: true
+  attr :channel, :atom, required: true
+  attr :channel_path, :any, required: true, doc: "channel => URL"
+  attr :plans, :list, required: true
+  attr :plan_form, :any, required: true, doc: "the plan view's plan"
+  attr :pair_form, :any, required: true, doc: "the diff view's From / To"
+  attr :swap_path, :string, required: true, doc: "the diff view with its plans swapped"
+
+  def compact_bar(assigns) do
+    ~H"""
+    <div class="sticky top-[env(safe-area-inset-top,0px)] z-30 h-0">
+      <div
+        id="compact-bar"
+        class={[
+          "absolute inset-x-0 top-0 -mx-1 bg-base-100 px-1 pt-2 pb-1",
+          "invisible -translate-y-1 opacity-0 transition-[opacity,transform,visibility] duration-150",
+          "[:root[data-plan-bar-gone]_&]:visible [:root[data-plan-bar-gone]_&]:translate-y-0 [:root[data-plan-bar-gone]_&]:opacity-100"
+        ]}
+      >
+        <div class="flex items-center justify-between gap-3 rounded-xl border border-base-300 bg-base-100 py-1.5 pl-4 pr-1.5 shadow-sm">
+          <%!-- What is on screen, changed in place: picking here never scrolls. --%>
+          <div class="flex min-w-0 items-center gap-2 text-sm">
+            <%= case @view do %>
+              <% :plan -> %>
+                <.form
+                  for={@plan_form}
+                  id="compact-plan-form"
+                  phx-change="plan"
+                  class="flex min-w-0 items-center gap-2"
+                >
+                  <label for="compact-plan" class="text-base-content/70">Plan</label>
+                  <.compact_select id="compact-plan" name={@plan_form[:plan].name}>
+                    <option
+                      :for={plan <- @plans}
+                      value={plan.key}
+                      selected={plan.key == @plan_form[:plan].value}
+                    >
+                      {plan.label}
+                    </option>
+                  </.compact_select>
+                </.form>
+              <% :compare -> %>
+                <span id="compact-context" class="truncate font-semibold">All plans</span>
+              <% :diff -> %>
+                <.form
+                  for={@pair_form}
+                  id="compact-pair-form"
+                  phx-change="pair"
+                  aria-label="Plans to compare"
+                  class="flex min-w-0 items-center gap-1.5"
+                >
+                  <.compact_select
+                    id="compact-from"
+                    name={@pair_form[:from].name}
+                    label="From"
+                  >
+                    <option
+                      :for={plan <- @plans}
+                      value={plan.key}
+                      selected={plan.key == @pair_form[:from].value}
+                    >
+                      {plan.label}
+                    </option>
+                  </.compact_select>
+                  <.link
+                    id="compact-swap"
+                    patch={@swap_path}
+                    aria-label="Swap the two plans"
+                    title="Swap the two plans"
+                    class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border border-base-300 text-base-content/70 outline-none transition-colors duration-150 hover:border-base-content/30 hover:bg-base-200 hover:text-base-content focus-visible:ring-2 focus-visible:ring-primary"
+                  >
+                    <.icon name="hero-arrows-right-left-mini" class="size-4" />
+                  </.link>
+                  <.compact_select id="compact-to" name={@pair_form[:to].name} label="To">
+                    <option
+                      :for={plan <- @plans}
+                      value={plan.key}
+                      selected={plan.key == @pair_form[:to].value}
+                    >
+                      {plan.label}
+                    </option>
+                  </.compact_select>
+                </.form>
+            <% end %>
+          </div>
+
+          <%= if @view in [:compare, :diff] do %>
             <nav
-              id="channel-switch"
-              data-mode="toggle"
-              aria-label="Channel"
-              class="flex h-10 items-stretch gap-1 rounded-lg border border-base-300 bg-base-100 p-0.5"
+              id="compact-channel"
+              aria-label="Showing access via"
+              class="flex shrink-0 items-stretch gap-0.5 rounded-lg border border-base-300 bg-base-200 p-0.5"
             >
               <.link
                 :for={option <- channel_options()}
-                id={"channel-#{option.key}"}
+                id={"compact-channel-#{option.key}"}
                 patch={@channel_path.(option.key)}
                 aria-current={@channel == option.key && "true"}
                 class={[
-                  "inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-4 text-sm font-semibold outline-none",
+                  "inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-semibold outline-none",
                   "transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-offset-1",
                   option.ring,
                   if(@channel == option.key,
-                    do: [
-                      option.active,
-                      "text-white shadow-sm motion-safe:animate-pulse motion-safe:[animation-iteration-count:2]"
-                    ],
-                    else: "text-base-content/80 hover:bg-base-200 hover:text-base-content"
+                    do: [option.fill, "text-white shadow-sm"],
+                    else: "text-base-content/70 hover:bg-base-100 hover:text-base-content"
                   )
                 ]}
               >
-                <span
-                  :if={@channel != option.key}
-                  aria-hidden="true"
-                  class={["size-2 rounded-full", option.dot]}
-                />
-                {option.label}
+                <.icon name={option.icon} class="size-3.5" />
+                <span class="max-sm:sr-only">{option.label}</span>
               </.link>
             </nav>
           <% else %>
-            <div
-              id="channel-switch"
-              data-mode="both"
-              title="This view shows both"
-              class="flex h-10 cursor-default items-stretch gap-1 rounded-lg border border-base-300 bg-base-200 p-0.5"
-            >
-              <span
-                :for={option <- channel_options()}
-                id={"channel-#{option.key}"}
-                class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-base-100 px-3 text-sm font-medium text-base-content/80 shadow-sm"
-              >
-                <.icon name="hero-check-mini" class="size-4 text-success" />
-                {option.label}
-              </span>
-              <span class="sr-only">This view shows both channels</span>
-            </div>
+            <span class="shrink-0 pr-2.5 text-xs text-base-content/70 max-sm:hidden">
+              In Sanbase and via the API
+            </span>
           <% end %>
         </div>
       </div>
@@ -200,22 +473,59 @@ defmodule SanbaseWeb.MetricsAccessComponents do
     """
   end
 
+  # A small native select for the slim bar: bold, borderless until hovered, with
+  # its own chevron. `label` is for screen readers.
+  attr :id, :string, required: true
+  attr :name, :string, required: true
+  attr :label, :string, default: nil
+  slot :inner_block, required: true
+
+  defp compact_select(assigns) do
+    ~H"""
+    <span class="relative min-w-0">
+      <label :if={@label} for={@id} class="sr-only">{@label}</label>
+      <select
+        id={@id}
+        name={@name}
+        class={[
+          "h-8 w-full max-w-[11rem] cursor-pointer appearance-none truncate rounded-md border border-transparent bg-transparent pl-2 pr-7 text-sm font-semibold outline-none",
+          "transition-colors duration-150 hover:border-base-300 hover:bg-base-200/60 focus:border-primary focus:ring-2 focus:ring-primary/20"
+        ]}
+      >
+        {render_slot(@inner_block)}
+      </select>
+      <.icon
+        name="hero-chevron-down-mini"
+        class="pointer-events-none absolute right-1.5 top-1/2 size-4 -translate-y-1/2 text-base-content/50"
+      />
+    </span>
+    """
+  end
+
   # Each channel's own hue, from the category palette (not the access colours).
-  # White text on the filled option is >= 4.5:1 (violet-600, sky-700).
+  # White on the filled icon tile is >= 4.5:1 (violet-600, sky-700).
   defp channel_options() do
     [
       %{
         key: :sanbase,
         label: "Sanbase",
-        active: "bg-violet-600",
-        dot: "bg-violet-500",
+        title: "Sanbase web app",
+        description: "Charts, screeners and alerts at app.santiment.net",
+        icon: "hero-computer-desktop-mini",
+        card: "border-violet-600 bg-violet-500/10",
+        fill: "bg-violet-600",
+        radio: "border-violet-600",
         ring: "focus-visible:ring-violet-600"
       },
       %{
         key: :api,
         label: "API",
-        active: "bg-sky-700",
-        dot: "bg-sky-500",
+        title: "Santiment API",
+        description: "GraphQL queries from your own code, with an API key",
+        icon: "hero-code-bracket-mini",
+        card: "border-sky-700 bg-sky-600/10",
+        fill: "bg-sky-700",
+        radio: "border-sky-700",
         ring: "focus-visible:ring-sky-700"
       }
     ]
@@ -664,11 +974,17 @@ defmodule SanbaseWeb.MetricsAccessComponents do
   64 x 8px, two fully rounded halves 4px apart. `role="img"`, labelled with the
   full text; `data-state`, `data-history` and `data-delay` name what it shows.
   With `focus`, only that half keeps its colour; the other is the empty grey of
-  a locked half (the legend's examples and swatches).
+  a locked half (the legend's examples and swatches). With `delta` (the diff
+  view's second plan), a half that did not change fades, so the eye goes to the
+  half that did; the words beside it say how.
   """
   attr :access, :any, required: true
   attr :label, :string, required: true
   attr :focus, :atom, default: nil, values: [nil, :history, :delay]
+
+  attr :delta, :map,
+    default: nil,
+    doc: "`%{history: move, delay: move}`, each `:up`, `:down` or `:same`"
 
   def access_bar(assigns) do
     assigns = assign(assigns, bar_state(assigns.access))
@@ -681,6 +997,8 @@ defmodule SanbaseWeb.MetricsAccessComponents do
       data-history={@history}
       data-delay={@delay}
       data-focus={@focus}
+      data-history-move={@delta && @delta.history}
+      data-delay-move={@delta && @delta.delay}
       class="relative inline-grid w-16 shrink-0 grid-cols-2 gap-1 align-middle"
       style="grid-template-columns: 1fr 1fr"
     >
@@ -688,14 +1006,16 @@ defmodule SanbaseWeb.MetricsAccessComponents do
         data-unfocused={@focus == :delay && "true"}
         class={[
           "block h-2 rounded-full",
-          if(@focus == :delay, do: unfocused_fill(), else: fill(@state, @history, :history))
+          if(@focus == :delay, do: unfocused_fill(), else: fill(@state, @history, :history)),
+          @delta && move_mark(@delta.history)
         ]}
       />
       <span
         data-unfocused={@focus == :history && "true"}
         class={[
           "block h-2 rounded-full",
-          if(@focus == :history, do: unfocused_fill(), else: fill(@state, @delay, :delay))
+          if(@focus == :history, do: unfocused_fill(), else: fill(@state, @delay, :delay)),
+          @delta && move_mark(@delta.delay)
         ]}
       />
       <span
@@ -708,6 +1028,10 @@ defmodule SanbaseWeb.MetricsAccessComponents do
     </span>
     """
   end
+
+  # The diff view's mark on one half of the second plan's bar.
+  defp move_mark(:same), do: "opacity-30"
+  defp move_mark(_moved), do: nil
 
   defp bar_state({:window, history, delay}) do
     %{
@@ -793,6 +1117,8 @@ defmodule SanbaseWeb.MetricsAccessComponents do
     values: [nil, :history, :delay],
     doc: "only this half is coloured and labelled; the other is grey, its code blank"
 
+  attr :delta, :map, default: nil, doc: "see `access_bar/1`"
+
   def access_glyph(%{focus: focus} = assigns) when focus in [:history, :delay] do
     {:window, history, delay} = assigns.access
     history = MetricsAccessFormat.history_code(history, assigns.dates, assigns.today)
@@ -819,7 +1145,7 @@ defmodule SanbaseWeb.MetricsAccessComponents do
   def access_glyph(assigns) do
     ~H"""
     <div class="flex flex-col items-center gap-1">
-      <.access_bar access={@access} label={@label} />
+      <.access_bar access={@access} label={@label} delta={@delta} />
       <%= case MetricsAccessFormat.code_parts(@access, @dates, @today) do %>
         <% {history, delay} -> %>
           <.code_grid
@@ -914,8 +1240,9 @@ defmodule SanbaseWeb.MetricsAccessComponents do
   end
 
   @doc """
-  The table header, stuck under the plan bar (`--plan-bar-h`, published by the
-  bar's `PlanBarHeight` hook) while the rows scroll. It tucks 1px under the bar,
+  The table header, stuck under the slim bar (`compact_bar/1`, its height in
+  `--plan-bar-h`, published by the plan bar's `PlanBarHeight` hook) while the
+  rows scroll. It tucks 1px under the bar,
   so no row ever shows between the two. Above the rows, below the plan bar.
   From md only: below it the table scrolls sideways in its own box, and a
   sticky header would be offset inside that box.
@@ -1181,6 +1508,110 @@ defmodule SanbaseWeb.MetricsAccessComponents do
     """
   end
 
+  @doc """
+  A channel as a filled pill in its colour, with its icon: "in the Sanbase web
+  app" or "via the API" - capitalized with `leading?`, as a tag in front of a
+  sentence. For sentences that must not be misread as covering both.
+  """
+  attr :channel, :atom, required: true
+  attr :id, :string, default: nil
+  attr :leading?, :boolean, default: false
+
+  def channel_badge(assigns) do
+    ~H"""
+    <span
+      id={@id}
+      data-channel={@channel}
+      class={[
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 align-middle text-sm font-semibold text-white",
+        if(@channel == :api, do: "bg-sky-700", else: "bg-violet-600")
+      ]}
+    >
+      <.icon
+        name={if @channel == :api, do: "hero-code-bracket-mini", else: "hero-computer-desktop-mini"}
+        class="size-4"
+      />
+      {channel_phrase(@channel, @leading?)}
+    </span>
+    """
+  end
+
+  defp channel_phrase(:api, false), do: "via the API"
+  defp channel_phrase(:api, true), do: "Via the API"
+  defp channel_phrase(:sanbase, false), do: "in the Sanbase web app"
+  defp channel_phrase(:sanbase, true), do: "In the Sanbase web app"
+
+  @doc """
+  What the other channel changes between the two plans, when it does: the diff
+  view shows one channel, and a pair can differ a lot in the other one (Sanbase
+  Max and Business Max are the same in Sanbase, not via the API).
+  """
+  attr :id, :string, required: true
+  attr :channel, :atom, required: true, doc: "the other channel"
+  attr :from, :map, required: true
+  attr :to, :map, required: true
+  attr :upgrade?, :boolean, required: true
+  attr :parts, :list, required: true, doc: "what changes, in phrases"
+  attr :path, :string, required: true, doc: "the diff view in the other channel"
+
+  def other_channel_note(assigns) do
+    ~H"""
+    <div
+      :if={@parts != []}
+      id={@id}
+      data-channel={@channel}
+      class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-base-300 bg-base-200/50 px-4 py-3 text-left text-sm leading-6"
+    >
+      <.icon
+        name="hero-arrows-right-left-mini"
+        class="mt-1 size-4 shrink-0 self-start text-base-content/50 max-sm:hidden"
+      />
+      <%!-- At least 18rem wide (or the whole row), so on a phone the button
+           wraps under the text instead of squeezing it. --%>
+      <p class="min-w-[min(100%,18rem)] flex-1 text-base-content/80">
+        <%!-- First what is on screen, then the other channel: the note is about
+             the channel not selected, and must not read as about this one. --%>
+        <span id={"#{@id}-current"} class="block text-base-content/70">
+          You are looking at access {channel_phrase(selected(@channel), false)}.
+        </span>
+        <span class="font-semibold text-base-content">
+          {channel_phrase(@channel, true)}, {@to.label} gives {if @upgrade?,
+            do: "much more",
+            else: "less"} than {@from.label}:
+        </span>
+        {join_phrases(@parts)}.
+      </p>
+      <.link
+        id={"#{@id}-link"}
+        patch={@path}
+        class={[
+          "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold text-white shadow-sm outline-none",
+          "transition-opacity duration-150 hover:opacity-90 focus-visible:ring-2 focus-visible:ring-offset-1",
+          if(@channel == :api,
+            do: "bg-sky-700 focus-visible:ring-sky-700",
+            else: "bg-violet-600 focus-visible:ring-violet-600"
+          )
+        ]}
+      >
+        <.icon
+          name={if @channel == :api, do: "hero-code-bracket-mini", else: "hero-computer-desktop-mini"}
+          class="size-4"
+        /> Switch to {if @channel == :api, do: "the API", else: "the Sanbase web app"}
+      </.link>
+    </div>
+    """
+  end
+
+  defp selected(:api), do: :sanbase
+  defp selected(:sanbase), do: :api
+
+  defp join_phrases([only]), do: only
+
+  defp join_phrases(phrases) do
+    {init, [last]} = Enum.split(phrases, -1)
+    Enum.join(init, ", ") <> " and " <> last
+  end
+
   ## Rows
 
   @doc "The metric cell: technical name, display name, variants and search matches."
@@ -1193,6 +1624,10 @@ defmodule SanbaseWeb.MetricsAccessComponents do
   attr :sticky?, :boolean,
     default: false,
     doc: "stays at the left edge while the columns after it scroll"
+
+  attr :changes, :list,
+    default: nil,
+    doc: "the diff view's change chips, shown under the names below md"
 
   def metric_cell(assigns) do
     ~H"""
@@ -1227,6 +1662,11 @@ defmodule SanbaseWeb.MetricsAccessComponents do
         <.breakable_name name={@item.primary} />
       </div>
       <div class="text-xs text-base-content/70">{@item.name}</div>
+      <.change_chips
+        :if={@changes}
+        labels={@changes}
+        class="mt-1.5 md:hidden"
+      />
       <div :if={@crumb?} class="mt-1">
         <.category_crumb
           id={"#{@item.id}-category"}
@@ -1397,6 +1837,272 @@ defmodule SanbaseWeb.MetricsAccessComponents do
     </tr>
     """
   end
+
+  @doc """
+  The diff view's summary: what the second plan gives over the first, as tiles -
+  metrics gained, history and delay, API calls, and the rows with the same access.
+  """
+  attr :summary, :map, required: true, doc: "`SanbaseWeb.MetricsAccessDiff.summary/4`"
+  attr :from, :map, required: true, doc: "the first plan"
+  attr :to, :map, required: true, doc: "the second plan"
+  attr :from_limits, :map, required: true
+  attr :to_limits, :map, required: true
+  attr :channel, :atom, required: true
+  attr :changes, :atom, required: true, doc: "`:only` hides the rows with the same access"
+
+  attr :show_same_path, :string,
+    default: nil,
+    doc: "the view with Only differences off, linked from the same-access tile"
+
+  attr :unit, :any, required: true, doc: "count => \"metrics\" or \"metric variants\""
+
+  attr :matching, :boolean,
+    default: false,
+    doc: "a search or category narrows the counts"
+
+  def diff_summary(assigns) do
+    assigns = assign(assigns, tiles: diff_tiles(assigns))
+
+    ~H"""
+    <section
+      id="diff-summary"
+      aria-labelledby="diff-summary-title"
+      class="rounded-xl border border-base-300 bg-base-100 p-3 shadow-sm md:p-4"
+    >
+      <h2 id="diff-summary-title" class="mb-3 text-sm text-base-content/70">
+        <%= if @from.key == @to.key do %>
+          Pick two different plans to see what changes.
+        <% else %>
+          <%= if upgrade?(@from, @to) do %>
+            What <span class="font-semibold text-base-content">{@to.label}</span>
+            adds over <span class="font-semibold text-base-content">{@from.label}</span>
+          <% else %>
+            What you lose going from
+            <span class="font-semibold text-base-content">{@from.label}</span>
+            to <span class="font-semibold text-base-content">{@to.label}</span>
+          <% end %>
+          {if @channel == :api, do: "via the", else: "in the"}
+          <.channel_word channel={@channel} />{if @channel == :sanbase, do: " web app"}{if @matching,
+            do: " (matching metrics only)"}
+        <% end %>
+      </h2>
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] md:gap-3">
+        <div
+          :for={tile <- @tiles}
+          id={"diff-tile-#{tile.id}"}
+          data-tone={tile.tone}
+          class={["min-w-0 rounded-xl border px-3 py-2.5 md:px-4 md:py-3", tile_class(tile)]}
+        >
+          <div class={[
+            "text-2xl font-bold leading-tight tabular-nums md:text-[1.75rem]",
+            tile_value_class(tile.tone)
+          ]}>
+            {tile.value}
+          </div>
+          <div class="mt-0.5 text-sm leading-5 text-base-content/70">
+            {tile.label}
+            <.link
+              :if={(tile.id == :same and @changes == :only and @show_same_path) && tile.value != "0"}
+              id="diff-show-same"
+              patch={@show_same_path}
+              class="ml-1 whitespace-nowrap font-medium text-primary underline-offset-2 hover:underline"
+            >
+              Show them
+            </.link>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  defp upgrade?(from, to) do
+    keys = Enum.map(PlanMetricAccess.plans(), & &1.key)
+    Enum.find_index(keys, &(&1 == to.key)) > Enum.find_index(keys, &(&1 == from.key))
+  end
+
+  defp diff_tiles(%{from: %{key: key}, to: %{key: key}}), do: []
+
+  defp diff_tiles(assigns) do
+    %{summary: s, to: to, unit: unit, from_limits: from_limits, to_limits: to_limits} = assigns
+
+    metric_tiles = [
+      {:new, s.new, :gain, "#{unit.(s.new)} unlocked on #{to.label}"},
+      {:more_history, s.more_history, :gain, "get more history"},
+      {:fresher, s.fresher, :gain, "get fresher data"},
+      {:lost, s.lost, :loss, "locked on #{to.label}"},
+      {:less_history, s.less_history, :loss, "lose history"},
+      {:staler, s.staler, :loss, "get a longer delay"}
+    ]
+
+    api_tiles = [
+      {:calls_month, from_limits.month, to_limits.month, "API calls a month"},
+      {:calls_minute, from_limits.minute, to_limits.minute, "API calls a minute"}
+    ]
+
+    same_label = "same access on both plans"
+
+    Enum.flat_map(metric_tiles, fn
+      {_id, 0, _tone, _label} -> []
+      {id, n, tone, label} -> [%{id: id, value: delimit(n), tone: tone, label: label}]
+    end) ++
+      Enum.flat_map(api_tiles, fn
+        {_id, same, same, _label} ->
+          []
+
+        {id, from, to_count, label} ->
+          [
+            %{
+              id: id,
+              value: signed_count(to_count - from),
+              tone: if(to_count > from, do: :api, else: :loss),
+              label:
+                "#{label} (#{MetricsAccessFormat.compact_count(from)} → #{MetricsAccessFormat.compact_count(to_count)})",
+              hue: Map.get(@api_hues, to.key)
+            }
+          ]
+      end) ++
+      [%{id: :same, value: delimit(s.same), tone: :same, label: same_label}]
+  end
+
+  defp signed_count(n) when n > 0, do: "+" <> MetricsAccessFormat.compact_count(n)
+  defp signed_count(n), do: "−" <> MetricsAccessFormat.compact_count(-n)
+
+  defp tile_class(%{tone: :api, hue: %{card: card}}), do: card
+  defp tile_class(%{tone: :same}), do: "border-base-300 bg-base-200/40"
+  defp tile_class(_tile), do: "border-base-300 bg-base-100"
+
+  defp tile_value_class(:gain),
+    do: "text-[color-mix(in_oklab,var(--color-success)_80%,var(--color-base-content))]"
+
+  defp tile_value_class(:loss),
+    do: "text-[color-mix(in_oklab,var(--color-error)_85%,var(--color-base-content))]"
+
+  defp tile_value_class(:same), do: "text-base-content/60"
+  defp tile_value_class(:api), do: "text-base-content"
+
+  @doc """
+  A metric row of the diff view: the first plan's cell, an arrow, the second
+  plan's cell with its unchanged half faded (when only one half moved), and what
+  changes in words. A row with the
+  same access on both plans (Only differences off) is faded.
+  """
+  attr :item, :map, required: true
+  attr :dates, :atom, required: true
+  attr :today, Date, required: true
+
+  def diff_row(assigns) do
+    ~H"""
+    <tr
+      id={@item.id}
+      data-kind="row"
+      data-change={@item.change.kind}
+      class={[
+        "group border-b border-base-200 transition-colors duration-150 last:border-b-0 hover:bg-base-200/50",
+        @item.same? && "bg-base-200/30"
+      ]}
+    >
+      <.metric_cell item={@item} crumb?={true} changes={@item.labels} />
+      <.diff_cell
+        id={"#{@item.id}-from"}
+        access={@item.from}
+        dim?={@item.same?}
+        dates={@dates}
+        today={@today}
+      />
+      <td aria-hidden="true" class="px-0 text-center align-middle text-base-content/40">
+        <.icon name="hero-arrow-right-mini" class="size-4 max-md:hidden" />
+      </td>
+      <.diff_cell
+        id={"#{@item.id}-to"}
+        access={@item.to}
+        dim?={@item.same?}
+        edge?={true}
+        delta={
+          @item.change.kind in [:better, :worse, :mixed] &&
+            Map.take(@item.change, [:history, :delay])
+        }
+        dates={@dates}
+        today={@today}
+      />
+      <%!-- Below md the arrow column and this one are zero wide and empty (see
+           the table's colgroup); the chips go under the metric name instead. --%>
+      <td id={"#{@item.id}-changes"} class="px-3 py-2.5 align-middle max-md:p-0 md:px-4">
+        <.change_chips labels={@item.labels} class="max-md:hidden" />
+      </td>
+    </tr>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :access, :any, required: true
+  attr :dim?, :boolean, default: false
+
+  attr :edge?, :boolean,
+    default: false,
+    doc: "the last visible cell below md: inset from the edge"
+
+  attr :delta, :any, default: nil
+  attr :dates, :atom, required: true
+  attr :today, Date, required: true
+
+  defp diff_cell(assigns) do
+    assigns =
+      assign(assigns,
+        label: MetricsAccessFormat.label(assigns.access, assigns.dates, assigns.today),
+        delta: assigns.delta || nil
+      )
+
+    ~H"""
+    <td
+      id={@id}
+      data-locked={locked?(@access) && "true"}
+      title={@label}
+      class={
+        [
+          "px-2 py-2.5 text-center align-middle",
+          # Below md: a narrow column, the bar level with the metric's name line.
+          "max-md:px-1 max-md:pt-4 max-md:align-top",
+          @edge? && "max-md:pr-3",
+          @dim? && "opacity-40"
+        ]
+      }
+    >
+      <.access_glyph access={@access} label={@label} dates={@dates} today={@today} delta={@delta} />
+    </td>
+    """
+  end
+
+  attr :labels, :list, required: true, doc: "`SanbaseWeb.MetricsAccessDiff.labels/2`"
+  attr :class, :any, default: nil
+
+  defp change_chips(assigns) do
+    ~H"""
+    <div class={["flex flex-wrap gap-1", @class]}>
+      <span
+        :for={{tone, text} <- @labels}
+        data-tone={tone}
+        class={[
+          "whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold",
+          change_class(tone)
+        ]}
+      >
+        {text}
+      </span>
+    </div>
+    """
+  end
+
+  defp change_class(:new), do: "bg-success text-success-content"
+
+  defp change_class(:gain),
+    do:
+      "bg-success/15 text-[color-mix(in_oklab,var(--color-success)_75%,var(--color-base-content))]"
+
+  defp change_class(:loss),
+    do: "bg-error/10 text-[color-mix(in_oklab,var(--color-error)_80%,var(--color-base-content))]"
+
+  defp change_class(:same), do: "bg-base-200 font-medium text-base-content/60"
 
   ## Helpers
 

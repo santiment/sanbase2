@@ -11,10 +11,12 @@ defmodule Sanbase.SocialHelperTest do
 
   describe "social_metrics_selector_handler/1" do
     test "with existing slug: success" do
-      Sanbase.Factory.insert(:project, %{ticker: "SAN", name: "Santiment", slug: "santiment"})
+      # Name and slug are equal, so the query lists them once
+      slug = Sanbase.Factory.unique_str("santiment")
+      Sanbase.Factory.insert(:project, %{ticker: "SAN", name: slug, slug: slug})
 
-      assert SocialHelper.social_metrics_selector_handler(%{slug: "santiment"}) ==
-               {:ok, "search_text", ~s/"san" OR "santiment"/}
+      assert SocialHelper.social_metrics_selector_handler(%{slug: slug}) ==
+               {:ok, "search_text", ~s/"san" OR "#{slug}"/}
     end
 
     test "with text: success" do

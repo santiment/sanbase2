@@ -9,90 +9,103 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
   setup do
     infr_eth = committed_infrastructure("ETH")
 
-    stablecoin = insert(:market_segment, %{name: "stablecoin"})
-    coin = insert(:market_segment, %{name: "coin"})
-    mineable = insert(:market_segment, %{name: "mineable"})
+    # Unique slugs and market segment names: other async tests insert the same
+    # ones, and inserts into a unique index wait on each other.
+    #
+    # xrp and xrp2 tie on rank and are ordered by slug, so their bases differ in a
+    # letter before the suffix: with "xrp-71106" and "xrp2-71170", a collation that
+    # ignores "-" (glibc's en_US.UTF-8) compares the suffix digits and puts xrp2 first.
+    bases = %{xrp: "xrp-a", xrp2: "xrp-b"}
+
+    s =
+      Map.new(~w(tether dai ethereum bitcoin xrp xrp2 maker santiment)a, fn key ->
+        {key, unique_str(Map.get(bases, key, Atom.to_string(key)))}
+      end)
+
+    stablecoin = insert(:market_segment, %{name: unique_str("stablecoin")})
+    coin = insert(:market_segment, %{name: unique_str("coin")})
+    mineable = insert(:market_segment, %{name: unique_str("mineable")})
 
     p1 =
       insert(:project, %{
         ticker: "TUSD",
-        slug: "tether",
-        coinmarketcap_id: "tether",
+        slug: s.tether,
+        coinmarketcap_id: s.tether,
         market_segments: [stablecoin]
       })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "tether", rank: 4, volume_usd: 3_000_000_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.tether, rank: 4, volume_usd: 3_000_000_000})
 
     insert(:random_erc20_project, %{
       ticker: "DAI",
-      slug: "dai",
-      coinmarketcap_id: "dai",
+      slug: s.dai,
+      coinmarketcap_id: s.dai,
       market_segments: [stablecoin],
       infrastructure: infr_eth
     })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "dai", rank: 40, volume_usd: 15_000_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.dai, rank: 40, volume_usd: 15_000_000})
 
     p2 =
       insert(:project, %{
         ticker: "ETH",
-        slug: "ethereum",
-        coinmarketcap_id: "ethereum",
+        slug: s.ethereum,
+        coinmarketcap_id: s.ethereum,
         market_segments: [mineable]
       })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "ethereum", rank: 2, volume_usd: 3_000_000_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.ethereum, rank: 2, volume_usd: 3_000_000_000})
 
     p3 =
       insert(:project, %{
         ticker: "BTC",
-        slug: "bitcoin",
-        coinmarketcap_id: "bitcoin",
+        slug: s.bitcoin,
+        coinmarketcap_id: s.bitcoin,
         market_segments: [mineable]
       })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "bitcoin", rank: 1, volume_usd: 15_000_000_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.bitcoin, rank: 1, volume_usd: 15_000_000_000})
 
     p4 =
       insert(:project, %{
         ticker: "XRP",
-        slug: "xrp",
-        coinmarketcap_id: "xrp",
+        slug: s.xrp,
+        coinmarketcap_id: s.xrp,
         market_segments: [mineable]
       })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "xrp", rank: 3, volume_usd: 1_000_000_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.xrp, rank: 3, volume_usd: 1_000_000_000})
 
     insert(:project, %{
       ticker: "ANOTHER_XRP",
-      slug: "xrp2",
-      coinmarketcap_id: "xrp",
+      slug: s.xrp2,
+      coinmarketcap_id: s.xrp,
       market_segments: [mineable]
     })
 
     insert(:random_erc20_project, %{
       ticker: "MKR",
-      slug: "maker",
-      coinmarketcap_id: "maker",
+      slug: s.maker,
+      coinmarketcap_id: s.maker,
       market_segments: [coin],
       infrastructure: infr_eth
     })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "maker", rank: 20, volume_usd: 150_000_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.maker, rank: 20, volume_usd: 150_000_000})
 
     insert(:random_erc20_project, %{
       ticker: "SAN",
-      slug: "santiment",
-      coinmarketcap_id: "santiment",
+      slug: s.santiment,
+      coinmarketcap_id: s.santiment,
       market_segments: [coin],
       infrastructure: infr_eth
     })
 
-    insert(:latest_cmc_data, %{coinmarketcap_id: "santiment", rank: 95, volume_usd: 100_000})
+    insert(:latest_cmc_data, %{coinmarketcap_id: s.santiment, rank: 95, volume_usd: 100_000})
 
     conn = build_conn()
 
-    {:ok, conn: conn, p1: p1, p2: p2, p3: p3, p4: p4}
+    {:ok, conn: conn, p1: p1, p2: p2, p3: p3, p4: p4, slugs: s, stablecoin: stablecoin.name}
   end
 
   test "wrong metric name in order_by returns an error", context do
@@ -305,28 +318,28 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
     assert length(result) == 3
   end
 
-  test "projects by function for market segments", %{conn: conn} do
-    function = %{"name" => "market_segment", "args" => %{"market_segment" => "stablecoin"}}
+  test "projects by function for market segments", %{conn: conn, slugs: s, stablecoin: stablecoin} do
+    function = %{"name" => "market_segment", "args" => %{"market_segment" => stablecoin}}
 
     result = execute_query(conn, query(function))
     projects = result["data"]["allProjectsByFunction"]["projects"]
     slugs = Enum.map(projects, & &1["slug"]) |> Enum.sort()
 
-    assert slugs == ["dai", "tether"]
+    assert slugs == [s.dai, s.tether]
   end
 
-  test "projects by function for top erc20 projects", %{conn: conn} do
+  test "projects by function for top erc20 projects", %{conn: conn, slugs: s} do
     function = %{"name" => "top_erc20_projects", "args" => %{"size" => 2}}
     result = execute_query(conn, query(function))
     projects = result["data"]["allProjectsByFunction"]["projects"]
 
     assert projects == [
-             %{"slug" => "maker"},
-             %{"slug" => "dai"}
+             %{"slug" => s.maker},
+             %{"slug" => s.dai}
            ]
   end
 
-  test "projects by function for top all projects - size argument", %{conn: conn} do
+  test "projects by function for top all projects - size argument", %{conn: conn, slugs: s} do
     function = %{"name" => "top_all_projects", "args" => %{"size" => 3}}
     result = execute_query(conn, query(function, ["rank"]))
     projects = result["data"]["allProjectsByFunction"]["projects"]
@@ -334,13 +347,13 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
     assert length(projects) == 3
 
     assert [
-             %{"slug" => "bitcoin", "rank" => 1},
-             %{"slug" => "ethereum", "rank" => 2},
-             %{"slug" => "xrp", "rank" => 3}
+             %{"slug" => s.bitcoin, "rank" => 1},
+             %{"slug" => s.ethereum, "rank" => 2},
+             %{"slug" => s.xrp, "rank" => 3}
            ] == projects
   end
 
-  test "projects by function for top all projects - rank_up_to argument", %{conn: conn} do
+  test "projects by function for top all projects - rank_up_to argument", %{conn: conn, slugs: s} do
     function = %{"name" => "top_all_projects", "args" => %{"rank_up_to" => 3}}
     result = execute_query(conn, query(function, ["rank"]))
     projects = result["data"]["allProjectsByFunction"]["projects"]
@@ -350,14 +363,14 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
     assert length(projects) == 4
 
     assert [
-             %{"slug" => "bitcoin", "rank" => 1},
-             %{"slug" => "ethereum", "rank" => 2},
-             %{"slug" => "xrp", "rank" => 3},
-             %{"slug" => "xrp2", "rank" => 3}
+             %{"slug" => s.bitcoin, "rank" => 1},
+             %{"slug" => s.ethereum, "rank" => 2},
+             %{"slug" => s.xrp, "rank" => 3},
+             %{"slug" => s.xrp2, "rank" => 3}
            ] == projects
   end
 
-  test "projects by function for min volume", %{conn: conn} do
+  test "projects by function for min volume", %{conn: conn, slugs: s} do
     function = %{"name" => "min_volume", "args" => %{"min_volume" => 1_000_000_000}}
     result = execute_query(conn, query(function, [:volume_usd]))
     projects = result["data"]["allProjectsByFunction"]["projects"]
@@ -365,17 +378,17 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
     slugs = projects |> Enum.map(& &1["slug"])
     volumes = projects |> Enum.map(& &1["volumeUsd"])
 
-    assert slugs == ["bitcoin", "ethereum", "xrp", "xrp2", "tether"]
+    assert slugs == [s.bitcoin, s.ethereum, s.xrp, s.xrp2, s.tether]
     assert Enum.all?(volumes, &Kernel.>=(&1, 1_000_000_000))
   end
 
-  test "projects by function for slug list", %{conn: conn} do
-    function = %{"name" => "slugs", "args" => %{"slugs" => ["bitcoin", "santiment"]}}
+  test "projects by function for slug list", %{conn: conn, slugs: s} do
+    function = %{"name" => "slugs", "args" => %{"slugs" => [s.bitcoin, s.santiment]}}
     result = execute_query(conn, query(function))
     projects = result["data"]["allProjectsByFunction"]["projects"]
 
-    assert %{"slug" => "bitcoin"} in projects
-    assert %{"slug" => "santiment"} in projects
+    assert %{"slug" => s.bitcoin} in projects
+    assert %{"slug" => s.santiment} in projects
   end
 
   defp query(function, additional_fields \\ []) when is_map(function) do

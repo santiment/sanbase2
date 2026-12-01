@@ -248,7 +248,7 @@ defmodule SanbaseWeb.Graphql.ContextPlugTest do
     end
 
     test "when JWT auth with API Business plan" do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
       insert(:subscription_business_max_monthly, user: user)
 
       conn =

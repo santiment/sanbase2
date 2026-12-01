@@ -61,7 +61,7 @@ defmodule Sanbase.Factory do
 
   def market_factory() do
     %Sanbase.Market{
-      base_asset: "BTC",
+      base_asset: "TEST#{System.unique_integer([:positive])}",
       quote_asset: "USD",
       exchange: "Binance",
       source: "cryptocompare"
@@ -70,7 +70,7 @@ defmodule Sanbase.Factory do
 
   def ecosystem_factory() do
     %Sanbase.Ecosystem{
-      ecosystem: "ethereum"
+      ecosystem: "ecosystem-#{System.unique_integer([:positive])}"
     }
   end
 
@@ -229,13 +229,16 @@ defmodule Sanbase.Factory do
     |> merge_attributes(attrs)
   end
 
+  # Defaults to a real asset with a unique slug (see Sanbase.Factory.RealAssets),
+  # so async tests do not insert the same slug. Pass `slug:` for a specific one.
   def project_factory(attrs) do
-    slug = Map.get(attrs, :slug, "santiment")
+    asset = Sanbase.Factory.RealAssets.random()
+    slug = Map.get(attrs, :slug, asset.slug)
     coinmarketcap_id = Map.get(attrs, :coinmarketcap_id, slug)
 
     %Project{
-      name: "Santiment",
-      ticker: "SAN",
+      name: asset.name,
+      ticker: asset.ticker,
       slug: slug,
       coinmarketcap_id: coinmarketcap_id,
       is_hidden: false,
@@ -320,7 +323,7 @@ defmodule Sanbase.Factory do
 
   def latest_cmc_data_factory() do
     %LatestCoinmarketcapData{
-      coinmarketcap_id: "santiment",
+      coinmarketcap_id: Sanbase.Factory.RealAssets.random().slug,
       coinmarketcap_integer_id: 1807,
       rank: 100,
       price_usd: 2,
@@ -335,7 +338,7 @@ defmodule Sanbase.Factory do
   end
 
   def currency_factory() do
-    %Currency{code: "ETH"}
+    %Currency{code: "CUR#{System.unique_integer([:positive])}"}
   end
 
   def ico_currency_factory() do
@@ -893,6 +896,13 @@ defmodule Sanbase.Factory do
       }
     }
   end
+
+  @doc ~s"""
+  `base` with a unique suffix ("bitcoin" -> "bitcoin-4821"), for values that go
+  into a column with a unique index. Async tests that insert the same value
+  wait on each other's uncommitted rows, or deadlock.
+  """
+  def unique_str(base), do: "#{base}-#{System.unique_integer([:positive])}"
 
   def rand_str(length \\ 10) do
     :crypto.strong_rand_bytes(length) |> Base.encode64() |> binary_part(0, length)

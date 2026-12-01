@@ -10,11 +10,11 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ProjectApiProjectSignalsTest do
     %{user: user} = insert(:subscription_pro_sanbase, user: insert(:user))
     conn = setup_jwt_auth(build_conn(), user)
 
-    insert(:random_project, slug: "multi-collateral-dai")
+    %{slug: slug} = insert(:random_project, slug: unique_str("multi-collateral-dai"))
 
     [
       conn: conn,
-      slug: "multi-collateral-dai"
+      slug: slug
     ]
   end
 

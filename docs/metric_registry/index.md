@@ -38,7 +38,9 @@ metrics are supposed to be tested and deployed.
   tested, the metric can be marked as VERIFIED. Verified but not synced metrics can be
   synced to production.
 - **Production**: No direct changes are allowed on production. All changes come from stage
-  via syncing, so stage and production are kept in the exact same state.
+  via syncing, so stage and production are kept in the exact same state. The only
+  exception is the `Metric Registry Owner` role, which is not restricted on production.
+  Owners should not make changes there either, except in an emergency.
 
 ---
 
@@ -49,10 +51,14 @@ pages at all. Users with the `Metric Registry Owner` role can do everything.
 
 | Role                               | Allows (on stage)                                    |
 | ---------------------------------- | ---------------------------------------------------- |
+| `Metric Registry Viewer`           | Open the pages and see the metrics                   |
 | `Metric Registry Change Suggester` | Create and edit metrics by submitting change requests; edit your own pending change requests |
 | `Metric Registry Change Approver`  | Approve, decline and undo change requests            |
 | `Metric Registry Deployer`         | Sync metrics from stage to production                |
 | `Metric Registry Owner`            | Everything above                                     |
+
+Changing the verified status of metrics is not tied to a role: on stage, every user with
+any Metric Registry role (the Viewer included) can verify and unverify metrics.
 
 The history and the sync runs can be seen by everyone, on stage and on production.
 
@@ -90,7 +96,7 @@ Clicking a counter clears the other filters, so the list matches the number.
 - **Sort By**: ID, name, created at or updated at.
 
 All the filters can be combined. For example, `Sanbase: Pro` + `Not deprecated` lists the
-live metrics that need a Pro plan in Sanbase.
+metrics that need a Pro plan in Sanbase and are not deprecated.
 
 The table shows the first 100 matching metrics. More are loaded when you scroll to the
 bottom, or when you click `Load more`. The count at the top shows how many metrics match
@@ -208,6 +214,9 @@ step, so the metric is ready to be synced.
 - The toggle is off by default and is reset every time you open the page.
 - It is not available for change requests that create a new metric. New metrics must be
   tested before they are verified.
+- It is refused while the metric is UNVERIFIED. Verifying marks the whole metric as
+  verified, so it would also verify the other approved changes that are still waiting to
+  be tested. Approve the request instead, and verify the metric after testing.
 - It requires the permission to approve change requests.
 
 ---
@@ -243,8 +252,10 @@ and verified, they can be synced to production. All metrics that are VERIFIED an
 
    ![](./metric_registry_sync_button.png)
 
-2. Select the metrics to sync and click `Sync Metrics`. Turn on the dry run option to see
-   what would be synced without applying anything on production.
+2. All the metrics that can be synced are preselected. Unselect the ones you do not want
+   to sync. **Dry Run is on by default**: a dry run only shows what would be synced and
+   does not change anything on production. Uncheck it and click `Sync Metrics` to apply
+   the sync.
 
    ![](./metric_registry_sync_page.png)
 

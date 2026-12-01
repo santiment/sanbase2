@@ -1,5 +1,5 @@
 defmodule Sanbase.Clickhouse.ApiCallDataTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
   import ExUnit.CaptureLog

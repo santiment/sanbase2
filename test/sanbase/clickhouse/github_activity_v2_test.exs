@@ -1,5 +1,5 @@
 defmodule Sanbase.Clickhouse.GithubActivityV2Test do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   alias Sanbase.Clickhouse.Github.SqlQuery
 

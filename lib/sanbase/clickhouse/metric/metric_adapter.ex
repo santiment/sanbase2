@@ -483,7 +483,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
 
   # TODO: Remove after introducing a better way to handle metrics with queue implementation
   defp has_weighted_age_implementation_mapset() do
-    key = :metrics_mapset_with_weighted_age_implementation
+    key = weighted_age_term_key()
 
     case :persistent_term.get(key, nil) do
       nil ->
@@ -514,6 +514,16 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
           data
         end
     end
+  end
+
+  # In the test build each async test computes its own set, so a stubbed
+  # ClickHouse answer in one test cannot leak into the others for 60 minutes.
+  # See Sanbase.TestCacheScope (test/support).
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp weighted_age_term_key(),
+      do: Sanbase.TestCacheScope.scoped_term_key(:metrics_mapset_with_weighted_age_implementation)
+  else
+    defp weighted_age_term_key(), do: :metrics_mapset_with_weighted_age_implementation
   end
 
   defp metrics_mapset_with_weighted_age_implementation() do

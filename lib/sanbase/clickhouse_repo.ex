@@ -174,7 +174,7 @@ defmodule Sanbase.ClickhouseRepo do
     maybe_store_executed_clickhouse_sql(query, args)
     maybe_print_interpolated_query(query, args, Keyword.get(opts, :ctx))
 
-    case __MODULE__.query(query, args, []) do
+    case run_query(query, args, []) do
       {:ok, result} ->
         {:ok, Enum.reduce(result.rows, init, reducer)}
 
@@ -190,7 +190,7 @@ defmodule Sanbase.ClickhouseRepo do
     maybe_store_executed_clickhouse_sql(query, args)
     maybe_print_interpolated_query(query, args, Keyword.get(opts, :ctx))
 
-    case __MODULE__.query(query, args, []) do
+    case run_query(query, args, []) do
       {:ok, result} ->
         {:ok, result}
 
@@ -206,13 +206,24 @@ defmodule Sanbase.ClickhouseRepo do
     # decode: false returns the raw RowBinary response (data + HTTP headers) instead of
     # decoded rows, so decode_result_with_metadata/1 can keep the column_types, query_id
     # and summary the driver's decode discards.
-    case __MODULE__.query(query, args, decode: false) do
+    case run_query(query, args, decode: false) do
       {:ok, result} ->
         {:ok, decode_result_with_metadata(result)}
 
       {:error, error} ->
         log_and_return_error(error, "query_transform_with_metadata/3", opts)
     end
+  end
+
+  # Every query goes through here. In the test build, Sanbase.ClickhouseFake
+  # (test/support) answers it when the running test registered a handler, and
+  # otherwise passes it to query/3. Other builds call query/3 directly.
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp run_query(query, args, opts),
+      do: Sanbase.ClickhouseFake.dispatch(__MODULE__, query, args, opts)
+  else
+    @compile {:inline, run_query: 3}
+    defp run_query(query, args, opts), do: __MODULE__.query(query, args, opts)
   end
 
   @masked_error_message "Cannot execute database query. If issue persists please contact Santiment Support."

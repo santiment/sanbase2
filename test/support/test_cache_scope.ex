@@ -61,6 +61,19 @@ defmodule Sanbase.TestCacheScope do
     :ok
   end
 
+  @doc "The pid of the async test that owns the calling process, or nil."
+  def owner() do
+    case :ets.whereis(@table) do
+      :undefined ->
+        nil
+
+      _ ->
+        Enum.find([self() | Process.get(:"$callers", [])], fn pid ->
+          :ets.member(@table, pid)
+        end)
+    end
+  end
+
   @doc "The scope of the calling process: its owning test's, or `:global`."
   def current() do
     case :ets.whereis(@table) do

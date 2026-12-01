@@ -40,6 +40,9 @@ Faker.start()
 # Per-test namespaces for the app-wide caches, see Sanbase.TestCacheScope
 :ok = Sanbase.TestCacheScope.init()
 
+# Per-test ClickHouse answers without meck, see Sanbase.ClickhouseFake
+:ok = Sanbase.ClickhouseFake.start()
+
 Ecto.Adapters.SQL.Sandbox.mode(Sanbase.Repo, :manual)
 
 # Nothing listens on port 1. Without this the agent base URL falls back to the dev

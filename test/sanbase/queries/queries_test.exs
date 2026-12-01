@@ -2,7 +2,6 @@ defmodule Sanbase.QueriesTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Sanbase.Factory
-  import Mock, only: [assert_called: 1]
 
   alias Sanbase.Queries
 
@@ -481,16 +480,10 @@ defmodule Sanbase.QueriesTest do
         {:ok, _result} =
           Sanbase.Queries.run_query(query, user, query_metadata, store_execution_details: false)
 
-        assert_called(
-          Sanbase.ClickhouseRepo.query(
-            :_,
-            :meck.is(fn args ->
-              # Assert that the query is executed with `bitcoin_from_global` and not with `ethereum`
-              args == %{"slug" => "bitcoin_from_global", "limit" => 20}
-            end),
-            :_
-          )
-        )
+        # Assert that the query is executed with `bitcoin_from_global` and not with `ethereum`
+        assert Sanbase.ClickhouseFake.called?(fn call ->
+                 call.args == %{"slug" => "bitcoin_from_global", "limit" => 20}
+               end)
       end)
     end
   end

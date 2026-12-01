@@ -26,12 +26,8 @@ defmodule SanbaseWeb.ChannelCase do
   end
 
   setup tags do
-    :ok = Ecto.Adapters.SQL.Sandbox.checkout(Sanbase.Repo)
-
-    if !tags[:async] do
-      Ecto.Adapters.SQL.Sandbox.mode(Sanbase.Repo, {:shared, self()})
-    end
-
+    require Sanbase.CaseHelpers
+    Sanbase.CaseHelpers.checkout_shared(tags)
     :ok
   end
 end

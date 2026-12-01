@@ -33,9 +33,18 @@ defmodule Sanbase.DeepResearch.RunnerTest do
     on_exit(fn ->
       # Only this test's runners (the supervisor is shared), and before the port, which
       # one of them may still hold.
-      for pid <- Agent.get(started, & &1), Process.alive?(pid) do
+      runners = Agent.get(started, & &1)
+
+      # The runners' request tasks are unlinked children of Sanbase.TaskSupervisor and
+      # would otherwise outlive the test, logging retries against the closed port and
+      # then refused connections to the restored base_url.
+      kill_runner_tasks(runners)
+
+      for pid <- runners, Process.alive?(pid) do
         DynamicSupervisor.terminate_child(@supervisor, pid)
       end
+
+      kill_runner_tasks(runners)
 
       Agent.stop(started)
       :gen_tcp.close(listen)
@@ -524,5 +533,14 @@ defmodule Sanbase.DeepResearch.RunnerTest do
       )
 
     :gen_tcp.close(sock)
+  end
+
+  # Tasks a runner started carry it in their $callers
+  defp kill_runner_tasks(runners) do
+    for pid <- Task.Supervisor.children(Sanbase.TaskSupervisor),
+        {:dictionary, dict} <- [Process.info(pid, :dictionary)],
+        Enum.any?(Keyword.get(dict, :"$callers", []), &(&1 in runners)) do
+      Process.exit(pid, :kill)
+    end
   end
 end

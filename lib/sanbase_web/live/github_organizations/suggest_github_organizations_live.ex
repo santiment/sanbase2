@@ -232,7 +232,11 @@ defmodule SanbaseWeb.SuggestGithubOrganizationsLive do
 
   def add_gitub_organization(assigns) do
     ~H"""
-    <form phx-submit="add_github_organization" phx-change="validate_github_organization">
+    <form
+      id="suggest-github-organizations-validate-github-organization-form"
+      phx-submit="add_github_organization"
+      phx-change="validate_github_organization"
+    >
       <h2 class="text-lg mt-10">Suggest a new Github Organization</h2>
       <p class="text-sm text-base-content/60 mt-1 mb-2">
         Provide only the name of the Github Organization, not the full URL. <br />
@@ -456,7 +460,7 @@ defmodule SanbaseWeb.SuggestGithubOrganizationsLive do
 
   def notes_textarea(assigns) do
     ~H"""
-    <form phx-change="update_notes">
+    <form id="suggest-github-organizations-update-notes-form" phx-change="update_notes">
       <textarea
         name="notes"
         rows="4"

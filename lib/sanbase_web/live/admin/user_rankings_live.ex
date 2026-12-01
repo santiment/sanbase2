@@ -86,7 +86,7 @@ defmodule SanbaseWeb.Admin.UserRankingsLive do
       </div>
 
       <div class="flex flex-wrap items-end gap-2">
-        <form phx-change="set_limit">
+        <form id="user-rankings-set-limit-form" phx-change="set_limit">
           <label class="form-control">
             <span class="label-text text-xs">Top</span>
             <select name="limit" class="select select-bordered select-sm">

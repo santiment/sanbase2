@@ -27,7 +27,12 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
     <div class="min-h-screen flex flex-col items-center py-6 px-4">
       <div class="items-center gap-6 w-full">
         <div class="card bg-base-100 border border-base-300 shadow p-6 max-w-md mx-auto">
-          <form class="space-y-4" phx-change="validate_email" phx-submit="login">
+          <form
+            id="admin-authenticate-validate-email-form"
+            class="space-y-4"
+            phx-change="validate_email"
+            phx-submit="login"
+          >
             <div class="mb-8">
               <h3 class="text-3xl font-bold">Sign in</h3>
               <p class="text-base-content/60 text-sm mt-4 leading-relaxed">

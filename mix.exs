@@ -245,7 +245,7 @@ defmodule Sanbase.Mixfile do
         "load_dotenv",
         "database_safety",
         "ecto.create -r Sanbase.Repo --quiet",
-        "ecto.load -r Sanbase.Repo --skip-if-loaded",
+        "ecto.load -r Sanbase.Repo --skip-if-loaded --quiet",
         "run test/test_seeds.exs",
         "test"
       ]

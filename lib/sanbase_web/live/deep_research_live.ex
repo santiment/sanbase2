@@ -498,7 +498,11 @@ defmodule SanbaseWeb.DeepResearchLive do
             >
               Model tier
             </span>
-            <form :if={@tiering_dropdown_enabled} phx-change="select_tier">
+            <form
+              :if={@tiering_dropdown_enabled}
+              id="deep-research-select-tier-form"
+              phx-change="select_tier"
+            >
               <select
                 name="model_tier"
                 title={tier_hint(@model_tiers, @model_tier)}

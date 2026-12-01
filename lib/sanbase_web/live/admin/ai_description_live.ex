@@ -656,7 +656,12 @@ defmodule SanbaseWeb.Admin.AiDescriptionLive do
       <%!-- ── User search ─────────────────────────────────────────── --%>
       <div class="mb-6 relative">
         <div class="flex items-center gap-3">
-          <form phx-change="search_user" phx-submit="noop" class="flex-1 max-w-md">
+          <form
+            id="ai-description-search-user-form"
+            phx-change="search_user"
+            phx-submit="noop"
+            class="flex-1 max-w-md"
+          >
             <label class="input input-sm w-full">
               <.icon name="hero-magnifying-glass" class="size-4 opacity-60" />
               <input
@@ -740,6 +745,7 @@ defmodule SanbaseWeb.Admin.AiDescriptionLive do
             </ul>
           </div>
           <.form
+            id="ai-description-update-custom-prompt-form"
             for={@form}
             phx-change="update_custom_prompt"
             phx-submit="save_custom_prompt"

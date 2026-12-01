@@ -333,18 +333,9 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
           {"prod", :metric_updates}
         ] do
       test "metric updates toggle uses the #{list} list in #{deployment_env || "dev"}", context do
-        deployment_env = unquote(deployment_env)
         previous = System.get_env("DEPLOYMENT_ENVIRONMENT")
-
-        if deployment_env,
-          do: System.put_env("DEPLOYMENT_ENVIRONMENT", deployment_env),
-          else: System.delete_env("DEPLOYMENT_ENVIRONMENT")
-
-        on_exit(fn ->
-          if previous,
-            do: System.put_env("DEPLOYMENT_ENVIRONMENT", previous),
-            else: System.delete_env("DEPLOYMENT_ENVIRONMENT")
-        end)
+        set_deployment_env(unquote(deployment_env))
+        on_exit(fn -> set_deployment_env(previous) end)
 
         test_pid = self()
 
@@ -361,6 +352,10 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
       end
     end
   end
+
+  # nil means no DEPLOYMENT_ENVIRONMENT (dev)
+  defp set_deployment_env(nil), do: System.delete_env("DEPLOYMENT_ENVIRONMENT")
+  defp set_deployment_env(env), do: System.put_env("DEPLOYMENT_ENVIRONMENT", env)
 
   defp current_user_query() do
     """

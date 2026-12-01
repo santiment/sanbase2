@@ -149,7 +149,12 @@ defmodule SanbaseWeb.MetricDisplayOrderFormLive do
 
   def metric_form(assigns) do
     ~H"""
-    <.simple_form for={@form} phx-change="validate" phx-submit="save">
+    <.simple_form
+      id="metric-display-order-form-validate-form"
+      for={@form}
+      phx-change="validate"
+      phx-submit="save"
+    >
       <.input type="text" field={@form[:ui_human_readable_name]} label="Label" />
       <.input type="text" field={@form[:short_label]} label="Short Label" />
 

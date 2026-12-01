@@ -37,6 +37,9 @@ for module <- Application.spec(:sanbase, :modules), do: Code.ensure_loaded!(modu
 ExUnit.start()
 Faker.start()
 
+# Per-test namespaces for the app-wide caches, see Sanbase.TestCacheScope
+:ok = Sanbase.TestCacheScope.init()
+
 Ecto.Adapters.SQL.Sandbox.mode(Sanbase.Repo, :manual)
 
 # Nothing listens on port 1. Without this the agent base URL falls back to the dev

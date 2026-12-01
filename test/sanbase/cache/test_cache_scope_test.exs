@@ -1,0 +1,80 @@
+defmodule Sanbase.TestCacheScopeTest do
+  use ExUnit.Case, async: true
+
+  alias Sanbase.TestCacheScope
+
+  # Runs `fun` in a fresh process that a different "test" owns.
+  defp in_other_scope(fun) do
+    parent = self()
+
+    spawn_link(fn ->
+      TestCacheScope.register(self())
+      result = fun.()
+      TestCacheScope.unregister(self())
+      send(parent, {:result, result})
+    end)
+
+    assert_receive {:result, result}
+    result
+  end
+
+  defp in_unowned_process(fun) do
+    parent = self()
+    spawn_link(fn -> send(parent, {:result, fun.()}) end)
+    assert_receive {:result, result}
+    result
+  end
+
+  setup do
+    %{
+      scope: TestCacheScope.start(),
+      key: "test_cache_scope_#{System.unique_integer([:positive])}"
+    }
+  end
+
+  test "a test sees only its own Sanbase.Cache entries", %{key: key} do
+    Sanbase.Cache.store(key, :mine)
+
+    assert Sanbase.Cache.get(key) == :mine
+    assert in_other_scope(fn -> Sanbase.Cache.get(key) end) == nil
+    assert in_unowned_process(fn -> Sanbase.Cache.get(key) end) == nil
+  end
+
+  test "tasks started by the test share its scope", %{key: key} do
+    Sanbase.Cache.store({key, 60}, :mine)
+
+    assert Task.async(fn -> Sanbase.Cache.get(key) end) |> Task.await() == :mine
+
+    assert Task.async(fn -> Sanbase.Cache.get_or_store(key, fn -> :other end) end) |> Task.await() ==
+             :mine
+  end
+
+  test "clear_all in a test clears only that test's entries", %{key: key} do
+    other_key = key <> "_other"
+    in_other_scope(fn -> Sanbase.Cache.store(other_key, :theirs) end)
+    in_unowned_process(fn -> Sanbase.Cache.store(other_key, :global) end)
+    Sanbase.Cache.store(key, :mine)
+
+    Sanbase.Cache.clear_all()
+
+    assert Sanbase.Cache.get(key) == nil
+    assert in_unowned_process(fn -> Sanbase.Cache.get(other_key) end) == :global
+    in_unowned_process(fn -> Sanbase.Cache.clear(other_key) end)
+  end
+
+  test "the graphql cache is scoped too", %{key: key} do
+    SanbaseWeb.Graphql.Cache.store(key, {:ok, :mine})
+
+    assert SanbaseWeb.Graphql.Cache.get(key) == {:ok, :mine}
+    assert in_other_scope(fn -> SanbaseWeb.Graphql.Cache.get(key) end) == nil
+
+    SanbaseWeb.Graphql.Cache.clear_all()
+    assert SanbaseWeb.Graphql.Cache.get(key) == nil
+  end
+
+  test "private caches are not scoped" do
+    assert TestCacheScope.scoped_key(:some_private_cache, :k) == :k
+    refute TestCacheScope.scoped?(:some_private_cache)
+    assert TestCacheScope.scoped?(:sanbase_cache)
+  end
+end

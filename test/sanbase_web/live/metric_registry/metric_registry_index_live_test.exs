@@ -115,11 +115,8 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
 
       filter_by_name(view, "zz_bulk_verify")
 
-      row = element(view, "#metrics-#{m.id}") |> render()
-      assert row =~ "Sanbase:"
-      assert row =~ "pro"
-      assert row =~ "API:"
-      assert row =~ "max"
+      assert has_element?(view, "#metrics-#{m.id} [data-plan=sanbase]", "pro")
+      assert has_element?(view, "#metrics-#{m.id} [data-plan=api]", "max")
     end
 
     test "filters by the Sanbase min plan", %{conn: conn, metrics: [m | rest]} do
@@ -188,6 +185,26 @@ defmodule SanbaseWeb.MetricRegistryIndexLiveTest do
 
       refute has_element?(view, "#metrics-#{m.id}")
       for other <- rest, do: assert(has_element?(view, "#metrics-#{other.id}"))
+    end
+
+    test "a saved change removes rows that no longer match the filter", %{
+      conn: conn,
+      metrics: [m | _]
+    } do
+      {:ok, view, _html} = live(conn, "/admin/metric_registry")
+      filter_by_name(view, "zz_bulk_verify")
+      view |> element("#filter-verified") |> render_click()
+      assert rendered_rows_count(view) == 1
+
+      # Staged only - the row stays so the toggle can be reverted
+      toggle_verified(view, m, false)
+      assert has_element?(view, "#metrics-#{m.id}")
+
+      view |> element("#show-verified-changes") |> render_click()
+      view |> element("#confirm-verified-changes") |> render_click()
+
+      refute has_element?(view, "#metrics-#{m.id}")
+      assert rendered_rows_count(view) == 0
     end
 
     test "a filter chip cycles any -> yes -> no -> any", %{conn: conn, metrics: [m | rest]} do

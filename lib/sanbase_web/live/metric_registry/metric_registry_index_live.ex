@@ -292,7 +292,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         verified_metrics_updates_map: %{},
         show_verified_changes_modal: false
       )
-      |> refresh_rows(changed_ids)
+      |> reapply_filters_after_save(changed_ids)
 
     {:noreply, put_verified_changes_flash(socket, length(changed_ids), errors)}
   end
@@ -371,6 +371,21 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     socket
     |> assign(visible_metrics_ids: visible_metrics_ids, shown_count: length(first_page_ids))
     |> stream(:metrics, metrics_by_ids(socket.assigns.metrics, first_page_ids), reset: true)
+  end
+
+  # After the verified changes are saved, apply the active filters again, so a
+  # metric that no longer matches them (e.g. unverified while filtering by
+  # Verified = yes) is removed. Toggling alone does not do this - a staged row
+  # stays visible so the toggle can be reverted before it is saved.
+  defp reapply_filters_after_save(socket, changed_ids) do
+    %{metrics: metrics, filter: filter, visible_metrics_ids: visible_ids} = socket.assigns
+    new_visible_ids = metrics |> apply_filters(filter) |> Enum.map(& &1.id)
+
+    if new_visible_ids == visible_ids do
+      refresh_rows(socket, changed_ids)
+    else
+      show_metrics(socket, new_visible_ids)
+    end
   end
 
   # Re-render only the rows that are currently in the DOM. Inserting a row that is
@@ -638,11 +653,12 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
       </span>
       <div class="text-nowrap">
         <span class="text-base-content/60">Sanbase:</span>
-        <span class={plan_class(@row.sanbase_min_plan)}>{@row.sanbase_min_plan || "-"}</span>
+        <span data-plan="sanbase" class={plan_class(@row.sanbase_min_plan)}>{@row.sanbase_min_plan ||
+          "-"}</span>
       </div>
       <div class="text-nowrap">
         <span class="text-base-content/60">API:</span>
-        <span class={plan_class(@row.sanapi_min_plan)}>{@row.sanapi_min_plan || "-"}</span>
+        <span data-plan="api" class={plan_class(@row.sanapi_min_plan)}>{@row.sanapi_min_plan || "-"}</span>
       </div>
     </div>
     """

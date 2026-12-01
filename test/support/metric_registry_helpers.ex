@@ -10,14 +10,30 @@ defmodule Sanbase.MetricRegistryHelpers do
   registry admin pages.
   """
   def metric_registry_admin_conn() do
+    {conn, _user} = metric_registry_conn(:role_metric_registry_owner)
+    conn
+  end
+
+  @doc """
+  Returns `{conn, user}` for a new user carrying the given metric registry role
+  factory (e.g. `:role_metric_registry_change_suggester`) and the admin panel
+  viewer role.
+  """
+  def metric_registry_conn(role_factory) do
     user = Sanbase.Factory.insert(:user)
-    metric_registry_role = Sanbase.Factory.insert(:role_metric_registry_owner)
-    admin_role = Sanbase.Factory.insert(:role_admin_panel_viewer)
+    metric_registry_role = ensure_role(role_factory)
+    admin_role = ensure_role(:role_admin_panel_viewer)
     Sanbase.Accounts.UserRole.create(user.id, metric_registry_role.id)
     Sanbase.Accounts.UserRole.create(user.id, admin_role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
 
-    Plug.Test.init_test_session(Phoenix.ConnTest.build_conn(), jwt_tokens)
+    {Plug.Test.init_test_session(Phoenix.ConnTest.build_conn(), jwt_tokens), user}
+  end
+
+  # Roles have fixed ids, so a second conn in the same test reuses them
+  defp ensure_role(role_factory) do
+    role = Sanbase.Factory.build(role_factory)
+    Sanbase.Repo.get(Sanbase.Accounts.Role, role.id) || Sanbase.Factory.insert(role_factory)
   end
 
   @doc """

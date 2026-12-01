@@ -57,7 +57,8 @@ defmodule SanbaseWeb.AdminLiveHelpers do
           Sanbase.Utils.ErrorHandling.changeset_errors_string(changeset)
 
         error when is_binary(error) ->
-          error
+          # Avoid ".!" at the end of the flash for errors that are full sentences
+          String.trim_trailing(error, ".")
       end
 
     put_flash(socket, :error, "#{prefix}.\n Reason: #{error_msg}!")

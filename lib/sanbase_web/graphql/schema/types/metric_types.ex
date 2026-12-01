@@ -6,6 +6,7 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
   alias SanbaseWeb.Graphql.Complexity
   alias SanbaseWeb.Graphql.Middlewares.AccessControl
   alias SanbaseWeb.Graphql.Middlewares.AfterCacheTransform
+  alias SanbaseWeb.Graphql.Resolvers.HistogramValuesResolver
   alias SanbaseWeb.Graphql.Resolvers.MetricResolver
   alias SanbaseWeb.Graphql.Resolvers.MetricTransform
 
@@ -293,44 +294,17 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
       :string_address_string_label_float_value_list
     ])
 
-    resolve_type(fn
-      %{data: [value | _]}, _ when is_number(value) ->
-        :float_list
-
-      %{data: [value | _]}, _ when is_binary(value) ->
-        :string_list
-
-      %{data: [%{range: [r | _], value: value} | _]}, _
-      when is_number(r) and is_number(value) ->
-        :float_range_float_value_list
-
-      %{data: [%{range: [%DateTime{} | _], value: value} | _]}, _ when is_number(value) ->
-        :datetime_range_float_value_list
-
-      %{data: [%{address: address, label: label, value: value} | _]}, _
-      when is_binary(label) and is_binary(address) and is_number(value) ->
-        :string_address_string_label_float_value_list
-
-      %{data: [%{address: address, value: value} | _]}, _
-      when is_binary(address) and is_number(value) ->
-        :string_address_float_value_list
-
-      %{data: [%{datetime: %DateTime{}, value: [%{staking_pool: pool, valuation: v} | _]} | _]}, _
-      when is_binary(pool) and is_number(v) ->
-        :eth2_staking_pools_validators_count_over_time_list
-
-      %{data: [%{label: label, value: value} | _]}, _
-      when is_binary(label) and is_number(value) ->
-        :string_label_float_value_list
-
-      %{data: []}, _ ->
-        :float_list
-    end)
+    resolve_type(fn value, _ -> HistogramValuesResolver.resolve_type(value) end)
   end
 
   object :histogram_data do
     field(:labels, list_of(:string))
-    field(:values, :value_list)
+
+    field :values, :value_list do
+      # Return an error instead of an empty object when the query selects fields
+      # only on union members that do not match the shape of the data
+      resolve(&HistogramValuesResolver.values/3)
+    end
   end
 
   object :table_data do

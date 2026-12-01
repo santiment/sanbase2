@@ -27,6 +27,63 @@ if ! [[ "$PARTITIONS" =~ ^[0-9]+$ ]] || [ "$PARTITIONS" -lt 1 ]; then
   exit 1
 fi
 
+# --- Safety: never touch a non-local database -------------------------------
+# These tests insert, delete, drop and recreate databases. Refuse to run unless
+# every place a database host can come from points at this machine.
+
+refuse() {
+  echo "REFUSING TO RUN: $1" >&2
+  echo "test_parallel.sh only runs against a local Postgres (localhost/127.0.0.1)." >&2
+  exit 1
+}
+
+is_local_host() {
+  case "$1" in
+  "" | localhost | 127.0.0.1 | ::1 | "[::1]") return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# Host part of a postgres/ecto URL: scheme://user:pass@HOST:port/db
+url_host() {
+  echo "$1" | sed -E 's#^[a-z]+://##; s#^[^@/]*@##; s#[:/?].*$##'
+}
+
+check_database_url() {
+  local source=$1 url=$2
+  [ -z "$url" ] && return 0
+  local host
+  host=$(url_host "$url")
+  is_local_host "$host" || refuse "DATABASE_URL from $source points at '$host'"
+}
+
+# 1. MIX_ENV: the tests and the --recreate-db tasks must run in the test env
+if [ -n "${MIX_ENV:-}" ] && [ "$MIX_ENV" != "test" ]; then
+  refuse "MIX_ENV is '$MIX_ENV'"
+fi
+
+# 2. DATABASE_URL: Sanbase.Repo uses it in the test env too, and the `mix test`
+#    alias loads it from .env and .env.test (Sanbase.EnvConfigLoader)
+check_database_url "the environment" "${DATABASE_URL:-}"
+for file in .env .env.test; do
+  if [ -f "$file" ]; then
+    url=$(grep -E '^[[:space:]]*DATABASE_URL=' "$file" | tail -1 | sed -E 's/^[^=]*=//; s/^"//; s/"$//' || true)
+    check_database_url "$file" "$url"
+  fi
+done
+
+# 3. The Repo config the tests will use (catches config/test.secret.exs). `mix run
+#    --no-start` evaluates the config without starting the app or connecting.
+repo_hosts=$(MIX_ENV=test mix run --no-start -e '
+  config = Application.get_env(:sanbase, Sanbase.Repo, [])
+  url_host = if url = config[:url], do: URI.parse(url).host
+  IO.puts("REPO_HOSTS:#{config[:hostname]}|#{url_host}")
+' 2>/dev/null | grep '^REPO_HOSTS:' | sed 's/^REPO_HOSTS://') ||
+  refuse "could not read the Sanbase.Repo config"
+for host in ${repo_hosts//|/ }; do
+  is_local_host "$host" || refuse "Sanbase.Repo config points at '$host'"
+done
+
 # SECONDS is a bash built-in that auto-increments; assigning 0 resets the timer
 SECONDS=0
 
@@ -44,7 +101,11 @@ if [ "$RECREATE_DB" = true ]; then
   echo "==> Recreating test databases for $PARTITIONS partitions"
   for i in $(seq 1 "$PARTITIONS"); do
     echo "  Setting up partition $i database..."
-    MIX_ENV=test MIX_TEST_PARTITION=$i mix ecto.drop --quiet 2>/dev/null || true
+    # --force-drop closes other connections first (DROP DATABASE ... WITH (FORCE)).
+    # A failed drop must stop the script: ecto.create would then reuse the old
+    # database and the schema load fails with "type ... already exists".
+    # Dropping a database that does not exist succeeds.
+    MIX_ENV=test MIX_TEST_PARTITION=$i mix ecto.drop --quiet --force-drop
     MIX_ENV=test MIX_TEST_PARTITION=$i mix ecto.create --quiet
     MIX_ENV=test MIX_TEST_PARTITION=$i mix ecto.load --force --quiet
   done

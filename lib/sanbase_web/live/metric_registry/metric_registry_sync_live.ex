@@ -40,7 +40,7 @@ defmodule SanbaseWeb.MetricRegistrySyncLive do
           {length(@syncable_metrics)} metric(s) available to be synced from stage to prod
         </div>
         <div :if={@non_syncable_metrics != []}>
-          {length(@non_syncable_metrics)} metric(s) not synced but need(s) to be verified first}
+          {length(@non_syncable_metrics)} metric(s) not synced but need(s) to be verified first
         </div>
       </div>
       <div class="my-4">

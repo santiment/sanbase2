@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Graphql.CachexProviderTest do
   use SanbaseWeb.ConnCase, async: true
 
+  import Sanbase.TestHelpers, only: [eventually: 1]
+
   alias SanbaseWeb.Graphql.CachexProvider, as: CacheProvider
 
   # Each test gets its own cache: processes a test spawns can still write to the
@@ -455,20 +457,6 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     test "uses defaults when no config params are provided", %{cache: cache} do
       CacheProvider.store(cache, "default_ttl_key", {:ok, "v"})
       assert {:ok, "v"} == CacheProvider.get(cache, "default_ttl_key")
-    end
-  end
-
-  # Polls every 10ms, for up to 2.5s
-  defp eventually(condition_fun, attempts \\ 250)
-
-  defp eventually(_condition_fun, 0), do: false
-
-  defp eventually(condition_fun, attempts) do
-    if condition_fun.() do
-      true
-    else
-      Process.sleep(10)
-      eventually(condition_fun, attempts - 1)
     end
   end
 

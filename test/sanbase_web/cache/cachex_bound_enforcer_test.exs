@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Graphql.CachexBoundEnforcerTest do
   use ExUnit.Case, async: true
 
+  import Sanbase.TestHelpers, only: [eventually: 1]
+
   alias SanbaseWeb.Graphql.CachexBoundEnforcer
 
   setup do
@@ -60,18 +62,5 @@ defmodule SanbaseWeb.Graphql.CachexBoundEnforcerTest do
 
     # A single enforce call must be enough — the pruner loops until under bound
     assert eventually(fn -> Cachex.size!(cache) <= 100 end)
-  end
-
-  defp eventually(condition_fun, attempts \\ 50)
-
-  defp eventually(_condition_fun, 0), do: false
-
-  defp eventually(condition_fun, attempts) do
-    if condition_fun.() do
-      true
-    else
-      Process.sleep(50)
-      eventually(condition_fun, attempts - 1)
-    end
   end
 end

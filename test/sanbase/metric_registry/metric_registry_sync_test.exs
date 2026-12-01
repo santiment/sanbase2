@@ -1,5 +1,7 @@
 defmodule Sanbase.MetricRegistrySyncTest do
   use SanbaseWeb.ConnCase
+
+  import Sanbase.TestHelpers, only: [eventually: 1]
   alias Sanbase.Metric.Registry
 
   @moduletag capture_log: true
@@ -342,17 +344,5 @@ defmodule Sanbase.MetricRegistrySyncTest do
                  }
       end)
     end
-  end
-
-  # Polls every 10ms, for up to 5s
-  defp eventually(fun, attempts \\ 500) do
-    Enum.reduce_while(1..attempts, false, fn _, _ ->
-      if fun.() do
-        {:halt, true}
-      else
-        Process.sleep(10)
-        {:cont, false}
-      end
-    end)
   end
 end

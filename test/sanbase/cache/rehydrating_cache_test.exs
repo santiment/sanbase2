@@ -4,6 +4,8 @@ defmodule Sanbase.Cache.RehydratingCacheTest do
   # fixed-named. Two instances cannot coexist, so this file runs serially.
   use ExUnit.Case, async: false
 
+  import Sanbase.TestHelpers, only: [eventually: 1]
+
   alias Sanbase.Cache.RehydratingCache
 
   @task_supervisor Sanbase.Cache.RehydratingCache.TaskSupervisor
@@ -540,17 +542,6 @@ defmodule Sanbase.Cache.RehydratingCacheTest do
   end
 
   # --- helpers ---
-
-  defp eventually(fun, attempts \\ 200, interval_ms \\ 10) do
-    Enum.reduce_while(1..attempts, false, fn _, _acc ->
-      if fun.() do
-        {:halt, true}
-      else
-        Process.sleep(interval_ms)
-        {:cont, false}
-      end
-    end)
-  end
 
   # Move the fake clock (see the `fake_clock` tag in setup) forward
   defp advance(clock, seconds), do: :atomics.add(clock, 1, seconds)

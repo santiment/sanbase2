@@ -163,18 +163,17 @@ defmodule SanbaseWeb.GenericAdminControllerTest do
       # One signed-in conn (the role factory has a fixed id, so sign in once).
       conn = sign_in(:role_admin_panel_owner)
 
-      Sanbase.Mock.prepare_mock(Sanbase.ApiCallLimit, :reset, fn user ->
+      Mimic.stub(Sanbase.ApiCallLimit, :reset, fn user ->
         send(parent, {:reset_called, user.id})
         :ok
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        get(conn, show_action_path("reset_api_call_limits", target.id))
-        refute_received {:reset_called, _}
 
-        post_with_csrf(conn, show_action_path("reset_api_call_limits", target.id))
-        assert_received {:reset_called, user_id}
-        assert user_id == target.id
-      end)
+      get(conn, show_action_path("reset_api_call_limits", target.id))
+      refute_received {:reset_called, _}
+
+      post_with_csrf(conn, show_action_path("reset_api_call_limits", target.id))
+      assert_received {:reset_called, user_id}
+      assert user_id == target.id
     end
 
     # The admin scope skips the CSRF check (SanbaseWeb.Plug.AdminPodOnly), but

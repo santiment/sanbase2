@@ -26,15 +26,13 @@ defmodule Sanbase.Metric.VersionScopeTest do
   end
 
   test "the scope of a clickhouse metric comes from the registry" do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.Registry.version_scope_map/0,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter.Registry, :version_scope_map, fn ->
       %{"price_usd_5m" => "github", "social_volume_total" => "social"}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert Sanbase.Metric.version_scope("price_usd_5m") == "github"
-      assert Sanbase.Metric.version_scope("social_volume_total") == "social"
-      assert Sanbase.Metric.version_scope("daily_active_addresses") == "global"
     end)
+
+    assert Sanbase.Metric.version_scope("price_usd_5m") == "github"
+    assert Sanbase.Metric.version_scope("social_volume_total") == "social"
+    assert Sanbase.Metric.version_scope("daily_active_addresses") == "global"
   end
 
   test "populating from the JSON files keeps the version scope set in the DB" do

@@ -52,19 +52,14 @@ defmodule Sanbase.Alert.SignalTriggerSettingsTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Signal.SignalAdapter,
-        :aggregated_timeseries_data,
-        mock_fun
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        [triggered] =
-          SignalTriggerSettings.type()
-          |> UserTrigger.get_active_triggers_by_type()
-          |> Evaluator.run()
+      Mimic.stub(Sanbase.Signal.SignalAdapter, :aggregated_timeseries_data, mock_fun)
 
-        assert triggered.id == trigger.id
-      end)
+      [triggered] =
+        SignalTriggerSettings.type()
+        |> UserTrigger.get_active_triggers_by_type()
+        |> Evaluator.run()
+
+      assert triggered.id == trigger.id
     end
 
     test "no signals", context do
@@ -94,19 +89,14 @@ defmodule Sanbase.Alert.SignalTriggerSettingsTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Signal.SignalAdapter,
-        :aggregated_timeseries_data,
-        mock_fun
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        triggered =
-          SignalTriggerSettings.type()
-          |> UserTrigger.get_active_triggers_by_type()
-          |> Evaluator.run()
+      Mimic.stub(Sanbase.Signal.SignalAdapter, :aggregated_timeseries_data, mock_fun)
 
-        assert triggered == []
-      end)
+      triggered =
+        SignalTriggerSettings.type()
+        |> UserTrigger.get_active_triggers_by_type()
+        |> Evaluator.run()
+
+      assert triggered == []
     end
 
     test "cannot trigger for random signal", context do

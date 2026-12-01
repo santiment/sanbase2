@@ -112,14 +112,12 @@ defmodule SanbaseWeb.Graphql.AcademySearchApiTest do
     end
 
     test "does not leak upstream error details" do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.AI.Embedding.generate_embeddings/2,
+      Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
         {:error, "OpenAI API error: 400 - {\"secret\": \"body\"}"}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        error = execute_query_with_error(build_conn(), search_query("mvrv", 5), "academySearch")
-        assert error == "Academy search is temporarily unavailable"
       end)
+
+      error = execute_query_with_error(build_conn(), search_query("mvrv", 5), "academySearch")
+      assert error == "Academy search is temporarily unavailable"
     end
   end
 
@@ -271,10 +269,10 @@ defmodule SanbaseWeb.Graphql.AcademySearchApiTest do
   end
 
   defp with_query_embedding(embedding, fun) do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.AI.Embedding.generate_embeddings/2,
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
       {:ok, [embedding]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fun)
+    end)
+
+    fun.()
   end
 end

@@ -41,44 +41,46 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
   end
 
   test "fetch (create) a non-existing blockchain address", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        blockchain_address(context.conn, %{
-          address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-          infrastructure: "ETH"
-        })
-        |> get_in(["data", "blockchainAddress"])
-
-      assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-      assert result["infrastructure"] == "ETH"
-      assert result["labels"] == []
-      assert result["notes"] == nil
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
+
+    result =
+      blockchain_address(context.conn, %{
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: "ETH"
+      })
+      |> get_in(["data", "blockchainAddress"])
+
+    assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+    assert result["infrastructure"] == "ETH"
+    assert result["labels"] == []
+    assert result["notes"] == nil
   end
 
   test "fetch an existing blockchain address by id", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      address_id =
-        blockchain_address(context.conn, %{
-          address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-          infrastructure: "ETH"
-        })
-        |> get_in(["data", "blockchainAddress", "id"])
-
-      result =
-        blockchain_address(context.conn, %{id: address_id})
-        |> get_in(["data", "blockchainAddress"])
-
-      # The same address if fetched and a new one is not created
-      assert result["id"] == address_id
-
-      assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-      assert result["infrastructure"] == "ETH"
-      assert result["labels"] == []
-      assert result["notes"] == nil
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
+
+    address_id =
+      blockchain_address(context.conn, %{
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: "ETH"
+      })
+      |> get_in(["data", "blockchainAddress", "id"])
+
+    result =
+      blockchain_address(context.conn, %{id: address_id})
+      |> get_in(["data", "blockchainAddress"])
+
+    # The same address if fetched and a new one is not created
+    assert result["id"] == address_id
+
+    assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+    assert result["infrastructure"] == "ETH"
+    assert result["labels"] == []
+    assert result["notes"] == nil
   end
 
   test "fetch an existing blockchain address by address and infrastructure",
@@ -89,22 +91,23 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
         infrastructure: context.eth_infrastructure
       )
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        blockchain_address(context.conn, %{
-          address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-          infrastructure: context.eth_infrastructure.code
-        })
-        |> get_in(["data", "blockchainAddress"])
-
-      # The same address if fetched and a new one is not created
-      assert result["id"] == blockchain_address.id
-      assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-      assert result["infrastructure"] == "ETH"
-      assert result["labels"] == []
-      assert result["notes"] == nil
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
+
+    result =
+      blockchain_address(context.conn, %{
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: context.eth_infrastructure.code
+      })
+      |> get_in(["data", "blockchainAddress"])
+
+    # The same address if fetched and a new one is not created
+    assert result["id"] == blockchain_address.id
+    assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+    assert result["infrastructure"] == "ETH"
+    assert result["labels"] == []
+    assert result["notes"] == nil
   end
 
   test "an address without infrastructure returns an error", context do
@@ -116,17 +119,18 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
   end
 
   test "a null id falls back to the address and infrastructure", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        blockchain_address_raw(
-          context.conn,
-          ~s|{id: null, address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|
-        )
-
-      refute Map.has_key?(result, "errors")
-      assert result["data"]["blockchainAddress"]["infrastructure"] == "ETH"
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
+
+    result =
+      blockchain_address_raw(
+        context.conn,
+        ~s|{id: null, address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|
+      )
+
+    refute Map.has_key?(result, "errors")
+    assert result["data"]["blockchainAddress"]["infrastructure"] == "ETH"
   end
 
   test "a null infrastructure returns an error", context do

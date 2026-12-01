@@ -1,8 +1,6 @@
 defmodule Sanbase.Hyperliquid.Bbo.CoinUniverseTest do
   use ExUnit.Case, async: false
 
-  import Mock
-
   alias Sanbase.Hyperliquid.Bbo.CoinUniverse
 
   @moduletag capture_log: true
@@ -36,61 +34,61 @@ defmodule Sanbase.Hyperliquid.Bbo.CoinUniverseTest do
 
   describe "audit/1" do
     test "flags spot-token-only coins with the pair to map instead" do
-      with_mock Req, post: &mock_universe/2 do
-        result = CoinUniverse.audit(MapSet.new(["BTC", "xyz:GOLD", "@107", "ANSEM", "NOPE"]))
+      Mimic.stub(Req, :post, &mock_universe/2)
 
-        assert result.unsupported == ["ANSEM", "NOPE"]
-        assert result.reasons["ANSEM"] =~ "only a spot token"
-        assert result.reasons["ANSEM"] =~ "@107"
-        assert result.reasons["NOPE"] == "not in Hyperliquid's universe"
-      end
+      result = CoinUniverse.audit(MapSet.new(["BTC", "xyz:GOLD", "@107", "ANSEM", "NOPE"]))
+
+      assert result.unsupported == ["ANSEM", "NOPE"]
+      assert result.reasons["ANSEM"] =~ "only a spot token"
+      assert result.reasons["ANSEM"] =~ "@107"
+      assert result.reasons["NOPE"] == "not in Hyperliquid's universe"
     end
 
     test "perp and spot pair names are subscribable" do
-      with_mock Req, post: &mock_universe/2 do
-        result = CoinUniverse.audit(MapSet.new(["BTC", "xyz:GOLD", "@107"]))
-        assert result.unsupported == []
-        assert result.reasons == %{}
-      end
+      Mimic.stub(Req, :post, &mock_universe/2)
+
+      result = CoinUniverse.audit(MapSet.new(["BTC", "xyz:GOLD", "@107"]))
+      assert result.unsupported == []
+      assert result.reasons == %{}
     end
 
     test "spot token with no pair gets the no-pair reason" do
-      with_mock Req, post: &mock_universe/2 do
-        result = CoinUniverse.audit(MapSet.new(["USDC"]))
-        assert result.reasons["USDC"] =~ "no perp market, no spot pair"
-      end
+      Mimic.stub(Req, :post, &mock_universe/2)
+
+      result = CoinUniverse.audit(MapSet.new(["USDC"]))
+      assert result.reasons["USDC"] =~ "no perp market, no spot pair"
     end
 
     test "fetch failure returns an error instead of flagging everything" do
-      with_mock Req, post: fn _url, _opts -> {:error, :nxdomain} end do
-        assert {:error, :nxdomain} = CoinUniverse.audit(MapSet.new(["BTC"]))
-      end
+      Mimic.stub(Req, :post, fn _url, _opts -> {:error, :nxdomain} end)
+
+      assert {:error, :nxdomain} = CoinUniverse.audit(MapSet.new(["BTC"]))
     end
   end
 
   describe "coin_supported?/2" do
     test "valid perp and spot pair names return :ok" do
-      with_mock Req, post: &mock_universe/2 do
-        assert CoinUniverse.coin_supported?("BTC") == :ok
-        assert CoinUniverse.coin_supported?("xyz:GOLD") == :ok
-        assert CoinUniverse.coin_supported?("@107") == :ok
-      end
+      Mimic.stub(Req, :post, &mock_universe/2)
+
+      assert CoinUniverse.coin_supported?("BTC") == :ok
+      assert CoinUniverse.coin_supported?("xyz:GOLD") == :ok
+      assert CoinUniverse.coin_supported?("@107") == :ok
     end
 
     test "spot-token-only name is unsupported with its pairs as suggestions" do
-      with_mock Req, post: &mock_universe/2 do
-        assert CoinUniverse.coin_supported?("ANSEM") ==
-                 {:unsupported, :spot_token_only, ["@107"]}
-      end
+      Mimic.stub(Req, :post, &mock_universe/2)
+
+      assert CoinUniverse.coin_supported?("ANSEM") ==
+               {:unsupported, :spot_token_only, ["@107"]}
     end
 
     test "unknown name is unsupported with jaro suggestions" do
-      with_mock Req, post: &mock_universe/2 do
-        assert {:unsupported, :not_in_universe, suggestions} =
-                 CoinUniverse.coin_supported?("GOLD")
+      Mimic.stub(Req, :post, &mock_universe/2)
 
-        assert "xyz:GOLD" in suggestions
-      end
+      assert {:unsupported, :not_in_universe, suggestions} =
+               CoinUniverse.coin_supported?("GOLD")
+
+      assert "xyz:GOLD" in suggestions
     end
   end
 end

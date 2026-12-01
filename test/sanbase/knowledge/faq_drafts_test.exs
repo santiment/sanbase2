@@ -16,8 +16,11 @@ defmodule Sanbase.Knowledge.FaqDraftsTest do
 
   # Creating or updating an entry embeds it; keep that off the network.
   defp with_embeddings(fun) do
-    Sanbase.Mock.prepare_mock2(&Sanbase.AI.Embedding.generate_embeddings/2, {:ok, [@embedding]})
-    |> Sanbase.Mock.run_with_mocks(fun)
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
+      {:ok, [@embedding]}
+    end)
+
+    fun.()
   end
 
   defp insert_faq(attrs, status \\ :published) do

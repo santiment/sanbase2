@@ -1,11 +1,9 @@
 defmodule Sanbase.Billing.SanbaseProductAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
-  import Sanbase.TestHelpers
 
   alias Sanbase.Signal
   alias Sanbase.Clickhouse.TopHolders
@@ -16,12 +14,14 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
   @product "SANBASE"
 
-  setup_all_with_mocks([
-    {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]},
-    {Sanbase.Alert.UserTrigger, [:passthrough],
-     [triggers_count_for: fn _ -> @triggers_free_limit_count end]}
-  ]) do
-    []
+  setup do
+    Mimic.stub(TopHolders, :top_holders, fn _, _, _, _ -> top_holders_resp() end)
+
+    Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
+      @triggers_free_limit_count
+    end)
+
+    :ok
   end
 
   setup do
@@ -102,8 +102,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, :_, :_, :_))
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, :_, :_, :_])
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -142,7 +142,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -153,7 +153,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query_with_error(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -164,7 +164,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -245,7 +245,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -256,7 +256,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -267,7 +267,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
   end
@@ -285,7 +285,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
   end
@@ -429,121 +429,101 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
   describe "Triggers limits for FREE plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_free_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("FREE")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("FREE")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_free_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("FREE")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("FREE")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for PRO plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_pro_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("SANBASE_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_pro_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("SANBASE_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for Sanbase MAX plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("SANBASE_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("SANBASE_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for BUSINESS PRO plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("BUSINESS_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("BUSINESS_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for BUSINESS MAX plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("BUSINESS_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("BUSINESS_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 

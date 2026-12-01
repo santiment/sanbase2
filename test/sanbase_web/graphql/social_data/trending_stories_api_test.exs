@@ -159,21 +159,19 @@ defmodule SanbaseWeb.Graphql.TrendingStoriesApiTest do
     test "error", context do
       %{dt1: dt1, dt2: dt2} = context
 
-      Sanbase.Mock.prepare_mock2(
-        &SocialData.TrendingStories.get_trending_stories/5,
+      Mimic.stub(SocialData.TrendingStories, :get_trending_stories, fn _, _, _, _, _ ->
         {:error, "Something broke"}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        args = %{from: dt1, to: dt2, interval: "1h", size: 10}
-
-        query = trending_stories_query(args)
-
-        error_msg =
-          execute(context.conn, query)
-          |> get_error_message()
-
-        assert error_msg =~ "Something broke"
       end)
+
+      args = %{from: dt1, to: dt2, interval: "1h", size: 10}
+
+      query = trending_stories_query(args)
+
+      error_msg =
+        execute(context.conn, query)
+        |> get_error_message()
+
+      assert error_msg =~ "Something broke"
     end
   end
 

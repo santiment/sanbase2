@@ -111,6 +111,27 @@ defmodule Sanbase.ClickhouseFake do
     with_handlers(owner, [handler], fun)
   end
 
+  @doc ~s"""
+  Answer the calling test's queries with `handler` until the test ends, e.g.
+  from a `setup` block. A `with_handlers/3` block (or `Sanbase.Mock`) inside the
+  test answers instead while it runs.
+  """
+  def stub(handler) when is_function(handler, 3) do
+    owner = registration_owner() || raise "this test is not registered with ClickhouseFake"
+    frame_ref = make_ref()
+
+    # At the bottom of the stack, so blocks pushed later answer first
+    update!(owner, fn meta -> %{meta | stack: meta.stack ++ [{frame_ref, [handler]}]} end)
+    :ets.update_counter(@active, owner, 1, {owner, 0})
+
+    # The owner's answers go away with it; only the active count is left to undo
+    ExUnit.Callbacks.on_exit(fn ->
+      if :ets.update_counter(@active, owner, -1) <= 0, do: :ets.delete(@active, owner)
+    end)
+
+    :ok
+  end
+
   @doc "Let `pid` (e.g. a GenServer) use the calling test's answers."
   def allow(pid_or_fun, owner \\ registration_owner()) do
     # NimbleOwnership only allows access to keys the owner already holds

@@ -32,12 +32,11 @@ defmodule Sanbase.Knowledge.AcademySearchEvalTest do
   end
 
   test "scores the production search path at page level", %{path: path} do
-    result =
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.AI.Embedding.generate_embeddings/2,
-        {:ok, [unit_vector(0)]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn -> AcademySearchEval.run(file: path, runs: 2) end)
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
+      {:ok, [unit_vector(0)]}
+    end)
+
+    result = AcademySearchEval.run(file: path, runs: 2)
 
     %{summary: summary, items: [answerable, negative]} = result
 

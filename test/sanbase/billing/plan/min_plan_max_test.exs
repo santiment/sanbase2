@@ -164,18 +164,17 @@ defmodule Sanbase.Billing.Plan.MinPlanMaxTest do
 
       test_pid = self()
 
-      Sanbase.Mock.prepare_mock(Sentry, :capture_message, fn message, opts ->
+      Mimic.stub(Sentry, :capture_message, fn message, opts ->
         send(test_pid, {:sentry, message, opts})
         {:ok, "event-id"}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert AccessChecker.plan_has_access?({:metric, @metric}, "SANAPI", "FREE")
-        assert AccessChecker.plan_has_access?({:metric, @metric}, "SANAPI", "PRO")
 
-        assert_receive {:sentry, "unrecognized_min_plan", opts}
-        assert opts[:extra][:min_plan] == inspect("ULTRA")
-        refute_receive {:sentry, _, _}, 100
-      end)
+      assert AccessChecker.plan_has_access?({:metric, @metric}, "SANAPI", "FREE")
+      assert AccessChecker.plan_has_access?({:metric, @metric}, "SANAPI", "PRO")
+
+      assert_receive {:sentry, "unrecognized_min_plan", opts}
+      assert opts[:extra][:min_plan] == inspect("ULTRA")
+      refute_receive {:sentry, _, _}, 100
     end)
   end
 

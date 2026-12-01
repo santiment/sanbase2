@@ -2,7 +2,6 @@ defmodule Sanbase.MetricTest do
   use Sanbase.DataCase
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   alias Sanbase.Metric
@@ -15,33 +14,22 @@ defmodule Sanbase.MetricTest do
     %{datetime: @to, value: 20}
   ]
 
-  setup_all_with_mocks([
-    {Sanbase.Clickhouse.Github.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Twitter.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.SocialData.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Price.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.PricePair.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Clickhouse.TopHolders.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.BlockchainAddress.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Contract.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end}
-  ]) do
-    []
-  end
-
-  # Mimic copies Sanbase.Clickhouse.MetricAdapter (see Sanbase.MimicHelpers), so it
-  # is stubbed per test instead of mocked with meck in setup_all_with_mocks
+  # The metric adapters are copied by Mimic (see Sanbase.MimicHelpers), so they
+  # are stubbed per test
   setup do
-    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
-      {:ok, @resp}
-    end)
+    for module <- [
+          Sanbase.Clickhouse.MetricAdapter,
+          Sanbase.Clickhouse.Github.MetricAdapter,
+          Sanbase.Twitter.MetricAdapter,
+          Sanbase.SocialData.MetricAdapter,
+          Sanbase.Price.MetricAdapter,
+          Sanbase.PricePair.MetricAdapter,
+          Sanbase.Clickhouse.TopHolders.MetricAdapter,
+          Sanbase.BlockchainAddress.MetricAdapter,
+          Sanbase.Contract.MetricAdapter
+        ] do
+      Mimic.stub(module, :timeseries_data, fn _, _, _, _, _, _ -> {:ok, @resp} end)
+    end
 
     :ok
   end

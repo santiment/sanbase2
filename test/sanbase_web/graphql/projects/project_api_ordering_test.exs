@@ -28,18 +28,16 @@ defmodule SanbaseWeb.Graphql.ProjectApiOrderingTest do
 
     %{p1: p1, p2: p2, p3: p3, p4: p4, p5: p5} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Price.MetricAdapter.slugs_order/5,
+    Mimic.stub(Sanbase.Price.MetricAdapter, :slugs_order, fn _, _, _, _, _ ->
       {:ok, [p1.slug, p2.slug, p3.slug, p4.slug, p5.slug]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      slugs =
-        get_projects(conn, order_by)
-        |> get_in(["data", "allProjects"])
-        |> Enum.map(& &1["slug"])
-
-      assert slugs == [p1.slug, p2.slug, p3.slug, p4.slug, p5.slug]
     end)
+
+    slugs =
+      get_projects(conn, order_by)
+      |> get_in(["data", "allProjects"])
+      |> Enum.map(& &1["slug"])
+
+    assert slugs == [p1.slug, p2.slug, p3.slug, p4.slug, p5.slug]
   end
 
   test "order by with pagination", context do

@@ -2,9 +2,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
-  import Mock
   import Sanbase.MimicHelpers, only: [called?: 3]
 
   alias Sanbase.Accounts.Apikey
@@ -14,10 +12,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
 
   @product "SANAPI"
 
-  setup_all_with_mocks([
-    {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]}
-  ]) do
-    []
+  setup do
+    Mimic.stub(TopHolders, :top_holders, fn _, _, _, _ -> top_holders_resp() end)
+    :ok
   end
 
   setup do
@@ -107,7 +104,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -117,7 +114,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -151,7 +148,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
   end
@@ -231,7 +228,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -241,8 +238,8 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(context.project.slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
-      assert_called(TopHolders.top_holders(slug, :_, :_, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
+      assert called?(TopHolders, :top_holders, [slug, :_, :_, :_])
       assert result != nil
     end
 
@@ -318,7 +315,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -478,7 +475,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -509,7 +506,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -540,7 +537,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(context.project.slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -637,7 +634,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 

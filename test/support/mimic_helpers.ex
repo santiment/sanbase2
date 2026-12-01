@@ -28,7 +28,52 @@ defmodule Sanbase.MimicHelpers do
   # meck these.
   @copied_modules [
     Sanbase.Metric,
+    # The metric adapters (Sanbase.Metric.Helper.metric_modules/0). meck swapped their
+    # code globally on every mock, racing processes still running it (fan-out tasks
+    # of an earlier test): under load a module was left half restored or unloaded.
     Sanbase.Clickhouse.MetricAdapter,
+    Sanbase.Hyperliquid.Bbo.MetricAdapter,
+    Sanbase.PricePair.MetricAdapter,
+    Sanbase.Price.MetricAdapter,
+    Sanbase.Clickhouse.Github.MetricAdapter,
+    Sanbase.SocialData.MetricAdapter,
+    Sanbase.Twitter.MetricAdapter,
+    Sanbase.Clickhouse.TopHolders.MetricAdapter,
+    Sanbase.Clickhouse.Uniswap.MetricAdapter,
+    Sanbase.BlockchainAddress.MetricAdapter,
+    Sanbase.Contract.MetricAdapter,
+    # Modules meck swapped globally while other processes call them all the time
+    # (every request, log line or query), with the same race as the adapters.
+    # A copied module goes through Mimic's GenServer only in a test that stubs
+    # it; in the other tests a call costs a couple of ETS lookups.
+    DateTime,
+    Guardian,
+    Req,
+    Sentry,
+    Sanbase.Repo,
+    Sanbase.Utils.Config,
+    Sanbase.ApiCallLimit,
+    Sanbase.Parallel,
+    Sanbase.KafkaExporter,
+    Sanbase.Clickhouse.MetricAdapter.Registry,
+    Sanbase.PricePair,
+    Sanbase.Signal.SignalAdapter,
+    Sanbase.Transfers,
+    Sanbase.Clickhouse.TopHolders,
+    Sanbase.Alert.UserTrigger,
+    # The most mocked of the rest: each meck cycle recompiled the module twice
+    Sanbase.InternalServices.Ethauth,
+    Sanbase.SmartContracts.UniswapPair,
+    Sanbase.AI.Embedding,
+    Sanbase.RepoReader.Utils,
+    Sanbase.Balance,
+    Sanbase.Accounts.Turnstile,
+    Sanbase.Clickhouse.Label,
+    Sanbase.PresignedS3Url.S3,
+    Sanbase.SmartContracts.Utils,
+    Sanbase.Queries,
+    Sanbase.SocialData.TrendingStories,
+    Sanbase.AI.AcademyAIService,
     Sanbase.Billing.BusinessClients.Report,
     Sanbase.Billing.BusinessClients.ClientUsage,
     Sanbase.Billing.InvoiceMirror,

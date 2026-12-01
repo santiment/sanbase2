@@ -3,7 +3,6 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
 
   import Sanbase.MimicHelpers, only: [called?: 3]
 
-  import Mock, only: [assert_called: 1]
   import Sanbase.Factory
   import ExUnit.CaptureLog
   import SanbaseWeb.Graphql.TestHelpers
@@ -54,43 +53,32 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
     # PricePair module instead of the Price module
     %{conn: conn, slug: slug, from: from, to: to, interval: interval} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.PricePair.timeseries_data/6,
+    Mimic.stub(Sanbase.PricePair, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_timeseries_metric(
-          conn,
-          "price_usd",
-          %{slug: slug, source: "cryptocompare"},
-          from,
-          to,
-          interval,
-          :last
-        )
-        |> extract_timeseries_data()
-
-      assert result == [
-               %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
-               %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
-             ]
-
-      assert_called(
-        Sanbase.PricePair.timeseries_data(
-          slug,
-          "USD",
-          from,
-          to,
-          interval,
-          :_
-        )
-      )
     end)
+
+    result =
+      get_timeseries_metric(
+        conn,
+        "price_usd",
+        %{slug: slug, source: "cryptocompare"},
+        from,
+        to,
+        interval,
+        :last
+      )
+      |> extract_timeseries_data()
+
+    assert result == [
+             %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
+             %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
+           ]
+
+    assert called?(Sanbase.PricePair, :timeseries_data, [slug, "USD", from, to, interval, :_])
   end
 
   test "market segments selector", context do

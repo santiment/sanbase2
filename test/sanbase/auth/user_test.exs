@@ -1,7 +1,6 @@
 defmodule Sanbase.Accounts.UserTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Mox
   import Mockery
   import Sanbase.Factory
@@ -28,89 +27,89 @@ defmodule Sanbase.Accounts.UserTest do
        [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]}
     ])
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.KafkaExporter, [:passthrough],
        [send_data_to_topic_from_current_process: fn _, _ -> :ok end]}
-    ] do
-      user = insert(:user, stripe_customer_id: "test")
+    ])
 
-      # UserToken
-      Sanbase.Telegram.UserToken.generate(user.id)
+    user = insert(:user, stripe_customer_id: "test")
 
-      # Eth Account
-      Sanbase.Accounts.EthAccount.create(user.id, "0x01")
+    # UserToken
+    Sanbase.Telegram.UserToken.generate(user.id)
 
-      # Subscription
-      insert(:subscription_pro_sanbase, user: user, status: "trialing")
+    # Eth Account
+    Sanbase.Accounts.EthAccount.create(user.id, "0x01")
 
-      # Insight
-      post = insert(:post, user: user)
+    # Subscription
+    insert(:subscription_pro_sanbase, user: user, status: "trialing")
 
-      # Vote for a post
-      Sanbase.Vote.create(%{user_id: user.id, post_id: post.id})
+    # Insight
+    post = insert(:post, user: user)
 
-      # User follower
-      user_to_follow = insert(:user)
-      Sanbase.Accounts.UserFollower.follow(user_to_follow.id, user.id)
+    # Vote for a post
+    Sanbase.Vote.create(%{user_id: user.id, post_id: post.id})
 
-      # Watchlist
-      {:ok, _user_list} =
-        Sanbase.UserList.create_user_list(user, %{name: "My Test List", is_public: true})
+    # User follower
+    user_to_follow = insert(:user)
+    Sanbase.Accounts.UserFollower.follow(user_to_follow.id, user.id)
 
-      # Trigger
-      user_trigger =
-        insert(:user_trigger,
-          user: user,
-          trigger: %{
-            is_public: true,
-            settings: default_trigger_settings_string_keys(),
-            title: "my trigger",
-            description: "DAA going up 300%"
-          }
-        )
+    # Watchlist
+    {:ok, _user_list} =
+      Sanbase.UserList.create_user_list(user, %{name: "My Test List", is_public: true})
 
-      # Trigger Historical activity
-      {:ok, _} =
-        Sanbase.Alert.HistoricalActivity.create(%{
-          user_id: user.id,
-          user_trigger_id: user_trigger.id,
-          triggered_at: Timex.now(),
-          payload: %{}
-        })
-
-      # Promo trial
-      Sanbase.Billing.Subscription.PromoTrial.create_promo_trial(%{
-        plans: [3],
-        trial_days: 14,
-        user_id: user.id
-      })
-
-      # Chart configuration
-      chart_config = insert(:chart_configuration, user: user, is_public: true)
-      :ok = Sanbase.FeaturedItem.update_item(chart_config, true)
-
-      # User intercom or other events
-      Sanbase.Intercom.UserEvent.create(
-        [
-          %{
-            anonymous_user_id: "",
-            user_id: user.id,
-            event_name: "test",
-            metadata: %{},
-            created_at: Timex.now() |> DateTime.truncate(:second),
-            inserted_at: Timex.now() |> DateTime.truncate(:second),
-            updated_at: Timex.now() |> DateTime.truncate(:second)
-          }
-        ],
-        _is_authentiicated = true
+    # Trigger
+    user_trigger =
+      insert(:user_trigger,
+        user: user,
+        trigger: %{
+          is_public: true,
+          settings: default_trigger_settings_string_keys(),
+          title: "my trigger",
+          description: "DAA going up 300%"
+        }
       )
 
-      insert(:email_login_attempt, user: user)
-      insert(:short_url, user: user)
+    # Trigger Historical activity
+    {:ok, _} =
+      Sanbase.Alert.HistoricalActivity.create(%{
+        user_id: user.id,
+        user_trigger_id: user_trigger.id,
+        triggered_at: Timex.now(),
+        payload: %{}
+      })
 
-      {:ok, deleted} = Repo.delete(user)
-      assert deleted.id == user.id
-    end
+    # Promo trial
+    Sanbase.Billing.Subscription.PromoTrial.create_promo_trial(%{
+      plans: [3],
+      trial_days: 14,
+      user_id: user.id
+    })
+
+    # Chart configuration
+    chart_config = insert(:chart_configuration, user: user, is_public: true)
+    :ok = Sanbase.FeaturedItem.update_item(chart_config, true)
+
+    # User intercom or other events
+    Sanbase.Intercom.UserEvent.create(
+      [
+        %{
+          anonymous_user_id: "",
+          user_id: user.id,
+          event_name: "test",
+          metadata: %{},
+          created_at: Timex.now() |> DateTime.truncate(:second),
+          inserted_at: Timex.now() |> DateTime.truncate(:second),
+          updated_at: Timex.now() |> DateTime.truncate(:second)
+        }
+      ],
+      _is_authentiicated = true
+    )
+
+    insert(:email_login_attempt, user: user)
+    insert(:short_url, user: user)
+
+    {:ok, deleted} = Repo.delete(user)
+    assert deleted.id == user.id
   end
 
   test "san balance cache is stale when the cache is never updated" do

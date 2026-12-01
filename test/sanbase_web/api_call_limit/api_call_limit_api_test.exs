@@ -317,18 +317,19 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       for i <- 0..(iterations - 1) do
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _ ->
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrency: 10,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _ ->
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
@@ -389,18 +390,19 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         # send_after will fail
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _ ->
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrency: 10,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _ ->
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
@@ -463,21 +465,22 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         # send_after will fail
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _i ->
-              {:ok, _} =
-                Sanbase.Accounts.User.change_username(context.user, "username_#{UUID.uuid4()}")
-
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrency: 10,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _i ->
+            {:ok, _} =
+              Sanbase.Accounts.User.change_username(context.user, "username_#{UUID.uuid4()}")
+
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 

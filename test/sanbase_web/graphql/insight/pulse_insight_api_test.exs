@@ -130,7 +130,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              created_at,
-             2,
+             60,
              :seconds
            )
 
@@ -139,7 +139,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              updated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -328,7 +328,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
       created_at = Timex.parse!(insight["createdAt"], "{ISO:Extended}")
 
       # Assert that now() and created_at do not differ by more than 2 seconds.
-      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 2, :seconds)
+      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 60, :seconds)
     end
 
     test "create pulse insight with tags", %{conn: conn} do

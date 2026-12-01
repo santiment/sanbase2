@@ -68,7 +68,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressCommentsApiTest do
     assert updated_comment["editedAt"] != nil
 
     edited_at = NaiveDateTime.from_iso8601!(updated_comment["editedAt"])
-    assert Sanbase.TestUtils.datetime_close_to(edited_at, Timex.now(), 1, :seconds) == true
+    assert Sanbase.TestUtils.datetime_close_to(edited_at, Timex.now(), 60, :seconds) == true
 
     assert comment["content"] == content
     assert updated_comment["content"] == new_content

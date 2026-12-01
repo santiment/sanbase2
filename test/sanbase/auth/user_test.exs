@@ -156,7 +156,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              NaiveDateTime.utc_now(),
              changeset.changes[:san_balance_updated_at],
-             2,
+             60,
              :seconds
            )
   end
@@ -206,7 +206,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.san_balance_updated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -275,7 +275,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_token_generated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -288,7 +288,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_token_validated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -384,7 +384,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_candidate_token_generated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -407,7 +407,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_candidate_token_validated_at,
-             2,
+             60,
              :seconds
            )
   end

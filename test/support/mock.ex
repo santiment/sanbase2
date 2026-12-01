@@ -17,7 +17,8 @@ defmodule Sanbase.Mock do
     defp do_wrap_consecutives(list, unquote(arity), cycle?) do
       ets_table = Sanbase.TestSetupService.get_ets_table_name()
 
-      key = {:wrap_consecutive_key, :rand.uniform(1_000_000_000)}
+      # unique_integer cannot collide between concurrently running tests, rand can
+      key = {:wrap_consecutive_key, :erlang.unique_integer([:positive])}
       list_length = list |> length()
 
       fn unquote_splicing(Macro.generate_arguments(@arity, __MODULE__)) ->

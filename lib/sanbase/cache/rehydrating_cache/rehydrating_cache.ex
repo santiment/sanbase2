@@ -224,11 +224,21 @@ defmodule Sanbase.Cache.RehydratingCache do
     {:noreply, new_state}
   end
 
-  def handle_info({:store_result, key, data}, state) do
+  def handle_info({:store_result, key, task_pid, data}, state) do
     case Map.get(state.entries, key) do
       # The entry was dropped while the task was running - discard the result.
-      nil -> {:noreply, state}
-      entry -> store_result_handle_info(data, state, key, entry, now_unix(state))
+      nil ->
+        {:noreply, state}
+
+      %Entry{progress: %Progress{status: :running, pid: ^task_pid}} = entry ->
+        store_result_handle_info(data, state, key, entry, now_unix(state))
+
+      # Not the tracked task (e.g. one killed as stuck that sent its result just
+      # before the kill, and was replaced). Applying it would mark the entry as no
+      # longer running while the tracked task still is, and nothing would watch
+      # that task any more. The tracked task's own result updates the entry.
+      _entry ->
+        {:noreply, state}
     end
   end
 
@@ -413,28 +423,30 @@ defmodule Sanbase.Cache.RehydratingCache do
     end
   end
 
-  # `{next_progress, spawned?}` for a :running entry. A dead or stuck task restarts under
-  # the same gating as any spawn, so a wave of them cannot burst past it. A stuck task is
-  # killed even when the restart is deferred, so it never leaks.
+  # `{next_progress, spawned?}` for a :running entry. A stuck task restarts under the same
+  # gating as any spawn, so a wave of them cannot burst past it. It is killed even when
+  # the restart is deferred, so it never leaks.
+  #
+  # A task that is dead but still marked :running is not restarted: it sent its
+  # :store_result (or crashed, and the monitor sends a :DOWN) before dying, and that
+  # message is still in the mailbox behind this tick. Restarting it would run the
+  # function twice. Should neither message ever arrive, the runtime timeout below
+  # restarts it.
   defp handle_running(
          state,
          entry,
          %Progress{pid: pid, started_unix: started_unix} = progress,
          spawns
        ) do
-    cond do
-      not Process.alive?(pid) ->
-        # Dead but still marked :running (the :DOWN is not handled yet) - restart it.
-        maybe_spawn(state, entry, spawns)
-
-      elapsed_ms(started_unix, state.now_unix) > state.function_runtime_timeout ->
-        # Alive but taking too long - kill it, then restart subject to gating.
-        Process.exit(pid, :kill)
-        maybe_spawn(state, entry, spawns)
-
-      true ->
-        # Still running within the runtime budget - keep the progress as is.
-        {progress, false}
+    if elapsed_ms(started_unix, state.now_unix) > state.function_runtime_timeout do
+      # Taking too long - kill it (a no-op if it is already dead), then restart
+      # subject to gating.
+      Process.exit(pid, :kill)
+      maybe_spawn(state, entry, spawns)
+    else
+      # Running within the runtime budget, or finished with its result still in
+      # the mailbox - keep the progress as is.
+      {progress, false}
     end
   end
 
@@ -554,8 +566,9 @@ defmodule Sanbase.Cache.RehydratingCache do
   defp run_function(pid, key, fun, task_supervisor) do
     Task.Supervisor.async_nolink(task_supervisor, fn ->
       result = fun.()
-      # Report back by key only; the handler reads the rest from the entry.
-      Process.send(pid, {:store_result, key, result}, [])
+      # Report back by key; the handler reads the rest from the entry. The task's
+      # pid lets it ignore a result from a task it no longer tracks.
+      Process.send(pid, {:store_result, key, self(), result}, [])
     end)
   end
 

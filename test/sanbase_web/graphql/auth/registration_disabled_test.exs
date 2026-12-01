@@ -73,10 +73,11 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
   end
 
   describe "email login with registration disabled" do
-    setup_with_mocks([
-      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]},
-      {Sanbase.Accounts.Turnstile, [], [validate: fn _, _ -> :ok end]}
-    ]) do
+    setup_with_mocks([{Sanbase.Accounts.Turnstile, [], [validate: fn _, _ -> :ok end]}]) do
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]}
+      ])
+
       {:ok, _} = FeatureToggle.disable_user_registration()
       []
     end
@@ -95,7 +96,7 @@ defmodule SanbaseWeb.Graphql.RegistrationDisabledTest do
 
       assert log =~ "registrations are disabled"
       assert {:error, _} = User.by_email("new@example.com")
-      assert call_history(Sanbase.TemplateMailer) == []
+      assert Sanbase.MimicHelpers.call_history(Sanbase.TemplateMailer) == []
     end
 
     test "an existing user still gets a login email", context do

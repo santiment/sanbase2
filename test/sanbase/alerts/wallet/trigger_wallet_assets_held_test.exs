@@ -52,32 +52,31 @@ defmodule Sanbase.Alert.WalletAssetsHeldTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 1)
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.prepare_mock(HistoricalBalance, :assets_held_by_address, mock_fun)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for _ <- 1..2 do
-        {:ok, _} =
-          UserTrigger.create_user_trigger(
-            context.user,
-            %{title: "title", is_public: true, cooldown: "1d", settings: context.settings}
-          )
-      end
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
+    Mimic.stub(HistoricalBalance, :assets_held_by_address, mock_fun)
 
-      # Clear the cache after creating the triggers so the cached call to the HistoricalBalance
-      # module that is used to initialize the states is cleared. In the next evaluation it should
-      # call the second function in the mock_fun list
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    for _ <- 1..2 do
+      {:ok, _} =
+        UserTrigger.create_user_trigger(
+          context.user,
+          %{title: "title", is_public: true, cooldown: "1d", settings: context.settings}
+        )
+    end
 
-      log = capture_log(fn -> Scheduler.run_alert(WalletAssetsHeldTriggerSettings) end)
-      assert log =~ "In total 2/2 wallet_assets_held alerts were sent successfully"
+    # Clear the cache after creating the triggers so the cached call to the HistoricalBalance
+    # module that is used to initialize the states is cleared. In the next evaluation it should
+    # call the second function in the mock_fun list
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
 
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    log = capture_log(fn -> Scheduler.run_alert(WalletAssetsHeldTriggerSettings) end)
+    assert log =~ "In total 2/2 wallet_assets_held alerts were sent successfully"
 
-      assert capture_log(fn -> Scheduler.run_alert(WalletAssetsHeldTriggerSettings) end) =~
-               "There were no wallet_assets_held alerts triggered"
-    end)
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    assert capture_log(fn -> Scheduler.run_alert(WalletAssetsHeldTriggerSettings) end) =~
+             "There were no wallet_assets_held alerts triggered"
   end
 
   test "some alerts trigger", context do
@@ -97,38 +96,37 @@ defmodule Sanbase.Alert.WalletAssetsHeldTriggerSettingsTest do
       {:ok, "OK"}
     end
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, telegram_mock_fun)
-    |> Sanbase.Mock.prepare_mock(HistoricalBalance, :assets_held_by_address, mock_fun)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for _ <- 1..2 do
-        {:ok, _} =
-          UserTrigger.create_user_trigger(
-            context.user,
-            %{title: "title", is_public: true, cooldown: "1d", settings: context.settings}
-          )
-      end
+    Mimic.stub(Sanbase.Telegram, :send_message, telegram_mock_fun)
+    Mimic.stub(HistoricalBalance, :assets_held_by_address, mock_fun)
 
-      # Clear the cache after creating the triggers so the cached call to the HistoricalBalance
-      # module that is used to initialize the states is cleared. In the next evaluation it should
-      # call the second function in the mock_fun list
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    for _ <- 1..2 do
+      {:ok, _} =
+        UserTrigger.create_user_trigger(
+          context.user,
+          %{title: "title", is_public: true, cooldown: "1d", settings: context.settings}
+        )
+    end
 
-      Scheduler.run_alert(WalletAssetsHeldTriggerSettings)
-      assert_receive({:telegram_to_self, message})
+    # Clear the cache after creating the triggers so the cached call to the HistoricalBalance
+    # module that is used to initialize the states is cleared. In the next evaluation it should
+    # call the second function in the mock_fun list
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
 
-      assert message =~
-               "🔔 The address 0x77Fd8239ECf7aBcEaF9F2c14F5aCAE950e7B3e98 assets held has changed"
+    Scheduler.run_alert(WalletAssetsHeldTriggerSettings)
+    assert_receive({:telegram_to_self, message})
 
-      assert message =~ "5 Newcomers:"
-      assert message =~ "[#ETH | Ethereum](https://app-stage.santiment.net/projects/ethereum)"
-      assert message =~ "[#BTC | Bitcoin](https://app-stage.santiment.net/projects/bitcoin)"
-      assert message =~ "[#MKR | Maker](https://app-stage.santiment.net/projects/maker)"
-      assert message =~ "[#STJ | Storj](https://app-stage.santiment.net/projects/storj)"
-      assert message =~ "[#UNI | Uniswap](https://app-stage.santiment.net/projects/uniswap)"
-      assert message =~ "--"
-      assert message =~ "0 Leavers:"
-    end)
+    assert message =~
+             "🔔 The address 0x77Fd8239ECf7aBcEaF9F2c14F5aCAE950e7B3e98 assets held has changed"
+
+    assert message =~ "5 Newcomers:"
+    assert message =~ "[#ETH | Ethereum](https://app-stage.santiment.net/projects/ethereum)"
+    assert message =~ "[#BTC | Bitcoin](https://app-stage.santiment.net/projects/bitcoin)"
+    assert message =~ "[#MKR | Maker](https://app-stage.santiment.net/projects/maker)"
+    assert message =~ "[#STJ | Storj](https://app-stage.santiment.net/projects/storj)"
+    assert message =~ "[#UNI | Uniswap](https://app-stage.santiment.net/projects/uniswap)"
+    assert message =~ "--"
+    assert message =~ "0 Leavers:"
   end
 
   defp projects(),

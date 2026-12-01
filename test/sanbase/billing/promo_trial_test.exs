@@ -1,8 +1,7 @@
 defmodule Sanbase.Billing.PromoTrialTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
-  import Mock
 
   alias Sanbase.Billing.Subscription.PromoTrial
   alias Sanbase.Repo
@@ -15,8 +14,8 @@ defmodule Sanbase.Billing.PromoTrialTest do
   end
 
   describe "create_promo_trial/1 cancels at trial end" do
-    setup_with_mocks(
-      [
+    setup context do
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            create_subscription: fn args ->
@@ -24,9 +23,8 @@ defmodule Sanbase.Billing.PromoTrialTest do
              StripeApiTestResponse.create_subscription_resp(status: "trialing")
            end
          ]}
-      ],
-      context
-    ) do
+      ])
+
       {:ok, context}
     end
 
@@ -152,50 +150,62 @@ defmodule Sanbase.Billing.PromoTrialTest do
     end
 
     test "extending the trial moves trial_end and cancel_at in Stripe", context do
-      with_mock StripeApi, [:passthrough],
-        update_subscription: fn stripe_id, params ->
-          send(self(), {:stripe_update_subscription, stripe_id, params})
-          StripeApiTestResponse.update_subscription_resp(status: "trialing")
-        end do
-        assert {:ok, promo_trial} = PromoTrial.update_trial_days(context.promo_trial, 30)
-        assert promo_trial.trial_days == 30
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [:passthrough],
+         [
+           update_subscription: fn stripe_id, params ->
+             send(self(), {:stripe_update_subscription, stripe_id, params})
+             StripeApiTestResponse.update_subscription_resp(status: "trialing")
+           end
+         ]}
+      ])
 
-        assert_receive {:stripe_update_subscription, "sub_promo_test", params}
-        expected_trial_end = PromoTrial.trial_end_for(promo_trial, 30) |> DateTime.to_unix()
-        assert params.trial_end == expected_trial_end
-        assert params.cancel_at == expected_trial_end - 60
-      end
+      assert {:ok, promo_trial} = PromoTrial.update_trial_days(context.promo_trial, 30)
+      assert promo_trial.trial_days == 30
+
+      assert_receive {:stripe_update_subscription, "sub_promo_test", params}
+      expected_trial_end = PromoTrial.trial_end_for(promo_trial, 30) |> DateTime.to_unix()
+      assert params.trial_end == expected_trial_end
+      assert params.cancel_at == expected_trial_end - 60
     end
 
     test "shortening the trial is applied to Stripe as well", context do
-      with_mock StripeApi, [:passthrough],
-        update_subscription: fn _stripe_id, params ->
-          send(self(), {:stripe_update_subscription, params})
-          StripeApiTestResponse.update_subscription_resp(status: "trialing")
-        end do
-        assert {:ok, promo_trial} = PromoTrial.update_trial_days(context.promo_trial, 3)
-        assert promo_trial.trial_days == 3
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [:passthrough],
+         [
+           update_subscription: fn _stripe_id, params ->
+             send(self(), {:stripe_update_subscription, params})
+             StripeApiTestResponse.update_subscription_resp(status: "trialing")
+           end
+         ]}
+      ])
 
-        assert_receive {:stripe_update_subscription, params}
-        assert params.trial_end == PromoTrial.trial_end_for(promo_trial, 3) |> DateTime.to_unix()
-      end
+      assert {:ok, promo_trial} = PromoTrial.update_trial_days(context.promo_trial, 3)
+      assert promo_trial.trial_days == 3
+
+      assert_receive {:stripe_update_subscription, params}
+      assert params.trial_end == PromoTrial.trial_end_for(promo_trial, 3) |> DateTime.to_unix()
     end
 
     test "a new trial length that already lies in the past is refused", context do
       # Granted 40 days ago - a 10 day trial would have ended 30 days ago.
       promo_trial = insert_promo_trial(context, 60, [context.subscription.id], -40)
 
-      with_mock StripeApi, [:passthrough],
-        update_subscription: fn _stripe_id, _params ->
-          send(self(), :stripe_called)
-          StripeApiTestResponse.update_subscription_resp(status: "trialing")
-        end do
-        assert {:error, error} = PromoTrial.update_trial_days(promo_trial, 10)
-        assert error =~ "Cancel the subscriptions instead"
-        refute_receive :stripe_called
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [:passthrough],
+         [
+           update_subscription: fn _stripe_id, _params ->
+             send(self(), :stripe_called)
+             StripeApiTestResponse.update_subscription_resp(status: "trialing")
+           end
+         ]}
+      ])
 
-        assert Repo.get(PromoTrial, promo_trial.id).trial_days == 60
-      end
+      assert {:error, error} = PromoTrial.update_trial_days(promo_trial, 10)
+      assert error =~ "Cancel the subscriptions instead"
+      refute_receive :stripe_called
+
+      assert Repo.get(PromoTrial, promo_trial.id).trial_days == 60
     end
 
     test "trials that are no longer trialing cannot be changed", context do
@@ -208,16 +218,20 @@ defmodule Sanbase.Billing.PromoTrialTest do
     end
 
     test "cancelling cancels every subscription in Stripe and syncs them", context do
-      with_mock StripeApi, [:passthrough],
-        cancel_subscription_immediately: fn stripe_id, _params ->
-          send(self(), {:stripe_cancel, stripe_id})
-          StripeApiTestResponse.cancel_subscription_immediately_resp(stripe_id: stripe_id)
-        end do
-        assert {:ok, 1} = PromoTrial.cancel_subscriptions(context.promo_trial)
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [:passthrough],
+         [
+           cancel_subscription_immediately: fn stripe_id, _params ->
+             send(self(), {:stripe_cancel, stripe_id})
+             StripeApiTestResponse.cancel_subscription_immediately_resp(stripe_id: stripe_id)
+           end
+         ]}
+      ])
 
-        assert_receive {:stripe_cancel, "sub_promo_test"}
-        assert Repo.get(Sanbase.Billing.Subscription, context.subscription.id).status == :canceled
-      end
+      assert {:ok, 1} = PromoTrial.cancel_subscriptions(context.promo_trial)
+
+      assert_receive {:stripe_cancel, "sub_promo_test"}
+      assert Repo.get(Sanbase.Billing.Subscription, context.subscription.id).status == :canceled
     end
 
     test "cancelling an already cancelled promo trial is a no-op error", context do

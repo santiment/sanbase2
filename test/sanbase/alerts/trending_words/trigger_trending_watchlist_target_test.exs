@@ -1,7 +1,6 @@
 defmodule Sanbase.Alert.TriggerTrendingWordsWatchlistTargetTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.UserList
@@ -53,25 +52,29 @@ defmodule Sanbase.Alert.TriggerTrendingWordsWatchlistTargetTest do
   end
 
   test "evaluate trending words triggers", context do
-    with_mock Sanbase.SocialData.TrendingWords, [:passthrough],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, [%{word: context.p1.ticker, score: 10}] ++ top_words()}
-      end do
-      [triggered] =
-        TrendingWordsTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, [%{word: context.p1.ticker, score: 10}] ++ top_words()}
+         end
+       ]}
+    ])
 
-      assert context.trigger_trending_words.id == triggered.id
+    [triggered] =
+      TrendingWordsTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
 
-      payload =
-        triggered.trigger.settings.payload
-        |> Map.values()
-        |> List.first()
+    assert context.trigger_trending_words.id == triggered.id
 
-      assert payload =~
-               "**#{context.p1.name}** is in the top 10 trending words on crypto social media."
-    end
+    payload =
+      triggered.trigger.settings.payload
+      |> Map.values()
+      |> List.first()
+
+    assert payload =~
+             "**#{context.p1.name}** is in the top 10 trending words on crypto social media."
   end
 
   test "another user cannot create or update an alert on a private watchlist", context do
@@ -118,17 +121,21 @@ defmodule Sanbase.Alert.TriggerTrendingWordsWatchlistTargetTest do
 
     {:ok, _} = UserList.update_user_list(context.user, %{id: watchlist_id, is_public: false})
 
-    with_mock Sanbase.SocialData.TrendingWords, [:passthrough],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, [%{word: context.p1.ticker, score: 10}] ++ top_words()}
-      end do
-      triggered =
-        TrendingWordsTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, [%{word: context.p1.ticker, score: 10}] ++ top_words()}
+         end
+       ]}
+    ])
 
-      assert Enum.map(triggered, & &1.id) == [context.trigger_trending_words.id]
-    end
+    triggered =
+      TrendingWordsTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
+
+    assert Enum.map(triggered, & &1.id) == [context.trigger_trending_words.id]
 
     {:ok, other_trigger} = UserTrigger.by_user_and_id(other_user.id, other_trigger.id)
     refute other_trigger.trigger.is_active

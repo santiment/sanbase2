@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
   use SanbaseWeb.ConnCase, async: false
 
+  import Sanbase.MimicHelpers, only: [called?: 3]
+
   import Mock, only: [assert_called: 1]
   import Sanbase.Factory
   import ExUnit.CaptureLog
@@ -99,43 +101,39 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
     insert(:random_project, market_segments: [market_segment])
     insert(:random_project, market_segments: [market_segment])
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_timeseries_metric(
-          conn,
-          "holders_distribution_0.1_to_1",
-          %{market_segments: [market_segment.name]},
-          from,
-          to,
-          interval,
-          :sum
-        )
-        |> extract_timeseries_data()
-
-      assert result == [
-               %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
-               %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
-             ]
-
-      assert_called(
-        Sanbase.Clickhouse.MetricAdapter.timeseries_data(
-          "holders_distribution_0.1_to_1",
-          %{slug: [:_, :_, :_]},
-          from,
-          to,
-          interval,
-          :_
-        )
-      )
     end)
+
+    result =
+      get_timeseries_metric(
+        conn,
+        "holders_distribution_0.1_to_1",
+        %{market_segments: [market_segment.name]},
+        from,
+        to,
+        interval,
+        :sum
+      )
+      |> extract_timeseries_data()
+
+    assert result == [
+             %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
+             %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
+           ]
+
+    assert called?(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, [
+             "holders_distribution_0.1_to_1",
+             %{slug: [:_, :_, :_]},
+             from,
+             to,
+             interval,
+             :_
+           ])
   end
 
   test "market segments selector with ignored slugs", context do
@@ -146,43 +144,39 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
     _p2 = insert(:random_project, market_segments: [market_segment])
     p3 = insert(:random_project, market_segments: [market_segment])
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_timeseries_metric(
-          conn,
-          "holders_distribution_0.1_to_1",
-          %{market_segments: [market_segment.name], ignored_slugs: [p3.slug]},
-          from,
-          to,
-          interval,
-          :sum
-        )
-        |> extract_timeseries_data()
-
-      assert result == [
-               %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
-               %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
-             ]
-
-      assert_called(
-        Sanbase.Clickhouse.MetricAdapter.timeseries_data(
-          "holders_distribution_0.1_to_1",
-          %{slug: [:_, :_]},
-          from,
-          to,
-          interval,
-          :_
-        )
-      )
     end)
+
+    result =
+      get_timeseries_metric(
+        conn,
+        "holders_distribution_0.1_to_1",
+        %{market_segments: [market_segment.name], ignored_slugs: [p3.slug]},
+        from,
+        to,
+        interval,
+        :sum
+      )
+      |> extract_timeseries_data()
+
+    assert result == [
+             %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
+             %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
+           ]
+
+    assert called?(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, [
+             "holders_distribution_0.1_to_1",
+             %{slug: [:_, :_]},
+             from,
+             to,
+             interval,
+             :_
+           ])
   end
 
   test "returns data for labeled metrics", context do
@@ -223,53 +217,51 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
     %{conn: conn, slug: slug, from: from, to: to, interval: interval} = context
     metric = "daily_active_addresses"
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_timeseries_metric_json(
-          conn,
-          metric,
-          %{slug: slug},
-          from,
-          to,
-          interval,
-          :last,
-          nil
-        )
-
-      %{"data" => %{"getMetric" => %{"timeseriesDataJson" => timeseries_data_json}}} = result
-
-      assert timeseries_data_json == [
-               %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
-               %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
-             ]
-
-      result =
-        get_timeseries_metric_json(
-          conn,
-          metric,
-          %{slug: slug},
-          from,
-          to,
-          interval,
-          :last,
-          "{datetime: \"d\", value: \"v\"}"
-        )
-
-      %{"data" => %{"getMetric" => %{"timeseriesDataJson" => timeseries_data_json}}} = result
-
-      assert timeseries_data_json == [
-               %{"v" => 100.0, "d" => "2019-01-01T00:00:00Z"},
-               %{"v" => 200.0, "d" => "2019-01-02T00:00:00Z"}
-             ]
     end)
+
+    result =
+      get_timeseries_metric_json(
+        conn,
+        metric,
+        %{slug: slug},
+        from,
+        to,
+        interval,
+        :last,
+        nil
+      )
+
+    %{"data" => %{"getMetric" => %{"timeseriesDataJson" => timeseries_data_json}}} = result
+
+    assert timeseries_data_json == [
+             %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
+             %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
+           ]
+
+    result =
+      get_timeseries_metric_json(
+        conn,
+        metric,
+        %{slug: slug},
+        from,
+        to,
+        interval,
+        :last,
+        "{datetime: \"d\", value: \"v\"}"
+      )
+
+    %{"data" => %{"getMetric" => %{"timeseriesDataJson" => timeseries_data_json}}} = result
+
+    assert timeseries_data_json == [
+             %{"v" => 100.0, "d" => "2019-01-01T00:00:00Z"},
+             %{"v" => 200.0, "d" => "2019-01-02T00:00:00Z"}
+           ]
   end
 
   test "returns data for an available metric", context do
@@ -277,32 +269,30 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
     metric = "daily_active_addresses"
     {:ok, %{default_aggregation: aggregation}} = Metric.metadata(metric)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_timeseries_metric(
-          conn,
-          metric,
-          %{slug: slug},
-          from,
-          to,
-          interval,
-          aggregation
-        )
-        |> extract_timeseries_data()
-
-      assert result == [
-               %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
-               %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
-             ]
     end)
+
+    result =
+      get_timeseries_metric(
+        conn,
+        metric,
+        %{slug: slug},
+        from,
+        to,
+        interval,
+        aggregation
+      )
+      |> extract_timeseries_data()
+
+    assert result == [
+             %{"value" => 100.0, "datetime" => "2019-01-01T00:00:00Z"},
+             %{"value" => 200.0, "datetime" => "2019-01-02T00:00:00Z"}
+           ]
   end
 
   test "returns data for all available metrics", context do
@@ -347,35 +337,33 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
     {:ok, %{available_aggregations: aggregations}} = Metric.metadata(metric)
     aggregations = aggregations -- [:ohlc]
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z]},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z]}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        for aggregation <- aggregations do
-          get_timeseries_metric(
-            conn,
-            metric,
-            %{slug: slug},
-            from,
-            to,
-            interval,
-            aggregation
-          )
-          |> extract_timeseries_data()
-        end
-
-      # Assert that all results are lists where we have a map with values
-      assert Enum.all?(
-               result,
-               &match?([%{"datetime" => _, "value" => _} | _], &1)
-             )
     end)
+
+    result =
+      for aggregation <- aggregations do
+        get_timeseries_metric(
+          conn,
+          metric,
+          %{slug: slug},
+          from,
+          to,
+          interval,
+          aggregation
+        )
+        |> extract_timeseries_data()
+      end
+
+    # Assert that all results are lists where we have a map with values
+    assert Enum.all?(
+             result,
+             &match?([%{"datetime" => _, "value" => _} | _], &1)
+           )
   end
 
   test "returns error for unavailable aggregations", context do

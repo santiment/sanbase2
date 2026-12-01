@@ -1,11 +1,10 @@
 defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   @moduletag capture_log: true
 
   @async_timeout 5_000
 
-  import Mock
   import Phoenix.LiveViewTest
   import Sanbase.Factory
 
@@ -172,37 +171,37 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
     {_admin, conn} = sign_in(:role_admin_panel_viewer)
     user = insert(:user, email: "boss@acme.com")
 
-    with_mocks [detail_mock(user)] do
-      view = open_page(conn, user)
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-      assert has_element?(view, "#client-title", "boss@acme.com")
-      assert has_element?(view, "#client-summary", "$300")
-      assert has_element?(view, "#client-summary", "$600")
-      assert has_element?(view, "#client-summary", "Business email")
-      assert has_element?(view, "#failed-payment")
-      refute has_element?(view, "#unpaid-invoice")
-      assert has_element?(view, ~s(#client-summary a[title="ACV formula"]))
+    view = open_page(conn, user)
 
-      assert has_element?(
-               view,
-               ~s(a#stripe-customer[href="https://dashboard.stripe.com/customers/cus_detail"][target="_blank"][rel="noopener noreferrer"]),
-               "cus_detail"
-             )
+    assert has_element?(view, "#client-title", "boss@acme.com")
+    assert has_element?(view, "#client-summary", "$300")
+    assert has_element?(view, "#client-summary", "$600")
+    assert has_element?(view, "#client-summary", "Business email")
+    assert has_element?(view, "#failed-payment")
+    refute has_element?(view, "#unpaid-invoice")
+    assert has_element?(view, ~s(#client-summary a[title="ACV formula"]))
 
-      assert has_element?(view, "#last-active", "2026-10-19 12:00")
-      assert has_element?(view, "#last-active .badge", "API")
-      assert has_element?(view, "#last-active", "web: 2026-10-10 09:00")
+    assert has_element?(
+             view,
+             ~s(a#stripe-customer[href="https://dashboard.stripe.com/customers/cus_detail"][target="_blank"][rel="noopener noreferrer"]),
+             "cus_detail"
+           )
 
-      assert has_element?(
-               view,
-               ~s(#invoice-in_detail_1 a[href="https://dashboard.stripe.com/invoices/in_detail_1"]),
-               "SAN-1001"
-             )
+    assert has_element?(view, "#last-active", "2026-10-19 12:00")
+    assert has_element?(view, "#last-active .badge", "API")
+    assert has_element?(view, "#last-active", "web: 2026-10-10 09:00")
 
-      assert has_element?(view, "#invoice-in_detail_1", "$300.00")
-      assert has_element?(view, "#invoice-in_detail_1", "Crypto")
-      assert has_element?(view, "#invoice-in_detail_1", "2026-03-01 - 2027-03-01")
-    end
+    assert has_element?(
+             view,
+             ~s(#invoice-in_detail_1 a[href="https://dashboard.stripe.com/invoices/in_detail_1"]),
+             "SAN-1001"
+           )
+
+    assert has_element?(view, "#invoice-in_detail_1", "$300.00")
+    assert has_element?(view, "#invoice-in_detail_1", "Crypto")
+    assert has_element?(view, "#invoice-in_detail_1", "2026-03-01 - 2027-03-01")
   end
 
   test "shows what the client does with the product, with a brief for the call" do
@@ -223,48 +222,48 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
       upsell_reason: nil
     }
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       detail_mock(user, %{plan_limit: plan_limit}),
       usage_mock(@api, @web, @creations)
-    ] do
-      view = open_page(conn, user)
+    ])
 
-      # The brief: a client at risk gets it highlighted.
-      assert has_element?(view, "#usage-brief.border-warning")
-      assert has_element?(view, "#usage-brief", "Active on 4 of the last 30 days, was 12.")
-      assert has_element?(view, "#usage-brief", "API calls down 85%")
-      assert has_element?(view, "#usage-brief", "Stopped calling exchange_inflow")
-      assert has_element?(view, "#usage-brief", "Has built 3 active alert(s), 2 watchlist(s).")
-      refute has_element?(view, "#usage-partial")
+    view = open_page(conn, user)
 
-      assert has_element?(view, "#plan-limit", "600,000 calls a month")
-      refute has_element?(view, "#upsell-badge")
+    # The brief: a client at risk gets it highlighted.
+    assert has_element?(view, "#usage-brief.border-warning")
+    assert has_element?(view, "#usage-brief", "Active on 4 of the last 30 days, was 12.")
+    assert has_element?(view, "#usage-brief", "API calls down 85%")
+    assert has_element?(view, "#usage-brief", "Stopped calling exchange_inflow")
+    assert has_element?(view, "#usage-brief", "Has built 3 active alert(s), 2 watchlist(s).")
+    refute has_element?(view, "#usage-partial")
 
-      assert has_element?(view, "#stopped-queries", "exchange_inflow")
-      assert has_element?(view, "#api-queries", "mvrv_usd")
-      assert has_element?(view, "#api-queries", "-63%")
-      assert has_element?(view, "#api-assets", "bitcoin")
-      assert has_element?(view, "#api-connections", "Python 100%")
+    assert has_element?(view, "#plan-limit", "600,000 calls a month")
+    refute has_element?(view, "#upsell-badge")
 
-      assert has_element?(view, "#web-areas", "Charts")
-      assert has_element?(view, "#sql-runs", "3")
-      assert has_element?(view, "#creation-alerts", "3 on, last fired 2026-11-20 08:00")
-      assert has_element?(view, "#creation-watchlists", "2")
-    end
+    assert has_element?(view, "#stopped-queries", "exchange_inflow")
+    assert has_element?(view, "#api-queries", "mvrv_usd")
+    assert has_element?(view, "#api-queries", "-63%")
+    assert has_element?(view, "#api-assets", "bitcoin")
+    assert has_element?(view, "#api-connections", "Python 100%")
+
+    assert has_element?(view, "#web-areas", "Charts")
+    assert has_element?(view, "#sql-runs", "3")
+    assert has_element?(view, "#creation-alerts", "3 on, last fired 2026-11-20 08:00")
+    assert has_element?(view, "#creation-watchlists", "2")
   end
 
   test "a usage source that failed is said so, and the rest still shows" do
     {_admin, conn} = sign_in(:role_admin_panel_viewer)
     user = insert(:user, email: "boss@acme.com")
 
-    with_mocks [detail_mock(user), usage_mock(:error, @web, @creations)] do
-      view = open_page(conn, user)
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user), usage_mock(:error, @web, @creations)])
 
-      assert has_element?(view, "#usage-partial")
-      assert has_element?(view, "#api-usage", "could not be read")
-      assert has_element?(view, "#web-areas", "Charts")
-      refute has_element?(view, "#plan-limit")
-    end
+    view = open_page(conn, user)
+
+    assert has_element?(view, "#usage-partial")
+    assert has_element?(view, "#api-usage", "could not be read")
+    assert has_element?(view, "#web-areas", "Charts")
+    refute has_element?(view, "#plan-limit")
   end
 
   test "an unpaid invoice is not a failed payment; no customer id, no Stripe link" do
@@ -273,13 +272,13 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
 
     attrs = %{failed_payment?: false, unpaid_invoice?: true, stripe_customer_id: nil}
 
-    with_mocks [detail_mock(user, attrs)] do
-      view = open_page(conn, user)
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user, attrs)])
 
-      assert has_element?(view, "#unpaid-invoice", "unpaid invoice")
-      refute has_element?(view, "#failed-payment")
-      refute has_element?(view, "#stripe-customer")
-    end
+    view = open_page(conn, user)
+
+    assert has_element?(view, "#unpaid-invoice", "unpaid invoice")
+    refute has_element?(view, "#failed-payment")
+    refute has_element?(view, "#stripe-customer")
   end
 
   test "highlights a renewal within 30 days only on a renewal interval" do
@@ -287,45 +286,45 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
     user = insert(:user)
     soon = Date.add(Date.utc_today(), 5)
 
-    with_mocks [detail_mock(user, %{interval: "year", renewal_date: soon})] do
-      view = open_page(conn, user)
-      assert has_element?(view, "#renewal-date.text-warning")
-      assert has_element?(view, "#renewal-soon")
-    end
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user, %{interval: "year", renewal_date: soon})])
 
-    with_mocks [detail_mock(user, %{interval: "month", renewal_date: soon})] do
-      view = open_page(conn, user)
-      assert has_element?(view, "#renewal-date", Date.to_iso8601(soon))
-      refute has_element?(view, "#renewal-date.text-warning")
-      refute has_element?(view, "#renewal-soon")
-    end
+    view = open_page(conn, user)
+    assert has_element?(view, "#renewal-date.text-warning")
+    assert has_element?(view, "#renewal-soon")
+
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user, %{interval: "month", renewal_date: soon})])
+
+    view = open_page(conn, user)
+    assert has_element?(view, "#renewal-date", Date.to_iso8601(soon))
+    refute has_element?(view, "#renewal-date.text-warning")
+    refute has_element?(view, "#renewal-soon")
   end
 
   test "the formula notes start collapsed and an asterisk opens them" do
     {_admin, conn} = sign_in(:role_admin_panel_viewer)
     user = insert(:user)
 
-    with_mocks [detail_mock(user)] do
-      view = open_page(conn, user)
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-      refute has_element?(view, "#formula-notes[open]")
+    view = open_page(conn, user)
 
-      view |> element(~s(#client-summary a[href="#formula-acv"])) |> render_click()
-      assert has_element?(view, "#formula-notes[open]")
-      assert has_element?(view, "#formula-acv", "ACV formula")
-    end
+    refute has_element?(view, "#formula-notes[open]")
+
+    view |> element(~s(#client-summary a[href="#formula-acv"])) |> render_click()
+    assert has_element?(view, "#formula-notes[open]")
+    assert has_element?(view, "#formula-acv", "ACV formula")
   end
 
   test "says so when the user is not a business client today" do
     {_admin, conn} = sign_in(:role_admin_panel_viewer)
     user = insert(:user)
 
-    with_mocks [detail_mock(user, %{}, client?: false)] do
-      view = open_page(conn, user)
+    Sanbase.MimicHelpers.stub_mocks([detail_mock(user, %{}, client?: false)])
 
-      assert has_element?(view, "#not-a-client")
-      refute has_element?(view, "#client-summary")
-    end
+    view = open_page(conn, user)
+
+    assert has_element?(view, "#not-a-client")
+    refute has_element?(view, "#client-summary")
   end
 
   describe "log entries" do
@@ -333,59 +332,59 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
       {admin, conn} = sign_in(:role_admin_panel_editor)
       user = insert(:user)
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        # The Log link of the client list lands here.
-        assert has_element?(view, "#add-entry-panel #entry-form")
-        assert has_element?(view, "#log-entries-empty")
+      view = open_page(conn, user)
 
-        view
-        |> form("#entry-form", %{
-          "entry" => %{"type" => "Complaint", "severity" => "at_risk", "note" => "Data late"}
-        })
-        |> render_submit()
+      # The Log link of the client list lands here.
+      assert has_element?(view, "#add-entry-panel #entry-form")
+      assert has_element?(view, "#log-entries-empty")
 
-        [entry] = BusinessClients.list_entries(user.id)
-        assert entry.type == "Complaint"
-        assert entry.severity == "at_risk"
-        assert entry.author_id == admin.id
+      view
+      |> form("#entry-form", %{
+        "entry" => %{"type" => "Complaint", "severity" => "at_risk", "note" => "Data late"}
+      })
+      |> render_submit()
 
-        assert has_element?(view, "#entries-#{entry.id}", "Data late")
-        assert has_element?(view, "#entries-#{entry.id}", "At Risk")
+      [entry] = BusinessClients.list_entries(user.id)
+      assert entry.type == "Complaint"
+      assert entry.severity == "at_risk"
+      assert entry.author_id == admin.id
 
-        view |> element("#resolve-entry-#{entry.id}") |> render_click()
+      assert has_element?(view, "#entries-#{entry.id}", "Data late")
+      assert has_element?(view, "#entries-#{entry.id}", "At Risk")
 
-        assert %LogEntry{resolved_at: %DateTime{}, resolved_by_id: resolved_by} =
-                 Repo.get(LogEntry, entry.id)
+      view |> element("#resolve-entry-#{entry.id}") |> render_click()
 
-        assert resolved_by == admin.id
-        refute has_element?(view, "#resolve-entry-#{entry.id}")
-        assert has_element?(view, "#entries-#{entry.id}", admin.email)
-      end
+      assert %LogEntry{resolved_at: %DateTime{}, resolved_by_id: resolved_by} =
+               Repo.get(LogEntry, entry.id)
+
+      assert resolved_by == admin.id
+      refute has_element?(view, "#resolve-entry-#{entry.id}")
+      assert has_element?(view, "#entries-#{entry.id}", admin.email)
     end
 
     test "a type without severity disables the severity and stores none" do
       {_admin, conn} = sign_in(:role_admin_panel_editor)
       user = insert(:user)
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        view
-        |> form("#entry-form", %{"entry" => %{"type" => "Retention action"}})
-        |> render_change()
+      view = open_page(conn, user)
 
-        assert has_element?(view, "#entry_severity[disabled]")
-        assert has_element?(view, "#severity-disabled-hint")
+      view
+      |> form("#entry-form", %{"entry" => %{"type" => "Retention action"}})
+      |> render_change()
 
-        view
-        |> form("#entry-form", %{"entry" => %{"type" => "Retention action", "note" => "Call"}})
-        |> render_submit()
+      assert has_element?(view, "#entry_severity[disabled]")
+      assert has_element?(view, "#severity-disabled-hint")
 
-        assert [%LogEntry{type: "Retention action", severity: "none"}] =
-                 BusinessClients.list_entries(user.id)
-      end
+      view
+      |> form("#entry-form", %{"entry" => %{"type" => "Retention action", "note" => "Call"}})
+      |> render_submit()
+
+      assert [%LogEntry{type: "Retention action", severity: "none"}] =
+               BusinessClients.list_entries(user.id)
     end
 
     test "notes are rendered escaped" do
@@ -398,12 +397,12 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
           "note" => "<script>alert(1)</script>"
         })
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        refute has_element?(view, "#entries-#{entry.id} script")
-        assert render(view) =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
-      end
+      view = open_page(conn, user)
+
+      refute has_element?(view, "#entries-#{entry.id} script")
+      assert render(view) =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
     end
 
     test "a viewer cannot add or resolve entries" do
@@ -416,20 +415,20 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
           "severity" => "high_risk"
         })
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        refute has_element?(view, "#entry-form")
-        refute has_element?(view, "#resolve-entry-#{entry.id}")
+      view = open_page(conn, user)
 
-        render_hook(view, "add_entry", %{"entry" => %{"type" => "Complaint", "note" => "x"}})
-        assert render(view) =~ "Admin Panel Editor role"
+      refute has_element?(view, "#entry-form")
+      refute has_element?(view, "#resolve-entry-#{entry.id}")
 
-        render_hook(view, "resolve_entry", %{"id" => to_string(entry.id)})
+      render_hook(view, "add_entry", %{"entry" => %{"type" => "Complaint", "note" => "x"}})
+      assert render(view) =~ "Admin Panel Editor role"
 
-        assert [%LogEntry{id: id, resolved_at: nil}] = BusinessClients.list_entries(user.id)
-        assert id == entry.id
-      end
+      render_hook(view, "resolve_entry", %{"id" => to_string(entry.id)})
+
+      assert [%LogEntry{id: id, resolved_at: nil}] = BusinessClients.list_entries(user.id)
+      assert id == entry.id
     end
 
     test "an entry of another user cannot be resolved from this page" do
@@ -440,12 +439,12 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
       {:ok, other_entry} =
         BusinessClients.create_entry(other.id, admin.id, %{"type" => "Complaint"})
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        render_hook(view, "resolve_entry", %{"id" => to_string(other_entry.id)})
-        assert is_nil(Repo.get(LogEntry, other_entry.id).resolved_at)
-      end
+      view = open_page(conn, user)
+
+      render_hook(view, "resolve_entry", %{"id" => to_string(other_entry.id)})
+      assert is_nil(Repo.get(LogEntry, other_entry.id).resolved_at)
     end
   end
 
@@ -454,51 +453,53 @@ defmodule SanbaseWeb.Admin.BusinessClientLiveTest do
       {admin, conn} = sign_in(:role_admin_panel_editor)
       user = insert(:user)
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        assert has_element?(view, "#override-panel")
+      view = open_page(conn, user)
 
-        view
-        |> form("#override-form", %{
-          "override" => %{"business" => "false", "note" => "Personal account"}
-        })
-        |> render_submit()
+      assert has_element?(view, "#override-panel")
 
-        assert BusinessClients.overrides() == %{user.id => false}
-        assert has_element?(view, "#override-state", "not business")
-        assert has_element?(view, "#override-state", "Personal account")
-        assert has_element?(view, "#override-state", admin.email)
+      view
+      |> form("#override-form", %{
+        "override" => %{"business" => "false", "note" => "Personal account"}
+      })
+      |> render_submit()
 
-        view |> element("#clear-override") |> render_click()
+      assert BusinessClients.overrides() == %{user.id => false}
+      assert has_element?(view, "#override-state", "not business")
+      assert has_element?(view, "#override-state", "Personal account")
+      assert has_element?(view, "#override-state", admin.email)
 
-        assert BusinessClients.overrides() == %{}
-        assert has_element?(view, "#override-state", "No override")
-      end
+      view |> element("#clear-override") |> render_click()
+
+      assert BusinessClients.overrides() == %{}
+      assert has_element?(view, "#override-state", "No override")
     end
 
     test "a business-plan client has no override control" do
       {_admin, conn} = sign_in(:role_admin_panel_editor)
       user = insert(:user)
 
-      with_mocks [detail_mock(user, %{business_reason: :plan, plan_name: "BUSINESS_PRO"})] do
-        view = open_page(conn, user)
-        refute has_element?(view, "#override-panel")
-      end
+      Sanbase.MimicHelpers.stub_mocks([
+        detail_mock(user, %{business_reason: :plan, plan_name: "BUSINESS_PRO"})
+      ])
+
+      view = open_page(conn, user)
+      refute has_element?(view, "#override-panel")
     end
 
     test "a viewer cannot change the override" do
       {_admin, conn} = sign_in(:role_admin_panel_viewer)
       user = insert(:user)
 
-      with_mocks [detail_mock(user)] do
-        view = open_page(conn, user)
+      Sanbase.MimicHelpers.stub_mocks([detail_mock(user)])
 
-        refute has_element?(view, "#override-form")
+      view = open_page(conn, user)
 
-        render_hook(view, "set_override", %{"override" => %{"business" => "true"}})
-        assert BusinessClients.overrides() == %{}
-      end
+      refute has_element?(view, "#override-form")
+
+      render_hook(view, "set_override", %{"override" => %{"business" => "true"}})
+      assert BusinessClients.overrides() == %{}
     end
   end
 end

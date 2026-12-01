@@ -77,27 +77,31 @@ defmodule Sanbase.Alert.TriggerTrendingWordsSendAtPredefiendTimeTest do
         %Tesla.Env{status: 200, body: "ok"}
     end)
 
-    with_mock Sanbase.SocialData.TrendingWords, [],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, top_words()}
-      end do
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-             end) =~
-               "In total 1/1 trending_words alerts were sent successfully"
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, top_words()}
+         end
+       ]}
+    ])
 
-      user_signal = HistoricalActivity |> Sanbase.Repo.all() |> List.first()
-      assert user_signal.user_id == context.user.id
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+           end) =~
+             "In total 1/1 trending_words alerts were sent successfully"
 
-      payload = user_signal.payload |> Map.values() |> List.first()
-      assert String.contains?(payload, "coinbase")
+    user_signal = HistoricalActivity |> Sanbase.Repo.all() |> List.first()
+    assert user_signal.user_id == context.user.id
 
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    payload = user_signal.payload |> Map.values() |> List.first()
+    assert String.contains?(payload, "coinbase")
 
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-             end) =~ "There were no trending_words alerts triggered"
-    end
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+           end) =~ "There were no trending_words alerts triggered"
   end
 
   test "Non active alerts are filtered", context do
@@ -122,22 +126,26 @@ defmodule Sanbase.Alert.TriggerTrendingWordsSendAtPredefiendTimeTest do
       is_repeating: false
     })
 
-    with_mock Sanbase.SocialData.TrendingWords, [],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, top_words()}
-      end do
-      log =
-        capture_log(fn ->
-          Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-        end)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, top_words()}
+         end
+       ]}
+    ])
 
-      assert log =~
-               "In total 1/1 trending_words alerts were sent successfully"
+    log =
+      capture_log(fn ->
+        Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+      end)
 
-      {:ok, ut} = UserTrigger.by_user_and_id(context.user.id, context.trigger_trending_words.id)
+    assert log =~
+             "In total 1/1 trending_words alerts were sent successfully"
 
-      refute ut.trigger.is_active
-    end
+    {:ok, ut} = UserTrigger.by_user_and_id(context.user.id, context.trigger_trending_words.id)
+
+    refute ut.trigger.is_active
   end
 
   defp top_words() do

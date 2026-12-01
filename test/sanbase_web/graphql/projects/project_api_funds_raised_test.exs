@@ -40,7 +40,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiFundsRaisedTest do
   test "fetch project funds raised", context do
     %{conn: conn, project: project} = context
 
-    Sanbase.Mock.prepare_mock(Sanbase.Price, :last_record_before, fn slug, datetime ->
+    Mimic.stub(Sanbase.Price, :last_record_before, fn slug, datetime ->
       if DateTime.compare(datetime, context.datetime) == :lt do
         case slug do
           "bitcoin" -> {:ok, %{price_usd: 2, price_btc: 0.1, marketcap: 100, volume: 100}}
@@ -55,30 +55,29 @@ defmodule SanbaseWeb.Graphql.ProjectApiFundsRaisedTest do
         end
       end
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = get_funds_raised(conn, project) |> get_in(["data", "projectBySlug"])
 
-      assert result == %{
-               "name" => project.name,
-               "fundsRaisedBtcIcoEndPrice" => 72.5,
-               "fundsRaisedEthIcoEndPrice" => 290.0,
-               "fundsRaisedUsdIcoEndPrice" => 1950.0,
-               "icos" => [
-                 %{
-                   "endDate" => "2017-08-19",
-                   "fundsRaisedBtcIcoEndPrice" => 32.5,
-                   "fundsRaisedEthIcoEndPrice" => 190.0,
-                   "fundsRaisedUsdIcoEndPrice" => 950.0
-                 },
-                 %{
-                   "endDate" => "2017-10-17",
-                   "fundsRaisedEthIcoEndPrice" => 100.0,
-                   "fundsRaisedUsdIcoEndPrice" => 1.0e3,
-                   "fundsRaisedBtcIcoEndPrice" => 40.0
-                 }
-               ]
-             }
-    end)
+    result = get_funds_raised(conn, project) |> get_in(["data", "projectBySlug"])
+
+    assert result == %{
+             "name" => project.name,
+             "fundsRaisedBtcIcoEndPrice" => 72.5,
+             "fundsRaisedEthIcoEndPrice" => 290.0,
+             "fundsRaisedUsdIcoEndPrice" => 1950.0,
+             "icos" => [
+               %{
+                 "endDate" => "2017-08-19",
+                 "fundsRaisedBtcIcoEndPrice" => 32.5,
+                 "fundsRaisedEthIcoEndPrice" => 190.0,
+                 "fundsRaisedUsdIcoEndPrice" => 950.0
+               },
+               %{
+                 "endDate" => "2017-10-17",
+                 "fundsRaisedEthIcoEndPrice" => 100.0,
+                 "fundsRaisedUsdIcoEndPrice" => 1.0e3,
+                 "fundsRaisedBtcIcoEndPrice" => 40.0
+               }
+             ]
+           }
   end
 
   test "no ico does not break query", context do

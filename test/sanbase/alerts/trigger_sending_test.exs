@@ -41,24 +41,22 @@ defmodule Sanbase.Alert.TriggerSendingTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-    Sanbase.Mock.prepare_mock2(
-      &HTTPoison.post/3,
+    Mimic.stub(HTTPoison, :post, fn _, _, _ ->
       {:ok, %HTTPoison.Response{status_code: 200, body: "OK"}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Scheduler.run_alert(MetricTriggerSettings)
-
-      trigger = trigger |> Sanbase.Repo.preload([:user])
-
-      {:ok, user_trigger} = Sanbase.Alert.UserTrigger.by_user_and_id(trigger.user.id, trigger.id)
-
-      last_triggered_dt =
-        user_trigger.trigger.last_triggered
-        |> Map.get(project.slug)
-        |> Sanbase.Utils.DateTime.from_iso8601!()
-
-      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), last_triggered_dt, 60, :seconds)
     end)
+
+    Scheduler.run_alert(MetricTriggerSettings)
+
+    trigger = trigger |> Sanbase.Repo.preload([:user])
+
+    {:ok, user_trigger} = Sanbase.Alert.UserTrigger.by_user_and_id(trigger.user.id, trigger.id)
+
+    last_triggered_dt =
+      user_trigger.trigger.last_triggered
+      |> Map.get(project.slug)
+      |> Sanbase.Utils.DateTime.from_iso8601!()
+
+    assert Sanbase.TestUtils.datetime_close_to(Timex.now(), last_triggered_dt, 60, :seconds)
   end
 
   describe "unsupported notification channel" do
@@ -203,16 +201,14 @@ defmodule Sanbase.Alert.TriggerSendingTest do
 
       plant_webhook_url!(trigger.id, "https://8.8.8.8/hook")
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.post/3,
+      Mimic.stub(HTTPoison, :post, fn _, _, _ ->
         {:ok, %HTTPoison.Response{status_code: 200, body: "OK"}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        Scheduler.run_alert(MetricTriggerSettings)
-
-        {:ok, user_trigger} = UserTrigger.by_user_and_id(user.id, trigger.id)
-        assert user_trigger.trigger.is_active == false
       end)
+
+      Scheduler.run_alert(MetricTriggerSettings)
+
+      {:ok, user_trigger} = UserTrigger.by_user_and_id(user.id, trigger.id)
+      assert user_trigger.trigger.is_active == false
     end
 
     @tag capture_log: true
@@ -235,16 +231,12 @@ defmodule Sanbase.Alert.TriggerSendingTest do
 
       Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Telegram.send_message/2,
-        {:ok, ~s({"result": {}})}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        Scheduler.run_alert(MetricTriggerSettings)
+      Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, ~s({"result": {}})} end)
 
-        {:ok, user_trigger} = UserTrigger.by_user_and_id(user.id, trigger.id)
-        assert user_trigger.trigger.is_active == true
-      end)
+      Scheduler.run_alert(MetricTriggerSettings)
+
+      {:ok, user_trigger} = UserTrigger.by_user_and_id(user.id, trigger.id)
+      assert user_trigger.trigger.is_active == true
     end
 
     @tag capture_log: true
@@ -456,13 +448,11 @@ defmodule Sanbase.Alert.TriggerSendingTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-    Sanbase.Mock.prepare_mock2(
-      &HTTPoison.post/3,
+    Mimic.stub(HTTPoison, :post, fn _, _, _ ->
       {:ok, %HTTPoison.Response{status_code: status_code, body: ""}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Scheduler.run_alert(MetricTriggerSettings)
     end)
+
+    Scheduler.run_alert(MetricTriggerSettings)
   end
 
   describe "stamp_last_triggered/3" do

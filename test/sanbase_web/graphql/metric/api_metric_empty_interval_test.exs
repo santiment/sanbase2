@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ApiMetricEmptyIntervalTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -23,40 +23,36 @@ defmodule SanbaseWeb.Graphql.ApiMetricEmptyIntervalTest do
 
     query = empty_interval_query(context.slug)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.first_datetime/3,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :first_datetime, fn _, _, _ ->
       {:ok, ~U[2015-01-01 00:00:00Z]}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data/6,
-      {:ok, data}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = execute_query(context.conn, query)
-
-      refute Map.has_key?(result, "errors"), "Got errors: #{inspect(result["errors"])}"
-
-      assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
-               %{"datetime" => "2019-01-01T00:00:00Z", "value" => 100.0},
-               %{"datetime" => "2019-01-02T00:00:00Z", "value" => 200.0}
-             ]
     end)
+
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, data}
+    end)
+
+    result = execute_query(context.conn, query)
+
+    refute Map.has_key?(result, "errors"), "Got errors: #{inspect(result["errors"])}"
+
+    assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
+             %{"datetime" => "2019-01-01T00:00:00Z", "value" => 100.0},
+             %{"datetime" => "2019-01-02T00:00:00Z", "value" => 200.0}
+           ]
   end
 
   @tag capture_log: true
   test "a first_datetime error during auto-calibration is returned, not raised", context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.first_datetime/3,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :first_datetime, fn _, _, _ ->
       {:error, "Cannot execute database query."}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = execute_query(context.conn, empty_interval_query(context.slug))
-
-      assert get_in(result, ["data", "getMetric", "timeseriesData"]) == nil
-      assert [%{"message" => message}] = result["errors"]
-      assert message =~ "Cannot execute database query."
-      refute message =~ "no match of right hand side value"
     end)
+
+    result = execute_query(context.conn, empty_interval_query(context.slug))
+
+    assert get_in(result, ["data", "getMetric", "timeseriesData"]) == nil
+    assert [%{"message" => message}] = result["errors"]
+    assert message =~ "Cannot execute database query."
+    refute message =~ "no match of right hand side value"
   end
 
   defp empty_interval_query(slug) do

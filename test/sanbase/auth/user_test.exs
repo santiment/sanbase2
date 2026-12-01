@@ -17,9 +17,7 @@ defmodule Sanbase.Accounts.UserTest do
   setup :verify_on_exit!
 
   test "Delete user and associations" do
-    with_mocks([
-      {Sanbase.KafkaExporter, [:passthrough],
-       [send_data_to_topic_from_current_process: fn _, _ -> :ok end]},
+    Sanbase.MimicHelpers.stub_mocks([
       {StripeApi, [:passthrough],
        [
          create_customer_with_card: fn _, _ ->
@@ -28,7 +26,12 @@ defmodule Sanbase.Accounts.UserTest do
        ]},
       {StripeApi, [:passthrough],
        [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]}
-    ]) do
+    ])
+
+    with_mocks [
+      {Sanbase.KafkaExporter, [:passthrough],
+       [send_data_to_topic_from_current_process: fn _, _ -> :ok end]}
+    ] do
       user = insert(:user, stripe_customer_id: "test")
 
       # UserToken

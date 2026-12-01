@@ -5,9 +5,12 @@ defmodule SanbaseWeb.Graphql.EmailSubscribeApiTest do
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
-  setup_with_mocks([
-    {Sanbase.TemplateMailer, [:passthrough], send: fn _, _, _ -> {:ok, %{"status" => "sent"}} end}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.TemplateMailer, [:passthrough],
+       send: fn _, _, _ -> {:ok, %{"status" => "sent"}} end}
+    ])
+
     {:ok, email: "test@example.com"}
   end
 

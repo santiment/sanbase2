@@ -1,5 +1,5 @@
 defmodule Sanbase.MCP.Knowledge.GetUserAccountToolTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 
@@ -180,14 +180,13 @@ defmodule Sanbase.MCP.Knowledge.GetUserAccountToolTest do
   end
 
   test "a failing section leaves the rest", %{customer: customer, frame: frame} do
-    Sanbase.Mock.prepare_mock(InvoiceMirror, :last_synced_at, fn -> raise "mirror down" end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:ok, result} = call(%{user: customer.id}, frame)
+    Mimic.stub(InvoiceMirror, :last_synced_at, fn -> raise "mirror down" end)
 
-      assert result["invoices"]["error"] =~ "mirror down"
-      assert result["user"]["id"] == customer.id
-      assert is_list(result["subscriptions"])
-      assert is_map(result["api_limits"])
-    end)
+    assert {:ok, result} = call(%{user: customer.id}, frame)
+
+    assert result["invoices"]["error"] =~ "mirror down"
+    assert result["user"]["id"] == customer.id
+    assert is_list(result["subscriptions"])
+    assert is_map(result["api_limits"])
   end
 end

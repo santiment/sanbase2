@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.ProjectApiIsTrendingTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers, only: [execute_query: 3]
 
@@ -12,25 +11,27 @@ defmodule SanbaseWeb.Graphql.ProjectApiIsTrendingTest do
     p4 = insert(:random_project, %{slug: "eos"})
     p5 = insert(:random_project, %{slug: "bitcoin"})
 
-    with_mock Sanbase.SocialData.TrendingWords, [],
-      get_currently_trending_projects: fn _, _ -> {:ok, trending_projects()} end do
-      result =
-        context.conn
-        |> execute_query(all_projects_trending_query(), "allProjects")
-        |> Enum.sort_by(& &1["slug"])
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [get_currently_trending_projects: fn _, _ -> {:ok, trending_projects()} end]}
+    ])
 
-      expected_result =
-        [
-          %{"isTrending" => false, "slug" => p1.slug},
-          %{"isTrending" => false, "slug" => p2.slug},
-          %{"isTrending" => false, "slug" => p3.slug},
-          %{"isTrending" => true, "slug" => p4.slug},
-          %{"isTrending" => true, "slug" => p5.slug}
-        ]
-        |> Enum.sort_by(& &1["slug"])
+    result =
+      context.conn
+      |> execute_query(all_projects_trending_query(), "allProjects")
+      |> Enum.sort_by(& &1["slug"])
 
-      assert result == expected_result
-    end
+    expected_result =
+      [
+        %{"isTrending" => false, "slug" => p1.slug},
+        %{"isTrending" => false, "slug" => p2.slug},
+        %{"isTrending" => false, "slug" => p3.slug},
+        %{"isTrending" => true, "slug" => p4.slug},
+        %{"isTrending" => true, "slug" => p5.slug}
+      ]
+      |> Enum.sort_by(& &1["slug"])
+
+    assert result == expected_result
   end
 
   defp all_projects_trending_query() do

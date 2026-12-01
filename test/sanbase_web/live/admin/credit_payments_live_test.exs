@@ -8,7 +8,6 @@ defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
   # then the test exits while the task still holds a sandbox connection.
   @async_timeout 5_000
 
-  import Mock
   import Phoenix.LiveViewTest
   import Sanbase.Factory
 
@@ -56,19 +55,19 @@ defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
     invoices = [invoice(id: "in_late", number: "SAN-LATE")]
     transactions = [adjustment(description: "wire transfer ref 42")]
 
-    with_mocks [stripe_mock(invoices, transactions)] do
-      {:ok, view, _html} = live(conn, "/admin/credit_payments")
-      html = render_async(view, @async_timeout)
+    Sanbase.MimicHelpers.stub_mocks([stripe_mock(invoices, transactions)])
 
-      refute html =~ "SAN-LATE"
+    {:ok, view, _html} = live(conn, "/admin/credit_payments")
+    html = render_async(view, @async_timeout)
 
-      render_click(view, "resync", %{})
+    refute html =~ "SAN-LATE"
 
-      # The job runs in a task and reports back over PubSub; wait for the page to
-      # show the imported row.
-      assert eventually(fn -> render(view) =~ "SAN-LATE" end)
-      refute render(view) =~ "Never imported:"
-    end
+    render_click(view, "resync", %{})
+
+    # The job runs in a task and reports back over PubSub; wait for the page to
+    # show the imported row.
+    assert eventually(fn -> render(view) =~ "SAN-LATE" end)
+    refute render(view) =~ "Never imported:"
   end
 
   test "looks up one customer's full balance ledger by email", %{conn: conn} do
@@ -82,21 +81,21 @@ defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
         description: "wire transfer, ref 12345"
       )
 
-    with_mocks [stripe_mock([], [transaction])] do
-      {:ok, view, _html} = live(conn, "/admin/credit_payments")
-      render_async(view, @async_timeout)
+    Sanbase.MimicHelpers.stub_mocks([stripe_mock([], [transaction])])
 
-      html =
-        view
-        |> form("#lookup-form", %{"identifier" => user.email})
-        |> render_submit()
+    {:ok, view, _html} = live(conn, "/admin/credit_payments")
+    render_async(view, @async_timeout)
 
-      html = render_async(view, @async_timeout) || html
+    html =
+      view
+      |> form("#lookup-form", %{"identifier" => user.email})
+      |> render_submit()
 
-      assert html =~ "wire transfer, ref 12345"
-      assert html =~ "$500.00"
-      assert html =~ "Wire / bank"
-    end
+    html = render_async(view, @async_timeout) || html
+
+    assert html =~ "wire transfer, ref 12345"
+    assert html =~ "$500.00"
+    assert html =~ "Wire / bank"
   end
 
   test "reports a user without a stripe customer id instead of failing", %{conn: conn} do
@@ -147,17 +146,17 @@ defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
     user = insert(:user, stripe_customer_id: "cus_lookup")
     transaction = adjustment(customer: "cus_lookup", description: "wire transfer ref 42")
 
-    with_mocks [stripe_mock([], [transaction])] do
-      {:ok, view, _html} = live(conn, "/admin/credit_payments")
-      render_async(view, @async_timeout)
+    Sanbase.MimicHelpers.stub_mocks([stripe_mock([], [transaction])])
 
-      for identifier <- [to_string(user.id), "cus_lookup"] do
-        view
-        |> form("#lookup-form", %{"identifier" => identifier})
-        |> render_submit()
+    {:ok, view, _html} = live(conn, "/admin/credit_payments")
+    render_async(view, @async_timeout)
 
-        assert render_async(view, @async_timeout) =~ "wire transfer ref 42"
-      end
+    for identifier <- [to_string(user.id), "cus_lookup"] do
+      view
+      |> form("#lookup-form", %{"identifier" => identifier})
+      |> render_submit()
+
+      assert render_async(view, @async_timeout) =~ "wire transfer ref 42"
     end
   end
 
@@ -282,9 +281,9 @@ defmodule SanbaseWeb.Admin.CreditPaymentsLiveTest do
     from = Keyword.get(opts, :from, Date.add(today, -365))
     to = Keyword.get(opts, :to, today)
 
-    with_mocks [stripe_mock(invoices, transactions)] do
-      {:ok, _summary} = Sanbase.Billing.CreditPayments.Sync.sync_range(from, to)
-    end
+    Sanbase.MimicHelpers.stub_mocks([stripe_mock(invoices, transactions)])
+
+    {:ok, _summary} = Sanbase.Billing.CreditPayments.Sync.sync_range(from, to)
   end
 
   test "filters the invoices by source and by free text", %{conn: conn} do

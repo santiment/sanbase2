@@ -7,9 +7,11 @@ defmodule SanbaseWeb.Graphql.PrivacyPolicyAccessTest do
   import SanbaseWeb.Graphql.TestHelpers
   import Mock
 
-  setup_with_mocks([
-    {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
+    ])
+
     user =
       %User{salt: User.generate_salt()}
       |> Repo.insert!()

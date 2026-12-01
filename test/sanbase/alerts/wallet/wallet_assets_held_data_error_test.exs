@@ -14,26 +14,20 @@ defmodule Sanbase.Alert.WalletAssetsHeldDataErrorTest do
 
   @tag capture_log: true
   test "get_data/1 returns an error when the assets held query fails" do
-    Sanbase.Mock.prepare_mock2(
-      &HistoricalBalance.assets_held_by_address/1,
-      {:error, @error_msg}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:error, _} = WalletAssetsHeldTriggerSettings.get_data(settings([@address]))
-    end)
+    Mimic.stub(HistoricalBalance, :assets_held_by_address, fn _ -> {:error, @error_msg} end)
+
+    assert {:error, _} = WalletAssetsHeldTriggerSettings.get_data(settings([@address]))
   end
 
   test "get_data/1 returns the held slugs in the order of the addresses" do
     addresses = [@address, "0x1111111111111111111111111111111111111111"]
 
-    Sanbase.Mock.prepare_mock2(
-      &HistoricalBalance.assets_held_by_address/1,
+    Mimic.stub(HistoricalBalance, :assets_held_by_address, fn _ ->
       {:ok, [%{slug: "ethereum", balance: 1.0}, %{slug: "santiment", balance: 2.0}]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:ok, data} = WalletAssetsHeldTriggerSettings.get_data(settings(addresses))
-      assert data == Enum.map(addresses, &{&1, ["ethereum", "santiment"]})
     end)
+
+    assert {:ok, data} = WalletAssetsHeldTriggerSettings.get_data(settings(addresses))
+    assert data == Enum.map(addresses, &{&1, ["ethereum", "santiment"]})
   end
 
   defp settings(addresses) do

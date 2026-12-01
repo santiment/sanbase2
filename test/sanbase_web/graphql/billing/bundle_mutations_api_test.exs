@@ -12,7 +12,6 @@ defmodule SanbaseWeb.Graphql.BundleMutationsApiTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Ecto.Query
-  import Mock
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
@@ -76,45 +75,45 @@ defmodule SanbaseWeb.Graphql.BundleMutationsApiTest do
 
   describe "currentUser.subscriptions.bundle" do
     test "describes the bundle: packages, add-on, items and allowance", %{conn: conn} do
-      with_mocks stripe_mocks() do
-        subscription =
-          execute_mutation(
-            conn,
-            subscribe_mutation(["market", "social"], "MONTH"),
-            "subscribeBundle"
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        id = String.to_integer(subscription["id"])
+      subscription =
+        execute_mutation(
+          conn,
+          subscribe_mutation(["market", "social"], "MONTH"),
+          "subscribeBundle"
+        )
 
-        _ =
-          execute_mutation(
-            conn,
-            item_mutation("removeBundleItem", id, "social"),
-            "removeBundleItem"
-          )
+      id = String.to_integer(subscription["id"])
 
-        [sub] = execute_query(conn, subscriptions_query(), "currentUser")["subscriptions"]
+      _ =
+        execute_mutation(
+          conn,
+          item_mutation("removeBundleItem", id, "social"),
+          "removeBundleItem"
+        )
 
-        assert sub["plan"]["name"] == "BUNDLE"
-        bundle = sub["bundle"]
+      [sub] = execute_query(conn, subscriptions_query(), "currentUser")["subscriptions"]
 
-        # `social` is leaving at the period end but still works now, so it stays in
-        # the current-period package list and its item carries the removal date.
-        assert Enum.sort(bundle["packages"]) == ["market", "social"]
-        assert bundle["apiCallsAddon"] == nil
-        assert bundle["apiCallLimits"]["month"] == 50_000
-        assert is_integer(bundle["apiCallLimits"]["hour"])
-        assert bundle["realtimeDataCutOffInDays"] == 0
+      assert sub["plan"]["name"] == "BUNDLE"
+      bundle = sub["bundle"]
 
-        items = Enum.sort_by(bundle["items"], & &1["sku"])
-        assert Enum.map(items, & &1["sku"]) == ["market", "social"]
-        assert Enum.all?(items, &(&1["type"] == "PACKAGE" and &1["quantity"] == 1))
-        assert Enum.all?(items, &(&1["amount"] == 35_000 and &1["currency"] == "USD"))
+      # `social` is leaving at the period end but still works now, so it stays in
+      # the current-period package list and its item carries the removal date.
+      assert Enum.sort(bundle["packages"]) == ["market", "social"]
+      assert bundle["apiCallsAddon"] == nil
+      assert bundle["apiCallLimits"]["month"] == 50_000
+      assert is_integer(bundle["apiCallLimits"]["hour"])
+      assert bundle["realtimeDataCutOffInDays"] == 0
 
-        [market, social] = items
-        assert market["removeAt"] == nil
-        assert social["removeAt"] != nil
-      end
+      items = Enum.sort_by(bundle["items"], & &1["sku"])
+      assert Enum.map(items, & &1["sku"]) == ["market", "social"]
+      assert Enum.all?(items, &(&1["type"] == "PACKAGE" and &1["quantity"] == 1))
+      assert Enum.all?(items, &(&1["amount"] == 35_000 and &1["currency"] == "USD"))
+
+      [market, social] = items
+      assert market["removeAt"] == nil
+      assert social["removeAt"] != nil
     end
 
     test "is null for a subscription that is not a bundle", %{conn: conn, user: user} do
@@ -162,106 +161,106 @@ defmodule SanbaseWeb.Graphql.BundleMutationsApiTest do
     end
 
     test "buys a bundle and returns the subscription", %{conn: conn} do
-      with_mocks stripe_mocks() do
-        result =
-          execute_mutation(conn, subscribe_mutation(["market"], "MONTH"), "subscribeBundle")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert result["status"] == "ACTIVE"
-        assert result["plan"]["name"] == "BUNDLE"
-        assert result["plan"]["interval"] == "month"
-      end
+      result =
+        execute_mutation(conn, subscribe_mutation(["market"], "MONTH"), "subscribeBundle")
+
+      assert result["status"] == "ACTIVE"
+      assert result["plan"]["name"] == "BUNDLE"
+      assert result["plan"]["interval"] == "month"
     end
 
     test "reports an unknown package as a message", %{conn: conn} do
-      with_mocks stripe_mocks() do
-        error =
-          execute_mutation_with_error(conn, subscribe_mutation(["not_a_package"], "MONTH"))
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert error =~ "is not sellable"
-      end
+      error =
+        execute_mutation_with_error(conn, subscribe_mutation(["not_a_package"], "MONTH"))
+
+      assert error =~ "is not sellable"
     end
   end
 
   describe "managing an existing bundle" do
     setup %{conn: conn} do
-      with_mocks stripe_mocks() do
-        subscription =
-          execute_mutation(
-            conn,
-            subscribe_mutation(["market", "social"], "MONTH"),
-            "subscribeBundle"
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        %{subscription_id: String.to_integer(subscription["id"])}
-      end
+      subscription =
+        execute_mutation(
+          conn,
+          subscribe_mutation(["market", "social"], "MONTH"),
+          "subscribeBundle"
+        )
+
+      %{subscription_id: String.to_integer(subscription["id"])}
     end
 
     test "addBundleItem adds a package", %{conn: conn, subscription_id: id} do
-      with_mocks stripe_mocks() do
-        result =
-          execute_mutation(
-            conn,
-            item_mutation("addBundleItem", id, "development"),
-            "addBundleItem"
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert result["id"] == to_string(id)
-        assert "development" in Enum.map(Item.by_subscription(id), & &1.sku)
-      end
+      result =
+        execute_mutation(
+          conn,
+          item_mutation("addBundleItem", id, "development"),
+          "addBundleItem"
+        )
+
+      assert result["id"] == to_string(id)
+      assert "development" in Enum.map(Item.by_subscription(id), & &1.sku)
     end
 
     test "removeBundleItem schedules a package for removal", %{conn: conn, subscription_id: id} do
-      with_mocks stripe_mocks() do
-        _result =
-          execute_mutation(
-            conn,
-            item_mutation("removeBundleItem", id, "social"),
-            "removeBundleItem"
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        social = Enum.find(Item.by_subscription(id), &(&1.sku == "social"))
-        assert social.remove_at != nil
-      end
+      _result =
+        execute_mutation(
+          conn,
+          item_mutation("removeBundleItem", id, "social"),
+          "removeBundleItem"
+        )
+
+      social = Enum.find(Item.by_subscription(id), &(&1.sku == "social"))
+      assert social.remove_at != nil
     end
 
     test "switchBundleInterval moves the plan", %{conn: conn, subscription_id: id} do
-      with_mocks stripe_mocks() do
-        result =
-          execute_mutation(
-            conn,
-            """
-            mutation {
-              switchBundleInterval(subscriptionId: #{id}) {
-                id
-                plan { name interval }
-              }
-            }
-            """,
-            "switchBundleInterval"
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert result["plan"]["interval"] == "year"
-      end
+      result =
+        execute_mutation(
+          conn,
+          """
+          mutation {
+            switchBundleInterval(subscriptionId: #{id}) {
+              id
+              plan { name interval }
+            }
+          }
+          """,
+          "switchBundleInterval"
+        )
+
+      assert result["plan"]["interval"] == "year"
     end
 
     test "cancelBundleSubscription schedules cancellation", %{conn: conn, subscription_id: id} do
-      with_mocks stripe_mocks() do
-        result =
-          execute_mutation(
-            conn,
-            """
-            mutation {
-              cancelBundleSubscription(subscriptionId: #{id}) {
-                isScheduledForCancellation
-                scheduledForCancellationAt
-              }
-            }
-            """,
-            "cancelBundleSubscription"
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert result["isScheduledForCancellation"] == true
-      end
+      result =
+        execute_mutation(
+          conn,
+          """
+          mutation {
+            cancelBundleSubscription(subscriptionId: #{id}) {
+              isScheduledForCancellation
+              scheduledForCancellationAt
+            }
+          }
+          """,
+          "cancelBundleSubscription"
+        )
+
+      assert result["isScheduledForCancellation"] == true
     end
 
     test "another account cannot manage the subscription", %{subscription_id: id} do
@@ -269,15 +268,15 @@ defmodule SanbaseWeb.Graphql.BundleMutationsApiTest do
       {:ok, _} = UserRole.create(other.id, Role.san_team_role_id())
       other_conn = setup_jwt_auth(build_conn(), other)
 
-      with_mocks stripe_mocks() do
-        error =
-          execute_mutation_with_error(
-            other_conn,
-            item_mutation("addBundleItem", id, "development")
-          )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert error =~ "does not belong to the user"
-      end
+      error =
+        execute_mutation_with_error(
+          other_conn,
+          item_mutation("addBundleItem", id, "development")
+        )
+
+      assert error =~ "does not belong to the user"
     end
 
     test "a changeset failure is not reported to the caller verbatim", %{
@@ -286,12 +285,12 @@ defmodule SanbaseWeb.Graphql.BundleMutationsApiTest do
     } do
       # `market` is already on the subscription, so the insert violates the unique
       # index. The caller gets a sentence, not Ecto's error list.
-      with_mocks stripe_mocks() do
-        error = execute_mutation_with_error(conn, item_mutation("addBundleItem", id, "market"))
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        refute error =~ "constraint"
-        refute error =~ "Ecto"
-      end
+      error = execute_mutation_with_error(conn, item_mutation("addBundleItem", id, "market"))
+
+      refute error =~ "constraint"
+      refute error =~ "Ecto"
     end
   end
 

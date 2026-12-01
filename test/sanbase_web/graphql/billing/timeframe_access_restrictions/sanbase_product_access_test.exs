@@ -17,8 +17,6 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
   @product "SANBASE"
 
   setup_all_with_mocks([
-    {Sanbase.Price, [:passthrough], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
-    {Sanbase.Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]},
     {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]},
     {Sanbase.Alert.UserTrigger, [:passthrough],
      [triggers_count_for: fn _ -> @triggers_free_limit_count end]}
@@ -27,6 +25,13 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
   end
 
   setup do
+    # Per test: Mimic stubs belong to the process that sets them, so not setup_all
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.Price, [:passthrough], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
+      {Sanbase.Signal, [:passthrough],
+       [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]}
+    ])
+
     Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
 
     user = insert(:user, metric_access_level: "alpha")
@@ -58,7 +63,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "historyPrice")
 
-      assert_called(Sanbase.Price.timeseries_data(:_, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.Price, :timeseries_data, [:_, from, to, :_])
       assert result != nil
     end
 
@@ -71,7 +76,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getSignal")
 
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -201,7 +207,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "historyPrice")
 
-      assert_called(Sanbase.Price.timeseries_data(:_, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.Price, :timeseries_data, [:_, from, to, :_])
       assert result != nil
     end
 
@@ -214,7 +220,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getSignal")
 
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 

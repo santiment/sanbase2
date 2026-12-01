@@ -32,7 +32,6 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
 
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Accounts.Role
@@ -305,7 +304,7 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
           stripe_id: legacy_stripe_id
         )
 
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            cancel_subscription_with_proration: fn stripe_id ->
@@ -314,13 +313,15 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
              )
            end
          ]}
-      ]) do
-        assert %{canceled: 1, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+      ])
 
-        # With proration, so the customer is credited for the unused part of the
-        # plan Enterprise replaced.
-        assert_called(StripeApi.cancel_subscription_with_proration(legacy_stripe_id))
-      end
+      assert %{canceled: 1, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+
+      # With proration, so the customer is credited for the unused part of the
+      # plan Enterprise replaced.
+      assert Sanbase.MimicHelpers.called?(StripeApi, :cancel_subscription_with_proration, [
+               legacy_stripe_id
+             ])
 
       assert Repo.reload!(legacy).status == :canceled
     end
@@ -349,7 +350,7 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
     test "subscribe refuses before charging anything", %{user: user} do
       # The gate is only worth having if it runs before Stripe does. If it moved
       # below the charge, the customer would be billed $19,999 and then told no.
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            create_customer_with_card: fn _, _ ->
@@ -360,16 +361,16 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
            end,
            create_subscription: fn _ -> {:ok, %Stripe.Subscription{id: "sub_never_created"}} end
          ]}
-      ]) do
-        assert {:error, %Subscription.Error{message: message}} =
-                 Subscription.subscribe(user, enterprise_plan(), "card_token")
+      ])
 
-        assert message == "The Enterprise plan is not available for purchase yet"
+      assert {:error, %Subscription.Error{message: message}} =
+               Subscription.subscribe(user, enterprise_plan(), "card_token")
 
-        assert_not_called(StripeApi.create_customer_with_card(:_, :_))
-        assert_not_called(StripeApi.update_customer_card(:_, :_))
-        assert_not_called(StripeApi.create_subscription(:_))
-      end
+      assert message == "The Enterprise plan is not available for purchase yet"
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_customer_with_card, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :update_customer_card, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
     end
 
     test "a retired legacy plan cannot be bought by plan id", %{user: user} do
@@ -380,13 +381,13 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
       # anyone who knew the id was 105.
       retired = retired_legacy_plan()
 
-      with_mocks(stripe_mocks()) do
-        assert {:error, %Subscription.Error{message: message}} =
-                 Subscription.subscribe(user, retired, "card_token")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert message == "This plan is no longer available for purchase"
-        assert_not_called(StripeApi.create_subscription(:_))
-      end
+      assert {:error, %Subscription.Error{message: message}} =
+               Subscription.subscribe(user, retired, "card_token")
+
+      assert message == "This plan is no longer available for purchase"
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
     end
 
     test "no trial, however new the plan is", %{user: user} do
@@ -396,12 +397,12 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
       # is private and this is where its output actually matters.
       activate_offering()
 
-      with_mocks(stripe_mocks()) do
-        assert {:ok, _} = Subscription.subscribe(user, enterprise_plan(), "card_token")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert_receive {:stripe_subscription_params, params}
-        refute Map.has_key?(params, :trial_end)
-      end
+      assert {:ok, _} = Subscription.subscribe(user, enterprise_plan(), "card_token")
+
+      assert_receive {:stripe_subscription_params, params}
+      refute Map.has_key?(params, :trial_end)
     end
   end
 
@@ -550,7 +551,7 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
           stripe_id: "sub_other_" <> Ecto.UUID.generate()
         )
 
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            cancel_subscription_with_proration: fn stripe_id ->
@@ -559,10 +560,10 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
              )
            end
          ]}
-      ]) do
-        assert %{canceled: 0, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
-        assert_not_called(StripeApi.cancel_subscription_with_proration(:_))
-      end
+      ])
+
+      assert %{canceled: 0, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+      refute Sanbase.MimicHelpers.called?(StripeApi, :cancel_subscription_with_proration, [:_])
 
       assert Repo.reload!(other).status == :active
     end

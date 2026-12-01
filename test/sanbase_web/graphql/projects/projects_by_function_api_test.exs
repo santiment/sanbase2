@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   alias Sanbase.Clickhouse.MetricAdapter
 
@@ -112,18 +112,17 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock2(&MetricAdapter.slugs_by_filter/6, {:ok, [p1.slug]})
-    |> Sanbase.Mock.prepare_mock2(&MetricAdapter.slugs_order/5, {:ok, [p1.slug]})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      error_msg =
-        execute_query(conn, query(function))
-        |> get_in(["errors", Access.at(0), "message"])
+    Mimic.stub(MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ -> {:ok, [p1.slug]} end)
+    Mimic.stub(MetricAdapter, :slugs_order, fn _, _, _, _, _ -> {:ok, [p1.slug]} end)
 
-      assert error_msg =~
-               "The metric 'aily_active_addresses' is not supported, is deprecated or is mistyped"
+    error_msg =
+      execute_query(conn, query(function))
+      |> get_in(["errors", Access.at(0), "message"])
 
-      assert error_msg =~ "Did you mean the timeseries metric 'daily_active_addresses'?"
-    end)
+    assert error_msg =~
+             "The metric 'aily_active_addresses' is not supported, is deprecated or is mistyped"
+
+    assert error_msg =~ "Did you mean the timeseries metric 'daily_active_addresses'?"
   end
 
   test "wrong metric name in filters returns an error", context do
@@ -145,16 +144,15 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock2(&MetricAdapter.slugs_by_filter/6, {:ok, [p1.slug]})
-    |> Sanbase.Mock.prepare_mock2(&MetricAdapter.slugs_order/5, {:ok, [p1.slug]})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      error_msg =
-        execute_query(conn, query(function))
-        |> get_in(["errors", Access.at(0), "message"])
+    Mimic.stub(MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ -> {:ok, [p1.slug]} end)
+    Mimic.stub(MetricAdapter, :slugs_order, fn _, _, _, _, _ -> {:ok, [p1.slug]} end)
 
-      assert error_msg =~ "The metric 'rice_usd' is not supported, is deprecated or is mistyped"
-      assert error_msg =~ "Did you mean the timeseries metric 'price_usd'?"
-    end)
+    error_msg =
+      execute_query(conn, query(function))
+      |> get_in(["errors", Access.at(0), "message"])
+
+    assert error_msg =~ "The metric 'rice_usd' is not supported, is deprecated or is mistyped"
+    assert error_msg =~ "Did you mean the timeseries metric 'price_usd'?"
   end
 
   test "projects by function for selector", context do
@@ -184,28 +182,26 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock2(
-      &MetricAdapter.slugs_by_filter/6,
+    Mimic.stub(MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, [p1.slug, p2.slug, p3.slug, p4.slug]}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &MetricAdapter.slugs_order/5,
-      {:ok, [p1.slug, p2.slug, p3.slug, p4.slug]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        execute_query(conn, query(function))
-        |> get_in(["data", "allProjectsByFunction"])
-
-      projects = result["projects"]
-      stats = result["stats"]
-
-      assert stats == %{"projectsCount" => 4}
-      assert length(projects) == 2
-      slugs = Enum.map(projects, & &1["slug"])
-
-      assert slugs == [p1.slug, p2.slug]
     end)
+
+    Mimic.stub(MetricAdapter, :slugs_order, fn _, _, _, _, _ ->
+      {:ok, [p1.slug, p2.slug, p3.slug, p4.slug]}
+    end)
+
+    result =
+      execute_query(conn, query(function))
+      |> get_in(["data", "allProjectsByFunction"])
+
+    projects = result["projects"]
+    stats = result["stats"]
+
+    assert stats == %{"projectsCount" => 4}
+    assert length(projects) == 2
+    slugs = Enum.map(projects, & &1["slug"])
+
+    assert slugs == [p1.slug, p2.slug]
   end
 
   test "projects by function for selector with filersCombinator OR", context do
@@ -236,24 +232,23 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock(MetricAdapter, :slugs_by_filter, fn
+    Mimic.stub(MetricAdapter, :slugs_by_filter, fn
       "daily_active_addresses", _, _, _, _, _ -> {:ok, [p1.slug, p2.slug, p3.slug]}
       "nvt", _, _, _, _, _ -> {:ok, [p2.slug, p3.slug, p4.slug]}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        execute_query(conn, query(function))
-        |> get_in(["data", "allProjectsByFunction"])
 
-      projects = result["projects"]
-      stats = result["stats"]
+    result =
+      execute_query(conn, query(function))
+      |> get_in(["data", "allProjectsByFunction"])
 
-      assert stats == %{"projectsCount" => 4}
-      assert length(projects) == 4
+    projects = result["projects"]
+    stats = result["stats"]
 
-      slugs = Enum.map(projects, & &1["slug"]) |> Enum.sort()
-      assert slugs == [p1.slug, p2.slug, p3.slug, p4.slug] |> Enum.sort()
-    end)
+    assert stats == %{"projectsCount" => 4}
+    assert length(projects) == 4
+
+    slugs = Enum.map(projects, & &1["slug"]) |> Enum.sort()
+    assert slugs == [p1.slug, p2.slug, p3.slug, p4.slug] |> Enum.sort()
   end
 
   test "empty filter returns all projects", context do

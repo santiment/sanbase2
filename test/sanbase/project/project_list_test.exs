@@ -38,13 +38,11 @@ defmodule Sanbase.ProjectListTest do
 
   describe "no projects" do
     test "currently trending projects" do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.SocialData.TrendingWords.get_currently_trending_words/2,
+      Mimic.stub(Sanbase.SocialData.TrendingWords, :get_currently_trending_words, fn _, _ ->
         {:ok, [%{word: "btc"}]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert Project.List.currently_trending_projects() == []
       end)
+
+      assert Project.List.currently_trending_projects() == []
     end
 
     test "all projects" do
@@ -210,20 +208,18 @@ defmodule Sanbase.ProjectListTest do
       %{hidden_projects: [{_, hidden_project} | _], non_hidden_projects: [{_, project} | _]} =
         context
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.SocialData.TrendingWords.get_currently_trending_words/2,
+      Mimic.stub(Sanbase.SocialData.TrendingWords, :get_currently_trending_words, fn _, _ ->
         {:ok,
          [
            %{word: hidden_project.slug},
            %{word: project.slug}
          ]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        currently_trending_projects = Project.List.currently_trending_projects()
-
-        assert currently_trending_projects |> length() == 1
-        assert currently_trending_projects |> hd() |> Map.get(:slug) == project.slug
       end)
+
+      currently_trending_projects = Project.List.currently_trending_projects()
+
+      assert currently_trending_projects |> length() == 1
+      assert currently_trending_projects |> hd() |> Map.get(:slug) == project.slug
     end
   end
 

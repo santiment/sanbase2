@@ -99,22 +99,18 @@ defmodule SanbaseWeb.AbsintheSocketTest do
       }
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Price.timeseries_data/4, {:ok, rows})
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Price.first_datetime/1,
-      {:ok, ~U[2010-01-01 00:00:00Z]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # HTTP: denied by max_complexity, no data.
-      http_result = http_graphql(query) |> Phoenix.ConnTest.json_response(200)
+    Mimic.stub(Sanbase.Price, :timeseries_data, fn _, _, _, _ -> {:ok, rows} end)
+    Mimic.stub(Sanbase.Price, :first_datetime, fn _ -> {:ok, ~U[2010-01-01 00:00:00Z]} end)
 
-      assert [%{"message" => http_error} | _] = http_result["errors"]
-      assert http_error =~ "too complex"
-      assert http_result["data"] == nil
+    # HTTP: denied by max_complexity, no data.
+    http_result = http_graphql(query) |> Phoenix.ConnTest.json_response(200)
 
-      # Socket: the bypass that used to return the rows is closed.
-      assert_graphql_over_socket_rejected(anonymous_socket())
-    end)
+    assert [%{"message" => http_error} | _] = http_result["errors"]
+    assert http_error =~ "too complex"
+    assert http_result["data"] == nil
+
+    # Socket: the bypass that used to return the rows is closed.
+    assert_graphql_over_socket_rejected(anonymous_socket())
   end
 
   describe "API call accounting" do

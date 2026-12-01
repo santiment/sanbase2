@@ -39,16 +39,15 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Scheduler.run_alert(MetricTriggerSettings)
 
-      assert_receive({:telegram_to_self, message}, 1000)
-      assert message =~ "10,456.00"
-    end)
+    Scheduler.run_alert(MetricTriggerSettings)
+
+    assert_receive({:telegram_to_self, message}, 1000)
+    assert message =~ "10,456.00"
   end
 
   test "human readable numbers above 1,000,000", context do
@@ -67,16 +66,15 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Scheduler.run_alert(MetricTriggerSettings)
 
-      assert_receive({:telegram_to_self, message}, 1000)
-      assert message =~ "9.23 Billion"
-    end)
+    Scheduler.run_alert(MetricTriggerSettings)
+
+    assert_receive({:telegram_to_self, message}, 1000)
+    assert message =~ "9.23 Billion"
   end
 
   test "payload is extended", context do
@@ -95,15 +93,14 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Scheduler.run_alert(MetricTriggerSettings)
-      assert_receive({:telegram_to_self, message}, 1000)
-      assert message =~ SanbaseWeb.Endpoint.show_alert_url(trigger.id)
-    end)
+
+    Scheduler.run_alert(MetricTriggerSettings)
+    assert_receive({:telegram_to_self, message}, 1000)
+    assert message =~ SanbaseWeb.Endpoint.show_alert_url(trigger.id)
   end
 
   test "metric payload details", context do
@@ -123,11 +120,12 @@ defmodule Sanbase.Alert.TriggerPayloadTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
-    |> Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, ~U[2021-01-10 15:00:00Z])
+
+    Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, ~U[2021-01-10 15:00:00Z])
     |> Sanbase.Mock.run_with_mocks(fn ->
       Scheduler.run_alert(MetricTriggerSettings)
 

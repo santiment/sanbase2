@@ -216,10 +216,11 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
   end
 
   describe "Email login" do
-    setup_with_mocks([
-      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]},
-      {Sanbase.Accounts.Turnstile, [], [validate: fn _, _ -> :ok end]}
-    ]) do
+    setup_with_mocks([{Sanbase.Accounts.Turnstile, [], [validate: fn _, _ -> :ok end]}]) do
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]}
+      ])
+
       []
     end
 
@@ -266,7 +267,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       |> email_login(%{email: "john@example.com", subscribe_to_weekly_newsletter: true})
 
       [{_pid, {Sanbase.TemplateMailer, :send, [_, _, %{login_link: login_link}]}, _}] =
-        call_history(Sanbase.TemplateMailer)
+        Sanbase.MimicHelpers.call_history(Sanbase.TemplateMailer)
 
       assert String.starts_with?(
                login_link,
@@ -327,7 +328,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       assert result["success"]
 
       [{_pid, {Sanbase.TemplateMailer, :send, [_, _, %{login_link: login_link}]}, _}] =
-        call_history(Sanbase.TemplateMailer)
+        Sanbase.MimicHelpers.call_history(Sanbase.TemplateMailer)
 
       url = URI.parse(login_link)
       params = URI.decode_query(url.query)

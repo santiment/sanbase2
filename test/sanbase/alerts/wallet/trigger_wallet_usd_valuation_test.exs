@@ -1,7 +1,6 @@
 defmodule Sanbase.Alert.WalletUsdValuationTriggerSettingsTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
   import ExUnit.CaptureLog
 
@@ -47,56 +46,56 @@ defmodule Sanbase.Alert.WalletUsdValuationTriggerSettingsTest do
   end
 
   test "cooldown works for wallet_usd_valuation", _context do
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough], send_message: fn _user, _text -> {:ok, "OK"} end},
       {HistoricalBalance, [:passthrough], usd_value_address_change: fn _, _ -> {:ok, data()} end}
-    ] do
-      log = capture_log(fn -> Scheduler.run_alert(WalletUsdValuationTriggerSettings) end)
-      assert log =~ "In total 2/2 wallet_usd_valuation alerts were sent successfully"
+    ])
 
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    log = capture_log(fn -> Scheduler.run_alert(WalletUsdValuationTriggerSettings) end)
+    assert log =~ "In total 2/2 wallet_usd_valuation alerts were sent successfully"
 
-      assert capture_log(fn -> Scheduler.run_alert(WalletUsdValuationTriggerSettings) end) =~
-               "There were no wallet_usd_valuation alerts triggered"
-    end
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    assert capture_log(fn -> Scheduler.run_alert(WalletUsdValuationTriggerSettings) end) =~
+             "There were no wallet_usd_valuation alerts triggered"
   end
 
   test "some alerts trigger", _context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
          {:ok, "OK"}
        end},
       {HistoricalBalance, [:passthrough], usd_value_address_change: fn _, _ -> {:ok, data()} end}
-    ] do
-      Scheduler.run_alert(WalletUsdValuationTriggerSettings)
+    ])
 
-      # Two alerts fire (amount_down and percent_down). They are evaluated
-      # concurrently via Sanbase.Parallel.map(ordered: false), so the order in
-      # which they reach Telegram is not deterministic. Collect both messages
-      # and assert on the amount_down one regardless of arrival order.
-      assert_receive({:telegram_to_self, message1})
-      assert_receive({:telegram_to_self, message2})
+    Scheduler.run_alert(WalletUsdValuationTriggerSettings)
 
-      amount_down_message =
-        Enum.find([message1, message2], fn message ->
-          message =~ "valuation has decreased by 177.70 Million"
-        end)
+    # Two alerts fire (amount_down and percent_down). They are evaluated
+    # concurrently via Sanbase.Parallel.map(ordered: false), so the order in
+    # which they reach Telegram is not deterministic. Collect both messages
+    # and assert on the amount_down one regardless of arrival order.
+    assert_receive({:telegram_to_self, message1})
+    assert_receive({:telegram_to_self, message2})
 
-      percent_down_message =
-        Enum.find([message1, message2], fn message ->
-          message =~ "valuation has decreased by 8.56%"
-        end)
+    amount_down_message =
+      Enum.find([message1, message2], fn message ->
+        message =~ "valuation has decreased by 177.70 Million"
+      end)
 
-      assert amount_down_message
-      assert amount_down_message =~ "Was: 2.07 Billion\nNow: 1.90 Billion"
+    percent_down_message =
+      Enum.find([message1, message2], fn message ->
+        message =~ "valuation has decreased by 8.56%"
+      end)
 
-      assert percent_down_message
-      assert percent_down_message =~ "Was: 2.07 Billion\nNow: 1.90 Billion"
-    end
+    assert amount_down_message
+    assert amount_down_message =~ "Was: 2.07 Billion\nNow: 1.90 Billion"
+
+    assert percent_down_message
+    assert percent_down_message =~ "Was: 2.07 Billion\nNow: 1.90 Billion"
   end
 
   defp data() do

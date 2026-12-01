@@ -44,29 +44,26 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
     conn = setup_jwt_auth(build_conn(), user)
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :last_datetime_computed_at,
-      fn _metric, _selector, opts ->
-        send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
-        {:ok, ~U[2020-01-01 12:45:40Z]}
-      end
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for {version, expected} <- [{nil, "1.0"}, {"2.1", "2.1"}] do
-        SanbaseWeb.Graphql.Cache.clear_all()
-
-        assert %{"data" => %{"getMetric" => %{"lastDatetimeComputedAt" => _}}} =
-                 get_last_datetime_computed_at(
-                   conn,
-                   "daily_active_addresses",
-                   %{slug: project.slug},
-                   version
-                 )
-
-        assert_receive {:adapter_version, ^expected}
-      end
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :last_datetime_computed_at, fn _metric,
+                                                                                _selector,
+                                                                                opts ->
+      send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
+      {:ok, ~U[2020-01-01 12:45:40Z]}
     end)
+
+    for {version, expected} <- [{nil, "1.0"}, {"2.1", "2.1"}] do
+      SanbaseWeb.Graphql.Cache.clear_all()
+
+      assert %{"data" => %{"getMetric" => %{"lastDatetimeComputedAt" => _}}} =
+               get_last_datetime_computed_at(
+                 conn,
+                 "daily_active_addresses",
+                 %{slug: project.slug},
+                 version
+               )
+
+      assert_receive {:adapter_version, ^expected}
+    end
   end
 
   test "returns error for unavailable metric", context do

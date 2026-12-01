@@ -27,7 +27,6 @@ defmodule Sanbase.Billing.Plan.InstitutionalTest do
 
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Accounts.Role
@@ -276,7 +275,7 @@ defmodule Sanbase.Billing.Plan.InstitutionalTest do
     test "subscribe refuses before charging anything", %{user: user} do
       # The gate is only worth having if it runs before Stripe does. If it moved
       # below the charge, the customer would be billed and then told no.
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            create_customer_with_card: fn _, _ ->
@@ -284,15 +283,15 @@ defmodule Sanbase.Billing.Plan.InstitutionalTest do
            end,
            create_subscription: fn _ -> {:ok, %Stripe.Subscription{id: "sub_never_created"}} end
          ]}
-      ]) do
-        assert {:error, %Subscription.Error{message: message}} =
-                 Subscription.subscribe(user, institutional_plan("month"), "card_token")
+      ])
 
-        assert message == "The Institutional plan is not available for purchase yet"
+      assert {:error, %Subscription.Error{message: message}} =
+               Subscription.subscribe(user, institutional_plan("month"), "card_token")
 
-        assert_not_called(StripeApi.create_customer_with_card(:_, :_))
-        assert_not_called(StripeApi.create_subscription(:_))
-      end
+      assert message == "The Institutional plan is not available for purchase yet"
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_customer_with_card, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
     end
   end
 

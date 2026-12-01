@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ApiMetricHistogramDataTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -29,24 +29,22 @@ defmodule SanbaseWeb.Graphql.ApiMetricHistogramDataTest do
       |> Enum.reject(&String.contains?(&1, "uniswap"))
       |> Enum.random()
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.histogram_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :histogram_data, fn _, _, _, _, _, _ ->
       success_result()
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_histogram_metric(conn, metric, slug, from, to, "1d", 3)
-        |> get_in(["data", "getMetric", "histogramData"])
-
-      assert result == %{
-               "values" => %{
-                 "data" => [
-                   %{"range" => [2.0, 3.0], "value" => 15.0},
-                   %{"range" => [3.0, 4.00], "value" => 22.2}
-                 ]
-               }
-             }
     end)
+
+    result =
+      get_histogram_metric(conn, metric, slug, from, to, "1d", 3)
+      |> get_in(["data", "getMetric", "histogramData"])
+
+    assert result == %{
+             "values" => %{
+               "data" => [
+                 %{"range" => [2.0, 3.0], "value" => 15.0},
+                 %{"range" => [3.0, 4.00], "value" => 22.2}
+               ]
+             }
+           }
   end
 
   test "returns data for all available metrics", context do
@@ -58,26 +56,24 @@ defmodule SanbaseWeb.Graphql.ApiMetricHistogramDataTest do
       |> Enum.shuffle()
       |> Enum.take(100)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.histogram_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :histogram_data, fn _, _, _, _, _, _ ->
       {:ok, [%{range: [2.0, 3.0], value: 15.0}]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        for metric <- metrics do
-          get_histogram_metric(conn, metric, slug, from, to, "1d", 100)
-          |> get_in(["data", "getMetric", "histogramData"])
-        end
-
-      # Assert that all results are lists where we have a map with values
-      assert Enum.all?(
-               result,
-               &match?(
-                 %{"values" => %{"data" => [%{"range" => [2.0, 3.0], "value" => 15.0}]}},
-                 &1
-               )
-             )
     end)
+
+    result =
+      for metric <- metrics do
+        get_histogram_metric(conn, metric, slug, from, to, "1d", 100)
+        |> get_in(["data", "getMetric", "histogramData"])
+      end
+
+    # Assert that all results are lists where we have a map with values
+    assert Enum.all?(
+             result,
+             &match?(
+               %{"values" => %{"data" => [%{"range" => [2.0, 3.0], "value" => 15.0}]}},
+               &1
+             )
+           )
   end
 
   test "returns error for unavailable metrics", context do
@@ -120,24 +116,22 @@ defmodule SanbaseWeb.Graphql.ApiMetricHistogramDataTest do
     %{conn: conn, slug: slug, to: to} = context
     metric = "all_spent_coins_cost"
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.histogram_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :histogram_data, fn _, _, _, _, _, _ ->
       success_result()
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_histogram_metric(conn, metric, slug, nil, to, "47h", 3)
-        |> get_in(["data", "getMetric", "histogramData"])
-
-      assert result == %{
-               "values" => %{
-                 "data" => [
-                   %{"range" => [2.0, 3.0], "value" => 15.0},
-                   %{"range" => [3.0, 4.00], "value" => 22.2}
-                 ]
-               }
-             }
     end)
+
+    result =
+      get_histogram_metric(conn, metric, slug, nil, to, "47h", 3)
+      |> get_in(["data", "getMetric", "histogramData"])
+
+    assert result == %{
+             "values" => %{
+               "data" => [
+                 %{"range" => [2.0, 3.0], "value" => 15.0},
+                 %{"range" => [3.0, 4.00], "value" => 22.2}
+               ]
+             }
+           }
   end
 
   test "histogram metric different except without from datetime - returns proper error",
@@ -145,17 +139,15 @@ defmodule SanbaseWeb.Graphql.ApiMetricHistogramDataTest do
     %{conn: conn, slug: slug, to: to} = context
     metric = "spent_coins_cost"
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.histogram_data/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :histogram_data, fn _, _, _, _, _, _ ->
       success_result()
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      capture_log(fn ->
-        result = get_histogram_metric(conn, metric, slug, nil, to, "1d", 3)
-        error_msg = hd(result["errors"]) |> Map.get("message")
+    end)
 
-        assert error_msg =~ "Missing required `from` argument"
-      end)
+    capture_log(fn ->
+      result = get_histogram_metric(conn, metric, slug, nil, to, "1d", 3)
+      error_msg = hd(result["errors"]) |> Map.get("message")
+
+      assert error_msg =~ "Missing required `from` argument"
     end)
   end
 

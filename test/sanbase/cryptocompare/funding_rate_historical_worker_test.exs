@@ -35,73 +35,72 @@ defmodule Sanbase.Cryptocompare.FundingRateHistoricalWorkerTest do
       limit
     )
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn url, _header, _ops ->
+    Mimic.stub(HTTPoison, :get, fn url, _header, _ops ->
       mocked_url_response(url)
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      FundingRate.HistoricalScheduler.resume()
 
-      assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
-               "#{market}_#{instrument}",
-               to_string(queue)
-             ) == nil
+    FundingRate.HistoricalScheduler.resume()
 
-      # Test that the manually added job above via `add_job/4` is scheduled j
-      assert_enqueued(
-        worker: FundingRate.HistoricalWorker,
-        args: %{
-          market: market,
-          instrument: instrument,
-          timestamp: timestamp,
-          schedule_next_job: true,
-          limit: limit
-        }
-      )
+    assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
+             "#{market}_#{instrument}",
+             to_string(queue)
+           ) == nil
 
-      # There is no such job yet. It will be scheduled when a job executes
-      refute_enqueued(
-        worker: FundingRate.HistoricalWorker,
-        args: %{
-          market: market,
-          instrument: instrument,
-          schedule_next_job: true,
-          timestamp: timestamp - (limit - 1) * 3600,
-          limit: limit
-        }
-      )
+    # Test that the manually added job above via `add_job/4` is scheduled j
+    assert_enqueued(
+      worker: FundingRate.HistoricalWorker,
+      args: %{
+        market: market,
+        instrument: instrument,
+        timestamp: timestamp,
+        schedule_next_job: true,
+        limit: limit
+      }
+    )
 
-      # Drain the queue, synchronously executing all the jobs in the current process
-      assert %{success: 1, failure: 0} =
-               Oban.drain_queue(
-                 FundingRate.HistoricalScheduler.conf_name(),
-                 queue: FundingRate.HistoricalWorker.queue()
-               )
+    # There is no such job yet. It will be scheduled when a job executes
+    refute_enqueued(
+      worker: FundingRate.HistoricalWorker,
+      args: %{
+        market: market,
+        instrument: instrument,
+        schedule_next_job: true,
+        timestamp: timestamp - (limit - 1) * 3600,
+        limit: limit
+      }
+    )
 
-      # Performing a job will enqueue a new one to scrape the data before that
-      assert_enqueued(
-        worker: FundingRate.HistoricalWorker,
-        args: %{
-          limit: limit,
-          market: market,
-          instrument: instrument,
-          schedule_next_job: true,
-          timestamp: timestamp - (limit - 1) * 3600
-        }
-      )
+    # Drain the queue, synchronously executing all the jobs in the current process
+    assert %{success: 1, failure: 0} =
+             Oban.drain_queue(
+               FundingRate.HistoricalScheduler.conf_name(),
+               queue: FundingRate.HistoricalWorker.queue()
+             )
 
-      state = Sanbase.InMemoryKafka.Producer.get_state()
-      topic = state["funding_rate_cryptocompare"]
+    # Performing a job will enqueue a new one to scrape the data before that
+    assert_enqueued(
+      worker: FundingRate.HistoricalWorker,
+      args: %{
+        limit: limit,
+        market: market,
+        instrument: instrument,
+        schedule_next_job: true,
+        timestamp: timestamp - (limit - 1) * 3600
+      }
+    )
 
-      assert length(topic) == limit
-      topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+    state = Sanbase.InMemoryKafka.Producer.get_state()
+    topic = state["funding_rate_cryptocompare"]
 
-      for i <- (limit - 1)..0//-1 do
-        assert {"#{market}_#{instrument}_#{timestamp - i * 3600}",
-                Jason.decode!(
-                  "{\"close\":0.01,\"timestamp\":#{timestamp - i * 3600},\"instrument\":\"#{instrument}\",\"market\":\"binance\",\"contract_currency\":\"ETH\",\"mapped_instrument\":\"ETH-USDT-VANILLA-PERPETUAL\",\"quote_currency\":\"USDT\",\"settlement_currency\":\"USDT\"}"
-                )} in topic
-      end
-    end)
+    assert length(topic) == limit
+    topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+
+    for i <- (limit - 1)..0//-1 do
+      assert {"#{market}_#{instrument}_#{timestamp - i * 3600}",
+              Jason.decode!(
+                "{\"close\":0.01,\"timestamp\":#{timestamp - i * 3600},\"instrument\":\"#{instrument}\",\"market\":\"binance\",\"contract_currency\":\"ETH\",\"mapped_instrument\":\"ETH-USDT-VANILLA-PERPETUAL\",\"quote_currency\":\"USDT\",\"settlement_currency\":\"USDT\"}"
+              )} in topic
+    end
 
     {min_timestamp, max_timestamp} =
       Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
@@ -137,24 +136,23 @@ defmodule Sanbase.Cryptocompare.FundingRateHistoricalWorkerTest do
       )
     end
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn url, _header, _ops ->
+    Mimic.stub(HTTPoison, :get, fn url, _header, _ops ->
       mocked_url_response(url)
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      FundingRate.HistoricalScheduler.resume()
-      # Drain the queue, synchronously executing all the jobs in the current process
-      assert %{success: 11, failure: 0} =
-               Oban.drain_queue(
-                 FundingRate.HistoricalScheduler.conf_name(),
-                 queue: FundingRate.HistoricalWorker.queue()
-               )
 
-      state = Sanbase.InMemoryKafka.Producer.get_state()
-      topic = state["funding_rate_cryptocompare"]
+    FundingRate.HistoricalScheduler.resume()
+    # Drain the queue, synchronously executing all the jobs in the current process
+    assert %{success: 11, failure: 0} =
+             Oban.drain_queue(
+               FundingRate.HistoricalScheduler.conf_name(),
+               queue: FundingRate.HistoricalWorker.queue()
+             )
 
-      # The number of non-overlapped hours is limit + 10
-      assert length(topic) == limit + 10
-    end)
+    state = Sanbase.InMemoryKafka.Producer.get_state()
+    topic = state["funding_rate_cryptocompare"]
+
+    # The number of non-overlapped hours is limit + 10
+    assert length(topic) == limit + 10
 
     FundingRate.HistoricalScheduler.pause()
   end

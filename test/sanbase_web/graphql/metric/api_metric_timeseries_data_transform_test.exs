@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTransformTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -28,29 +28,30 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTransformTest do
       %{datetime: ~U[2019-01-08 00:00:00Z], value: 320.0}
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, data})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_timeseries_metric(
-          conn,
-          "daily_active_addresses",
-          slug,
-          ~U[2019-01-04 00:00:00Z],
-          ~U[2019-01-08 00:00:00Z],
-          "1d",
-          :avg,
-          %{type: "moving_average", moving_average_base: 3}
-        )
-        |> extract_timeseries_data()
-
-      assert result == [
-               %{"datetime" => "2019-01-04T00:00:00Z", "value" => 216.67},
-               %{"datetime" => "2019-01-05T00:00:00Z", "value" => 250.0},
-               %{"datetime" => "2019-01-06T00:00:00Z", "value" => 236.67},
-               %{"datetime" => "2019-01-07T00:00:00Z", "value" => 170.0},
-               %{"datetime" => "2019-01-08T00:00:00Z", "value" => 176.67}
-             ]
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, data}
     end)
+
+    result =
+      get_timeseries_metric(
+        conn,
+        "daily_active_addresses",
+        slug,
+        ~U[2019-01-04 00:00:00Z],
+        ~U[2019-01-08 00:00:00Z],
+        "1d",
+        :avg,
+        %{type: "moving_average", moving_average_base: 3}
+      )
+      |> extract_timeseries_data()
+
+    assert result == [
+             %{"datetime" => "2019-01-04T00:00:00Z", "value" => 216.67},
+             %{"datetime" => "2019-01-05T00:00:00Z", "value" => 250.0},
+             %{"datetime" => "2019-01-06T00:00:00Z", "value" => 236.67},
+             %{"datetime" => "2019-01-07T00:00:00Z", "value" => 170.0},
+             %{"datetime" => "2019-01-08T00:00:00Z", "value" => 176.67}
+           ]
   end
 
   # Private functions

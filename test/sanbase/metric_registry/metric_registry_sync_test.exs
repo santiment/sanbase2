@@ -42,7 +42,10 @@ defmodule Sanbase.MetricRegistrySyncTest do
                 }} =
                  Registry.Sync.sync([m.id], dry_run: true, started_by: "test@santiment.net")
 
-        Process.sleep(1000)
+        # The receiving side applies the sync and confirms it asynchronously
+        assert eventually(fn ->
+                 match?({:ok, %{status: "completed"}}, Registry.Sync.by_uuid(uuid, "outgoing"))
+               end)
 
         # Make sure both the outgoing and the incoming syncs are looking good
         # In test env we have both outgoing and incoming as the sync happens from and to
@@ -339,5 +342,17 @@ defmodule Sanbase.MetricRegistrySyncTest do
                  }
       end)
     end
+  end
+
+  # Polls every 10ms, for up to 5s
+  defp eventually(fun, attempts \\ 500) do
+    Enum.reduce_while(1..attempts, false, fn _, _ ->
+      if fun.() do
+        {:halt, true}
+      else
+        Process.sleep(10)
+        {:cont, false}
+      end
+    end)
   end
 end

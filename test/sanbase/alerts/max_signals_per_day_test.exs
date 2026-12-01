@@ -81,6 +81,7 @@ defmodule Sanbase.Alert.MaxAlertsPerDayTest do
     assert limit_reached_msg =~
              "Your maximum amount of telegram alert notifications per day has been reached"
 
-    refute_receive({:telegram_to_self, _}, 1000)
+    # run_alert sends synchronously, so any third message is already here
+    refute_received({:telegram_to_self, _})
   end
 end

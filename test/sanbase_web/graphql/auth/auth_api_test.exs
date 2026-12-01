@@ -21,11 +21,10 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
   test "expirted JWT is treated as anon", context do
     {:ok, jwt_tokens} =
       SanbaseWeb.Guardian.get_jwt_tokens(context.user, %{
-        access_token_ttl: {0, :seconds},
-        refresh_token_ttl: {0, :seconds}
+        # Expired a minute ago, so the test does not wait for a TTL to lapse
+        access_token_ttl: {-60, :seconds},
+        refresh_token_ttl: {-60, :seconds}
       })
-
-    Process.sleep(1100)
 
     conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)
 

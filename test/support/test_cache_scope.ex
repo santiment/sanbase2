@@ -23,11 +23,13 @@ defmodule Sanbase.TestCacheScope do
   """
 
   @table :__sanbase_test_cache_scopes__
+  @terms :__sanbase_test_cache_scope_terms__
   @scoped_caches [:sanbase_cache, :alerts_evaluator_cache, :graphql_cache]
 
   @doc "Create the registry. Called once from test_helper.exs."
   def init() do
     :ets.new(@table, [:set, :public, :named_table, read_concurrency: true])
+    :ets.new(@terms, [:set, :public, :named_table, read_concurrency: true])
     :ok
   end
 
@@ -39,8 +41,10 @@ defmodule Sanbase.TestCacheScope do
     scope = register(owner)
 
     ExUnit.Callbacks.on_exit(fn ->
-      clear_scope(scope)
+      # Unregister first: anything the test's leftover processes write from now on
+      # lands in the shared scope instead of a scope that was just cleared.
       unregister(owner)
+      clear_scope(scope)
     end)
 
     scope
@@ -96,31 +100,60 @@ defmodule Sanbase.TestCacheScope do
   def scoped_key(_cache, key), do: key
 
   @doc ~s"""
-  Namespace a `:persistent_term` key that caches DB or ClickHouse data, so an
-  async test computes its own value instead of reading one that another test
-  stored (or a stub answered). Sync tests and unowned processes keep the shared
-  key, as before.
+  `:persistent_term`-like storage for caches of DB or ClickHouse data
+  (VersionAlias, MetricAdapter). In an async test the value lives in an ETS table
+  under the test's scope, so the test computes its own value instead of reading
+  one another test stored (or a stub answered), and nothing is left behind or
+  triggers a global GC (as `:persistent_term` updates do). Sync tests and
+  unowned processes use `:persistent_term` as before.
   """
-  def scoped_term_key(key) do
+  def term_get(key, default) do
     case current() do
-      :global -> key
-      scope -> {__MODULE__, scope, key}
+      :global ->
+        :persistent_term.get(key, default)
+
+      scope ->
+        case :ets.lookup(@terms, {scope, key}) do
+          [{_, value}] -> value
+          [] -> default
+        end
+    end
+  end
+
+  def term_put(key, value) do
+    case current() do
+      :global -> :persistent_term.put(key, value)
+      scope -> true = :ets.insert(@terms, {{scope, key}, value})
+    end
+
+    :ok
+  end
+
+  def term_erase(key) do
+    case current() do
+      :global -> :persistent_term.erase(key)
+      scope -> :ets.delete(@terms, {scope, key})
     end
   end
 
   @doc ~s"""
-  Whether `clear_all/1` on `cache`, called from the current process, should
-  delete `key`. In a test scope it deletes only that scope's entries; elsewhere
-  it deletes everything, as before.
+  The keys of `cache` that belong to the calling process's scope, selected
+  directly from the cache's ETS table (no copy of other tests' entries).
+  `kind` is `:con_cache` (Sanbase.Cache) or `:cachex` (the GraphQL cache, whose
+  table is named after the cache).
   """
-  def clear_key?(cache, key) when cache in @scoped_caches do
-    case current() do
-      :global -> true
-      scope -> match?({__MODULE__, ^scope, _}, key)
-    end
-  end
+  def scoped_keys(cache, kind) do
+    scope = current()
+    key = {__MODULE__, {:const, scope}, :"$1"}
 
-  def clear_key?(_cache, _key), do: true
+    {table, head} =
+      case kind do
+        :con_cache -> {ConCache.ets(cache), {{__MODULE__, scope, :"$1"}, :_}}
+        :cachex -> {cache, {:entry, {__MODULE__, scope, :"$1"}, :_, :_, :_}}
+      end
+
+    :ets.select(table, [{head, [], [{key}]}])
+  end
 
   defp lookup(pid) do
     case :ets.lookup(@table, pid) do
@@ -140,7 +173,10 @@ defmodule Sanbase.TestCacheScope do
       if Process.whereis(:alerts_evaluator_cache),
         do: Sanbase.Cache.clear_all(:alerts_evaluator_cache)
 
-      if Process.whereis(:graphql_cache), do: SanbaseWeb.Graphql.Cache.clear_all()
+      if Process.whereis(:graphql_cache),
+        do: SanbaseWeb.Graphql.CachexProvider.clear_all(:graphql_cache)
+
+      :ets.match_delete(@terms, {{scope, :_}, :_})
     after
       :ets.delete(@table, self())
     end

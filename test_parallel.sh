@@ -3,11 +3,15 @@
 set -euo pipefail
 
 RECREATE_DB=false
+TRACE_ARGS=()
 PARTITIONS=""
 
 for arg in "$@"; do
   if [ "$arg" = "--recreate-db" ]; then
     RECREATE_DB=true
+  elif [ "$arg" = "--trace" ]; then
+    # --trace forces --max-cases 1, so every test in the partition runs serially
+    TRACE_ARGS=(--trace)
   elif [ -z "$PARTITIONS" ]; then
     PARTITIONS="$arg"
   fi
@@ -18,7 +22,7 @@ FAILURES_DIR="_build/test/failures"
 
 # Validate PARTITIONS is a positive integer
 if ! [[ "$PARTITIONS" =~ ^[0-9]+$ ]] || [ "$PARTITIONS" -lt 1 ]; then
-  echo "Usage: $0 [PARTITIONS] [--recreate-db]" >&2
+  echo "Usage: $0 [PARTITIONS] [--recreate-db] [--trace]" >&2
   echo "PARTITIONS must be a positive integer (default: 4)" >&2
   exit 1
 fi
@@ -56,7 +60,7 @@ for i in $(seq 1 "$PARTITIONS"); do
     MIX_TEST_PARTITION=$i mix test --partitions "$PARTITIONS" \
       --formatter Sanbase.FailedTestFormatter \
       --formatter ExUnit.CLIFormatter \
-      --trace \
+      ${TRACE_ARGS[@]+"${TRACE_ARGS[@]}"} \
       2>&1 | sed "s/^/[partition $i] /"
   ) &
   pids+=($!)

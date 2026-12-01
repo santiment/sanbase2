@@ -178,7 +178,13 @@ if ls "$FAILURES_DIR"/partition_*.txt 1>/dev/null 2>&1; then
 
   echo ""
   echo "Re-run all failing tests with:"
-  all_tests=("${error_tests[@]}" "${exit_tests[@]}" "${invalid_tests[@]}")
+  # ${a[@]+"${a[@]}"}: /bin/bash on macOS (3.2) treats an empty array as unbound
+  # under `set -u`
+  all_tests=(
+    ${error_tests[@]+"${error_tests[@]}"}
+    ${exit_tests[@]+"${exit_tests[@]}"}
+    ${invalid_tests[@]+"${invalid_tests[@]}"}
+  )
   # printf %q safely escapes test names with spaces or special chars for copy-paste
   printf '  mix test'
   printf ' %q' "${all_tests[@]}"

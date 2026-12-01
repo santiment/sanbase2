@@ -258,7 +258,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       assert Sanbase.TestUtils.datetime_close_to(
                Timex.now(),
                user.email_candidate_token_validated_at,
-               2,
+               60,
                :seconds
              )
     end

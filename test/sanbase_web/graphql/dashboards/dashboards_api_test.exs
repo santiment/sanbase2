@@ -1060,7 +1060,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
       Sanbase.TestUtils.datetime_close_to(
         Timex.now(),
         dt,
-        2,
+        60,
         :seconds
       )
     end

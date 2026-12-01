@@ -87,24 +87,22 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalTimeseriesDataTest do
     aggregation = :avg
     signals = Signal.available_signals()
 
-    Sanbase.Mock.prepare_mock2(
-      &Signal.timeseries_data/6,
+    Mimic.stub(Signal, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z], metadata: []},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z], metadata: []}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        for signal <- signals do
-          get_timeseries_signal(conn, signal, slug, from, to, interval, aggregation)
-          |> extract_timeseries_data()
-        end
-
-      # Assert that all results are lists where we have a map with values
-      assert Enum.all?(result, &match?([%{"datetime" => _, "value" => _} | _], &1))
     end)
+
+    result =
+      for signal <- signals do
+        get_timeseries_signal(conn, signal, slug, from, to, interval, aggregation)
+        |> extract_timeseries_data()
+      end
+
+    # Assert that all results are lists where we have a map with values
+    assert Enum.all?(result, &match?([%{"datetime" => _, "value" => _} | _], &1))
   end
 
   test "returns data for all available aggregations", context do
@@ -113,24 +111,22 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ApiSignalTimeseriesDataTest do
     signal = Signal.available_signals() |> Enum.random()
     {:ok, %{available_aggregations: aggregations}} = Signal.metadata(signal)
 
-    Sanbase.Mock.prepare_mock2(
-      &Signal.timeseries_data/6,
+    Mimic.stub(Signal, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok,
        [
          %{value: 100.0, datetime: ~U[2019-01-01 00:00:00Z], metadata: []},
          %{value: 200.0, datetime: ~U[2019-01-02 00:00:00Z], metadata: []}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        for aggregation <- aggregations do
-          get_timeseries_signal(conn, signal, slug, from, to, interval, aggregation)
-          |> extract_timeseries_data()
-        end
-
-      # Assert that all results are lists where we have a map with values
-      assert Enum.all?(result, &match?([%{"datetime" => _, "value" => _} | _], &1))
     end)
+
+    result =
+      for aggregation <- aggregations do
+        get_timeseries_signal(conn, signal, slug, from, to, interval, aggregation)
+        |> extract_timeseries_data()
+      end
+
+    # Assert that all results are lists where we have a map with values
+    assert Enum.all?(result, &match?([%{"datetime" => _, "value" => _} | _], &1))
   end
 
   test "returns error for unavailable aggregations", context do

@@ -71,23 +71,22 @@ defmodule Sanbase.TelegramTest do
 
     self_pid = self()
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message_to_chat_id, fn _chat_id, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message_to_chat_id, fn _chat_id, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, text}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert %{"settings" => %{"hasTelegramConnected" => false}} =
-               disconnect_telegram_bot(context)
 
-      assert %Settings{telegram_chat_id: nil, alert_notify_telegram: false} =
-               UserSettings.settings_for(context.user, force: true)
+    assert %{"settings" => %{"hasTelegramConnected" => false}} =
+             disconnect_telegram_bot(context)
 
-      assert_receive(
-        {:telegram_to_self,
-         "You have successfully disconnected your Telegram bot from your Sanbase profile."},
-        200
-      )
-    end)
+    assert %Settings{telegram_chat_id: nil, alert_notify_telegram: false} =
+             UserSettings.settings_for(context.user, force: true)
+
+    assert_receive(
+      {:telegram_to_self,
+       "You have successfully disconnected your Telegram bot from your Sanbase profile."},
+      200
+    )
   end
 
   test "revoke telegram deep link removes the token", context do

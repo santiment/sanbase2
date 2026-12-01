@@ -1,7 +1,6 @@
 defmodule Sanbase.Billing.CreditPaymentsTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Billing.CreditPayments
@@ -212,19 +211,18 @@ defmodule Sanbase.Billing.CreditPaymentsTest do
 
       invoices = [invoice(starting_balance: -10_000, ending_balance: -4_000, total: 6_000)]
 
-      report =
-        with_mocks [
-          {Sanbase.StripeApi, [:passthrough],
-           list_invoices: fn params ->
-             send(self(), {:params, params})
-             {:ok, stripe_list(invoices)}
-           end,
-           list_customer_balance_transactions: fn _customer, _params ->
-             {:ok, stripe_list([])}
-           end}
-        ] do
-          CreditPayments.range_report(from, today)
-        end
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.StripeApi, [:passthrough],
+         list_invoices: fn params ->
+           send(self(), {:params, params})
+           {:ok, stripe_list(invoices)}
+         end,
+         list_customer_balance_transactions: fn _customer, _params ->
+           {:ok, stripe_list([])}
+         end}
+      ])
+
+      report = CreditPayments.range_report(from, today)
 
       assert [_row] = report.invoices
       assert_received {:params, %{created: %{gte: gte, lte: lte}}}
@@ -530,15 +528,15 @@ defmodule Sanbase.Billing.CreditPaymentsTest do
   defp report(invoices, balance_transactions \\ []) do
     now = DateTime.utc_now()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.StripeApi, [:passthrough],
        list_invoices: fn _params -> {:ok, stripe_list(invoices)} end,
        list_customer_balance_transactions: fn _customer, _params ->
          {:ok, stripe_list(balance_transactions)}
        end}
-    ] do
-      CreditPayments.period_report(now.year, now.month)
-    end
+    ])
+
+    CreditPayments.period_report(now.year, now.month)
   end
 
   defp stripe_list(data), do: %{data: data, has_more: false}

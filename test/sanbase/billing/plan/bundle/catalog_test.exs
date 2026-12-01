@@ -1,8 +1,7 @@
 defmodule Sanbase.Billing.Plan.Bundle.CatalogTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Ecto.Query
-  import Mock
 
   alias Sanbase.Billing.Plan.Bundle.{Catalog, Package, Price}
   alias Sanbase.Repo
@@ -48,58 +47,66 @@ defmodule Sanbase.Billing.Plan.Bundle.CatalogTest do
 
   describe "sync_with_stripe/0" do
     test "writes stripe_price_id for package rows and leaves the add-on unsynced" do
-      with_mock StripeApi,
-        find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
-        create_bundle_product: fn name, metadata ->
-          sku = metadata["sanbase_sku"]
-          StripeApiTestResponse.create_bundle_product_resp(sku, name)
-        end,
-        create_bundle_price: fn attrs ->
-          StripeApiTestResponse.create_price_resp(%{
-            unit_amount: attrs.unit_amount,
-            interval: attrs.interval,
-            product: attrs.product,
-            nickname: attrs.nickname,
-            metadata: attrs.metadata
-          })
-        end do
-        assert {:ok, synced} = Catalog.sync_with_stripe()
-        assert length(synced) == 10
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [],
+         [
+           find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
+           create_bundle_product: fn name, metadata ->
+             sku = metadata["sanbase_sku"]
+             StripeApiTestResponse.create_bundle_product_resp(sku, name)
+           end,
+           create_bundle_price: fn attrs ->
+             StripeApiTestResponse.create_price_resp(%{
+               unit_amount: attrs.unit_amount,
+               interval: attrs.interval,
+               product: attrs.product,
+               nickname: attrs.nickname,
+               metadata: attrs.metadata
+             })
+           end
+         ]}
+      ])
 
-        assert Enum.all?(synced, fn p ->
-                 p.type == :package and is_binary(p.stripe_price_id) and not is_nil(p.amount)
-               end)
+      assert {:ok, synced} = Catalog.sync_with_stripe()
+      assert length(synced) == 10
 
-        addon = active!("api_calls_500k", "month")
-        assert addon.amount == nil
-        assert addon.stripe_price_id == nil
+      assert Enum.all?(synced, fn p ->
+               p.type == :package and is_binary(p.stripe_price_id) and not is_nil(p.amount)
+             end)
 
-        assert Enum.map(Price.sellable("month"), & &1.sku) == Enum.sort(Package.slugs())
-        assert Enum.map(Price.sellable("year"), & &1.sku) == Enum.sort(Package.slugs())
-      end
+      addon = active!("api_calls_500k", "month")
+      assert addon.amount == nil
+      assert addon.stripe_price_id == nil
+
+      assert Enum.map(Price.sellable("month"), & &1.sku) == Enum.sort(Package.slugs())
+      assert Enum.map(Price.sellable("year"), & &1.sku) == Enum.sort(Package.slugs())
     end
 
     test "does not create Stripe prices again for already-linked rows" do
-      with_mock StripeApi,
-        find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
-        create_bundle_product: fn name, metadata ->
-          StripeApiTestResponse.create_bundle_product_resp(metadata["sanbase_sku"], name)
-        end,
-        create_bundle_price: fn attrs ->
-          StripeApiTestResponse.create_price_resp(%{
-            unit_amount: attrs.unit_amount,
-            interval: attrs.interval,
-            product: attrs.product
-          })
-        end do
-        assert {:ok, first} = Catalog.sync_with_stripe()
-        assert length(first) == 10
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [],
+         [
+           find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
+           create_bundle_product: fn name, metadata ->
+             StripeApiTestResponse.create_bundle_product_resp(metadata["sanbase_sku"], name)
+           end,
+           create_bundle_price: fn attrs ->
+             StripeApiTestResponse.create_price_resp(%{
+               unit_amount: attrs.unit_amount,
+               interval: attrs.interval,
+               product: attrs.product
+             })
+           end
+         ]}
+      ])
 
-        assert {:ok, second} = Catalog.sync_with_stripe()
-        assert second == []
+      assert {:ok, first} = Catalog.sync_with_stripe()
+      assert length(first) == 10
 
-        assert_called_exactly(StripeApi.create_bundle_price(:_), 10)
-      end
+      assert {:ok, second} = Catalog.sync_with_stripe()
+      assert second == []
+
+      assert Sanbase.MimicHelpers.call_count(StripeApi, :create_bundle_price, [:_]) == 10
     end
 
     test "never creates a Stripe price for a row without an amount" do
@@ -107,45 +114,53 @@ defmodule Sanbase.Billing.Plan.Bundle.CatalogTest do
 
       create_price_calls = :counters.new(1, [])
 
-      with_mock StripeApi,
-        find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
-        create_bundle_product: fn name, metadata ->
-          StripeApiTestResponse.create_bundle_product_resp(metadata["sanbase_sku"], name)
-        end,
-        create_bundle_price: fn attrs ->
-          :counters.add(create_price_calls, 1, 1)
-          refute attrs.metadata["sanbase_sku"] == "api_calls_500k"
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [],
+         [
+           find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
+           create_bundle_product: fn name, metadata ->
+             StripeApiTestResponse.create_bundle_product_resp(metadata["sanbase_sku"], name)
+           end,
+           create_bundle_price: fn attrs ->
+             :counters.add(create_price_calls, 1, 1)
+             refute attrs.metadata["sanbase_sku"] == "api_calls_500k"
 
-          StripeApiTestResponse.create_price_resp(%{
-            unit_amount: attrs.unit_amount,
-            interval: attrs.interval,
-            product: attrs.product
-          })
-        end do
-        assert {:ok, _} = Catalog.sync_with_stripe()
-        assert :counters.get(create_price_calls, 1) == 10
-      end
+             StripeApiTestResponse.create_price_resp(%{
+               unit_amount: attrs.unit_amount,
+               interval: attrs.interval,
+               product: attrs.product
+             })
+           end
+         ]}
+      ])
+
+      assert {:ok, _} = Catalog.sync_with_stripe()
+      assert :counters.get(create_price_calls, 1) == 10
     end
   end
 
   describe "Sanbase.Billing.sync_bundle_catalog_with_stripe/0" do
     test "is the stage/prod entry point and syncs package prices" do
-      with_mock StripeApi,
-        find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
-        create_bundle_product: fn name, metadata ->
-          StripeApiTestResponse.create_bundle_product_resp(metadata["sanbase_sku"], name)
-        end,
-        create_bundle_price: fn attrs ->
-          StripeApiTestResponse.create_price_resp(%{
-            unit_amount: attrs.unit_amount,
-            interval: attrs.interval,
-            product: attrs.product
-          })
-        end do
-        assert {:ok, synced} = Sanbase.Billing.sync_bundle_catalog_with_stripe()
-        assert length(synced) == 10
-        assert Enum.map(Price.sellable("month"), & &1.sku) == Enum.sort(Package.slugs())
-      end
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [],
+         [
+           find_bundle_product: fn _sku -> StripeApiTestResponse.find_bundle_product_resp(nil) end,
+           create_bundle_product: fn name, metadata ->
+             StripeApiTestResponse.create_bundle_product_resp(metadata["sanbase_sku"], name)
+           end,
+           create_bundle_price: fn attrs ->
+             StripeApiTestResponse.create_price_resp(%{
+               unit_amount: attrs.unit_amount,
+               interval: attrs.interval,
+               product: attrs.product
+             })
+           end
+         ]}
+      ])
+
+      assert {:ok, synced} = Sanbase.Billing.sync_bundle_catalog_with_stripe()
+      assert length(synced) == 10
+      assert Enum.map(Price.sellable("month"), & &1.sku) == Enum.sort(Package.slugs())
     end
   end
 

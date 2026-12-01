@@ -44,25 +44,24 @@ defmodule Sanbase.Alert.MetricTextTargetIdentifierTest do
 
     Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, metric_mock)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
       send(test_pid, {:telegram_sent, text})
       {:ok, ~s({"result": {}})}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Scheduler.run_alert(MetricTriggerSettings)
 
-      assert_receive {:telegram_sent, text}
-      assert text =~ "bitcoin"
-      refute text =~ "'value'"
+    Scheduler.run_alert(MetricTriggerSettings)
 
-      {:ok, user_trigger} = UserTrigger.by_user_and_id(user.id, trigger.id)
-      assert Map.keys(user_trigger.trigger.last_triggered) == ["bitcoin"]
-      assert Trigger.has_cooldown?(user_trigger.trigger, "bitcoin")
+    assert_receive {:telegram_sent, text}
+    assert text =~ "bitcoin"
+    refute text =~ "'value'"
 
-      # The second run is within the cooldown - nothing is sent
-      Scheduler.run_alert(MetricTriggerSettings)
-      refute_receive {:telegram_sent, _}
-    end)
+    {:ok, user_trigger} = UserTrigger.by_user_and_id(user.id, trigger.id)
+    assert Map.keys(user_trigger.trigger.last_triggered) == ["bitcoin"]
+    assert Trigger.has_cooldown?(user_trigger.trigger, "bitcoin")
+
+    # The second run is within the cooldown - nothing is sent
+    Scheduler.run_alert(MetricTriggerSettings)
+    refute_receive {:telegram_sent, _}
   end
 
   defp wrap(:map, value), do: %{value: value}

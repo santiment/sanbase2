@@ -35,23 +35,22 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
         }
       """
 
-      Sanbase.Mock.prepare_mock(HTTPoison, :get, fn _url, _, _ ->
+      Mimic.stub(HTTPoison, :get, fn _url, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for metric <- combined_metrics do
-          result =
-            get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
-            |> extract_timeseries_data()
 
-          # There is only 1 source for community messages - telegram
-          assert result == [
-                   %{"value" => 200.0, "datetime" => from |> DateTime.to_iso8601()},
-                   %{"value" => 400.0, "datetime" => to |> DateTime.to_iso8601()},
-                   %{"value" => 600.0, "datetime" => after_to |> DateTime.to_iso8601()}
-                 ]
-        end
-      end)
+      for metric <- combined_metrics do
+        result =
+          get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
+          |> extract_timeseries_data()
+
+        # There is only 1 source for community messages - telegram
+        assert result == [
+                 %{"value" => 200.0, "datetime" => from |> DateTime.to_iso8601()},
+                 %{"value" => 400.0, "datetime" => to |> DateTime.to_iso8601()},
+                 %{"value" => 600.0, "datetime" => after_to |> DateTime.to_iso8601()}
+               ]
+      end
     end
 
     test "community messages count test", context do
@@ -67,34 +66,32 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
         }
       """
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for metric <- single_source_metrics do
-          result =
-            get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
-            |> extract_timeseries_data()
-
-          assert result == [
-                   %{"value" => 100.0, "datetime" => from |> DateTime.to_iso8601()},
-                   %{"value" => 200.0, "datetime" => to |> DateTime.to_iso8601()}
-                 ]
-        end
-
-        for metric <- combined_metrics do
-          result =
-            get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
-            |> extract_timeseries_data()
-
-          # There are 2 sources for community messages, so the values are doubled
-          assert result == [
-                   %{"value" => 200.0, "datetime" => from |> DateTime.to_iso8601()},
-                   %{"value" => 400.0, "datetime" => to |> DateTime.to_iso8601()}
-                 ]
-        end
       end)
+
+      for metric <- single_source_metrics do
+        result =
+          get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
+          |> extract_timeseries_data()
+
+        assert result == [
+                 %{"value" => 100.0, "datetime" => from |> DateTime.to_iso8601()},
+                 %{"value" => 200.0, "datetime" => to |> DateTime.to_iso8601()}
+               ]
+      end
+
+      for metric <- combined_metrics do
+        result =
+          get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
+          |> extract_timeseries_data()
+
+        # There are 2 sources for community messages, so the values are doubled
+        assert result == [
+                 %{"value" => 200.0, "datetime" => from |> DateTime.to_iso8601()},
+                 %{"value" => 400.0, "datetime" => to |> DateTime.to_iso8601()}
+               ]
+      end
     end
 
     test "social volume test", context do
@@ -107,23 +104,24 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
 
       res = {:ok, [%{datetime: from, value: 100.0}, %{datetime: to, value: 200.0}]}
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, res)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for metric <- metrics do
-          result =
-            get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
-            |> extract_timeseries_data()
-
-          assert result == [
-                   %{"value" => 100.0, "datetime" => from |> DateTime.to_iso8601()},
-                   %{"value" => 200.0, "datetime" => to |> DateTime.to_iso8601()}
-                 ]
-        end
       end)
+
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+        res
+      end)
+
+      for metric <- metrics do
+        result =
+          get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
+          |> extract_timeseries_data()
+
+        assert result == [
+                 %{"value" => 100.0, "datetime" => from |> DateTime.to_iso8601()},
+                 %{"value" => 200.0, "datetime" => to |> DateTime.to_iso8601()}
+               ]
+      end
     end
 
     test "social dominance test", context do
@@ -136,23 +134,24 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
 
       res = {:ok, [%{datetime: from, value: 15.0}, %{datetime: to, value: 20.0}]}
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, res)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for metric <- metrics do
-          result =
-            get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
-            |> extract_timeseries_data()
-
-          assert result == [
-                   %{"value" => 15.0, "datetime" => from |> DateTime.to_iso8601()},
-                   %{"value" => 20.0, "datetime" => to |> DateTime.to_iso8601()}
-                 ]
-        end
       end)
+
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+        res
+      end)
+
+      for metric <- metrics do
+        result =
+          get_timeseries_metric(conn, metric, :slug, project.slug, from, to, interval)
+          |> extract_timeseries_data()
+
+        assert result == [
+                 %{"value" => 15.0, "datetime" => from |> DateTime.to_iso8601()},
+                 %{"value" => 20.0, "datetime" => to |> DateTime.to_iso8601()}
+               ]
+      end
     end
   end
 
@@ -165,22 +164,20 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
       {"data":{"#{from}":12,"#{to}":18}}
       """
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for metric <- metrics do
-          result =
-            get_timeseries_metric(conn, metric, :text, "buy OR sell", from, to, interval)
-            |> extract_timeseries_data()
-
-          assert result == [
-                   %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
-                   %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()}
-                 ]
-        end
       end)
+
+      for metric <- metrics do
+        result =
+          get_timeseries_metric(conn, metric, :text, "buy OR sell", from, to, interval)
+          |> extract_timeseries_data()
+
+        assert result == [
+                 %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
+                 %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()}
+               ]
+      end
     end
 
     test "social_volume - one source returns more data", context do
@@ -195,7 +192,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
       {"data":{"#{from}":12,"#{to}":18}}
       """
 
-      Sanbase.Mock.prepare_mock(HTTPoison, :get, fn _, _, options ->
+      Mimic.stub(HTTPoison, :get, fn _, _, options ->
         source =
           Enum.find(Keyword.get(options, :params), &match?({"source", _}, &1))
           |> elem(1)
@@ -206,28 +203,27 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
           _ -> {:ok, %HTTPoison.Response{body: resp2, status_code: 200}}
         end
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for metric <- metrics do
-          result =
-            get_timeseries_metric(conn, metric, :text, "12k OR 14k", from, to, interval)
-            |> extract_timeseries_data()
 
-          case metric do
-            "social_volume_telegram" ->
-              assert result == [
-                       %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
-                       %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()},
-                       %{"value" => 10.0, "datetime" => after_to |> DateTime.to_iso8601()}
-                     ]
+      for metric <- metrics do
+        result =
+          get_timeseries_metric(conn, metric, :text, "12k OR 14k", from, to, interval)
+          |> extract_timeseries_data()
 
-            _ ->
-              assert result == [
-                       %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
-                       %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()}
-                     ]
-          end
+        case metric do
+          "social_volume_telegram" ->
+            assert result == [
+                     %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
+                     %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()},
+                     %{"value" => 10.0, "datetime" => after_to |> DateTime.to_iso8601()}
+                   ]
+
+          _ ->
+            assert result == [
+                     %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
+                     %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()}
+                   ]
         end
-      end)
+      end
     end
 
     test "social dominance test", context do
@@ -275,28 +271,26 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
       {"data":{"#{from}":12,"#{to}":18}}
       """
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result =
-          get_timeseries_metric(
-            conn,
-            "social_active_users",
-            :source,
-            "telegram",
-            from,
-            to,
-            interval
-          )
-          |> extract_timeseries_data()
-
-        assert result == [
-                 %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
-                 %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()}
-               ]
       end)
+
+      result =
+        get_timeseries_metric(
+          conn,
+          "social_active_users",
+          :source,
+          "telegram",
+          from,
+          to,
+          interval
+        )
+        |> extract_timeseries_data()
+
+      assert result == [
+               %{"value" => 12.0, "datetime" => from |> DateTime.to_iso8601()},
+               %{"value" => 18.0, "datetime" => to |> DateTime.to_iso8601()}
+             ]
     end
 
     test "social active users test with empty response", context do
@@ -306,25 +300,23 @@ defmodule SanbaseWeb.Graphql.ApiMetricSocialMetricsTest do
       {"data":{}}
       """
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: resp, status_code: 200}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result =
-          get_timeseries_metric(
-            conn,
-            "social_active_users",
-            :source,
-            "telegram",
-            from,
-            to,
-            interval
-          )
-          |> extract_timeseries_data()
-
-        assert result == []
       end)
+
+      result =
+        get_timeseries_metric(
+          conn,
+          "social_active_users",
+          :source,
+          "telegram",
+          from,
+          to,
+          interval
+        )
+        |> extract_timeseries_data()
+
+      assert result == []
     end
   end
 

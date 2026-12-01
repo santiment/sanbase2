@@ -3,7 +3,6 @@ defmodule SanbaseWeb.Graphql.WatchlistStatsApiTest do
 
   import Sanbase.TestHelpers
 
-  import Mock
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
 
@@ -38,220 +37,252 @@ defmodule SanbaseWeb.Graphql.WatchlistStatsApiTest do
   end
 
   test "no ticker or slug is trending", context do
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: "1", score: 2},
-           %{word: "2", score: 2}
-         ]}
-      end do
-      result = fetch_watchlist_stats(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: "1", score: 2},
+              %{word: "2", score: 2}
+            ]}
+         end
+       ]}
+    ])
 
-      expected_result = %{
-        "data" => %{
-          "watchlist" => %{
-            "stats" => %{"trendingNames" => [], "trendingSlugs" => [], "trendingTickers" => []}
-          }
+    result = fetch_watchlist_stats(context.conn, context.watchlist)
+
+    expected_result = %{
+      "data" => %{
+        "watchlist" => %{
+          "stats" => %{"trendingNames" => [], "trendingSlugs" => [], "trendingTickers" => []}
         }
       }
+    }
 
-      assert result == expected_result
-    end
+    assert result == expected_result
   end
 
   test "one of the slugs is trending", context do
     slug = context.project1.slug |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: slug, score: 2},
-           %{word: "2", score: 2}
-         ]}
-      end do
-      result = fetch_watchlist_stats(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: slug, score: 2},
+              %{word: "2", score: 2}
+            ]}
+         end
+       ]}
+    ])
 
-      expected_result = %{
-        "data" => %{
-          "watchlist" => %{
-            "stats" => %{
-              "trendingNames" => [],
-              "trendingSlugs" => [slug],
-              "trendingTickers" => []
-            }
+    result = fetch_watchlist_stats(context.conn, context.watchlist)
+
+    expected_result = %{
+      "data" => %{
+        "watchlist" => %{
+          "stats" => %{
+            "trendingNames" => [],
+            "trendingSlugs" => [slug],
+            "trendingTickers" => []
           }
         }
       }
+    }
 
-      assert result == expected_result
-    end
+    assert result == expected_result
   end
 
   test "one of the tickers is trending", context do
     ticker = context.project2.ticker |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: ticker, score: 2},
-           %{word: "2", score: 2}
-         ]}
-      end do
-      result = fetch_watchlist_stats(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: ticker, score: 2},
+              %{word: "2", score: 2}
+            ]}
+         end
+       ]}
+    ])
 
-      expected_result = %{
-        "data" => %{
-          "watchlist" => %{
-            "stats" => %{
-              "trendingNames" => [],
-              "trendingSlugs" => [],
-              "trendingTickers" => [ticker]
-            }
+    result = fetch_watchlist_stats(context.conn, context.watchlist)
+
+    expected_result = %{
+      "data" => %{
+        "watchlist" => %{
+          "stats" => %{
+            "trendingNames" => [],
+            "trendingSlugs" => [],
+            "trendingTickers" => [ticker]
           }
         }
       }
+    }
 
-      assert result == expected_result
-    end
+    assert result == expected_result
   end
 
   test "both tickers and slugs are trending", context do
     ticker = context.project1.ticker |> String.downcase()
     slug = context.project1.slug |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: ticker, score: 1.5},
-           %{word: slug, score: 5},
-           %{word: "random", score: 10},
-           %{word: "2", score: 2}
-         ]}
-      end do
-      result = fetch_watchlist_stats(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: ticker, score: 1.5},
+              %{word: slug, score: 5},
+              %{word: "random", score: 10},
+              %{word: "2", score: 2}
+            ]}
+         end
+       ]}
+    ])
 
-      expected_result = %{
-        "data" => %{
-          "watchlist" => %{
-            "stats" => %{
-              "trendingNames" => [],
-              "trendingSlugs" => [slug],
-              "trendingTickers" => [ticker]
-            }
+    result = fetch_watchlist_stats(context.conn, context.watchlist)
+
+    expected_result = %{
+      "data" => %{
+        "watchlist" => %{
+          "stats" => %{
+            "trendingNames" => [],
+            "trendingSlugs" => [slug],
+            "trendingTickers" => [ticker]
           }
         }
       }
+    }
 
-      assert result == expected_result
-    end
+    assert result == expected_result
   end
 
   test "name is trending", context do
     name = context.project1.name |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: name, score: 2},
-           %{word: "random", score: 2},
-           %{word: "2", score: 2}
-         ]}
-      end do
-      result = fetch_watchlist_stats(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: name, score: 2},
+              %{word: "random", score: 2},
+              %{word: "2", score: 2}
+            ]}
+         end
+       ]}
+    ])
 
-      expected_result = %{
-        "data" => %{
-          "watchlist" => %{
-            "stats" => %{
-              "trendingSlugs" => [],
-              "trendingTickers" => [],
-              "trendingNames" => [name]
-            }
+    result = fetch_watchlist_stats(context.conn, context.watchlist)
+
+    expected_result = %{
+      "data" => %{
+        "watchlist" => %{
+          "stats" => %{
+            "trendingSlugs" => [],
+            "trendingTickers" => [],
+            "trendingNames" => [name]
           }
         }
       }
+    }
 
-      assert result == expected_result
-    end
+    assert result == expected_result
   end
 
   test "two names are trending", context do
     name1 = context.project1.name |> String.downcase()
     name2 = context.project2.name |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: name1, score: 3},
-           %{word: name2, score: 3},
-           %{word: "2", score: 3}
-         ]}
-      end do
-      result = fetch_watchlist_stats(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: name1, score: 3},
+              %{word: name2, score: 3},
+              %{word: "2", score: 3}
+            ]}
+         end
+       ]}
+    ])
 
-      %{"data" => %{"watchlist" => %{"stats" => %{"trendingNames" => names}}}} = result
+    result = fetch_watchlist_stats(context.conn, context.watchlist)
 
-      assert names |> Enum.sort() == [name1, name2] |> Enum.sort()
-    end
+    %{"data" => %{"watchlist" => %{"stats" => %{"trendingNames" => names}}}} = result
+
+    assert names |> Enum.sort() == [name1, name2] |> Enum.sort()
   end
 
   test "trending projects fetched by name and ticker", context do
     name1 = context.project1.name |> String.downcase()
     ticker2 = context.project2.ticker |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: name1, score: 3},
-           %{word: ticker2, score: 3},
-           %{word: "something_random", score: 3}
-         ]}
-      end do
-      result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: name1, score: 3},
+              %{word: ticker2, score: 3},
+              %{word: "something_random", score: 3}
+            ]}
+         end
+       ]}
+    ])
 
-      %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
+    result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
 
-      expected_result =
-        [
-          %{"slug" => context.project1.slug},
-          %{"slug" => context.project2.slug}
-        ]
-        |> Enum.sort_by(fn %{"slug" => slug} -> slug end)
+    %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
 
-      projects_sorted = projects |> Enum.sort_by(fn %{"slug" => slug} -> slug end)
+    expected_result =
+      [
+        %{"slug" => context.project1.slug},
+        %{"slug" => context.project2.slug}
+      ]
+      |> Enum.sort_by(fn %{"slug" => slug} -> slug end)
 
-      assert projects_sorted == expected_result
-    end
+    projects_sorted = projects |> Enum.sort_by(fn %{"slug" => slug} -> slug end)
+
+    assert projects_sorted == expected_result
   end
 
   test "trending projects fetched by slug", context do
     slug = context.project1.slug |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: slug, score: 3},
-           %{word: "something+random", score: 3}
-         ]}
-      end do
-      result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: slug, score: 3},
+              %{word: "something+random", score: 3}
+            ]}
+         end
+       ]}
+    ])
 
-      %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
+    result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
 
-      expected_result = [
-        %{"slug" => context.project1.slug}
-      ]
+    %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
 
-      assert projects == expected_result
-    end
+    expected_result = [
+      %{"slug" => context.project1.slug}
+    ]
+
+    assert projects == expected_result
   end
 
   test "trending projects are uniq when slug, name and ticker are trending", context do
@@ -259,26 +290,30 @@ defmodule SanbaseWeb.Graphql.WatchlistStatsApiTest do
     name = context.project1.name |> String.downcase()
     ticker = context.project1.ticker |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: slug, score: 3},
-           %{word: name, score: 4},
-           %{word: ticker, score: 1},
-           %{word: "random", score: 1}
-         ]}
-      end do
-      result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: slug, score: 3},
+              %{word: name, score: 4},
+              %{word: ticker, score: 1},
+              %{word: "random", score: 1}
+            ]}
+         end
+       ]}
+    ])
 
-      %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
+    result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
 
-      expected_result = [
-        %{"slug" => context.project1.slug}
-      ]
+    %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
 
-      assert projects == expected_result
-    end
+    expected_result = [
+      %{"slug" => context.project1.slug}
+    ]
+
+    assert projects == expected_result
   end
 
   test "project not in watchlist is not included", context do
@@ -287,27 +322,31 @@ defmodule SanbaseWeb.Graphql.WatchlistStatsApiTest do
     ticker = context.project3.ticker |> String.downcase()
     slug2 = context.project3.slug |> String.downcase()
 
-    with_mock Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: slug, score: 3},
-           %{word: name, score: 4},
-           %{word: ticker, score: 1},
-           %{word: slug2, score: 1},
-           %{word: "random", score: 1}
-         ]}
-      end do
-      result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: slug, score: 3},
+              %{word: name, score: 4},
+              %{word: ticker, score: 1},
+              %{word: slug2, score: 1},
+              %{word: "random", score: 1}
+            ]}
+         end
+       ]}
+    ])
 
-      %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
+    result = fetch_watchlist_stats_trending_projects(context.conn, context.watchlist)
 
-      expected_result = [
-        %{"slug" => context.project1.slug}
-      ]
+    %{"data" => %{"watchlist" => %{"stats" => %{"trendingProjects" => projects}}}} = result
 
-      assert projects == expected_result
-    end
+    expected_result = [
+      %{"slug" => context.project1.slug}
+    ]
+
+    assert projects == expected_result
   end
 
   defp fetch_watchlist_stats(conn, %{id: id}) do

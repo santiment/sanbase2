@@ -45,11 +45,15 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
   defp with_adapter_mocks(agent, fun) do
     ok_modules = Helper.metric_modules() -- [@failing_module]
 
-    ok_modules
+    ok = fn _selector, _opts -> {:ok, ["mock_metric_ok"]} end
+
+    # Modules Mimic copies (Sanbase.MimicHelpers) must not be mocked with meck
+    {mimic_modules, meck_modules} = Enum.split_with(ok_modules, &Sanbase.MimicHelpers.copied?/1)
+    Enum.each(mimic_modules, &Mimic.stub(&1, :available_metrics, ok))
+
+    meck_modules
     |> Enum.reduce(Sanbase.Mock.init(), fn module, state ->
-      Sanbase.Mock.prepare_mock(state, module, :available_metrics, fn _selector, _opts ->
-        {:ok, ["mock_metric_ok"]}
-      end)
+      Sanbase.Mock.prepare_mock(state, module, :available_metrics, ok)
     end)
     |> Sanbase.Mock.prepare_mock(@failing_module, :available_metrics, fn _selector, _opts ->
       Agent.get_and_update(agent, fn %{mode: mode, calls: calls} = state ->

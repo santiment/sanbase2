@@ -1,7 +1,6 @@
 defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Billing.InvoiceMirror
@@ -141,12 +140,12 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
         {:ok, %{data: [line(id: "il_2")], has_more: false}}
       end
 
-      {:ok, summary} =
-        with_mock Sanbase.StripeApi, [:passthrough],
-          list_invoices: list_invoices,
-          list_invoice_line_items: list_lines do
-          Sync.sync_range(Date.add(@today, -1), @today)
-        end
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.StripeApi, [:passthrough],
+         [list_invoices: list_invoices, list_invoice_line_items: list_lines]}
+      ])
+
+      {:ok, summary} = Sync.sync_range(Date.add(@today, -1), @today)
 
       assert summary.invoices_upserted == 2
       assert Repo.aggregate(Invoice, :count) == 2
@@ -165,10 +164,9 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
     test "records the run so the coverage is auditable" do
       admin = insert(:user)
 
-      {:ok, _} =
-        with_mocks [stripe_mock([invoice()])] do
-          Sync.sync_range(Date.add(@today, -1), @today, triggered_by: admin.id)
-        end
+      Sanbase.MimicHelpers.stub_mocks([stripe_mock([invoice()])])
+
+      {:ok, _} = Sync.sync_range(Date.add(@today, -1), @today, triggered_by: admin.id)
 
       assert [run] = InvoiceMirror.recent_runs()
       assert run.status == "completed"
@@ -180,13 +178,17 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
     end
 
     test "a Stripe error fails the run instead of importing part of the range" do
-      with_mock Sanbase.StripeApi, [:passthrough],
-        list_invoices: fn _params ->
-          {:error, %Stripe.Error{source: :stripe, code: :api_error, message: "stripe is down"}}
-        end do
-        assert {:error, message} = Sync.sync_range(Date.add(@today, -1), @today)
-        assert message =~ "stripe is down"
-      end
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.StripeApi, [:passthrough],
+         [
+           list_invoices: fn _params ->
+             {:error, %Stripe.Error{source: :stripe, code: :api_error, message: "stripe is down"}}
+           end
+         ]}
+      ])
+
+      assert {:error, message} = Sync.sync_range(Date.add(@today, -1), @today)
+      assert message =~ "stripe is down"
 
       assert [run] = SyncRun.recent()
       assert run.status == "failed"
@@ -270,12 +272,15 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
           {:ok, invoice(id: "in_uncollectible", status: "void", created: created)}
       end
 
-      {:ok, summary} =
-        with_mock Sanbase.StripeApi, [:passthrough],
-          list_invoices: fn _params -> {:ok, %{data: [], has_more: false}} end,
-          retrieve_invoice: retrieve do
-          Sync.run()
-        end
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.StripeApi, [:passthrough],
+         [
+           list_invoices: fn _params -> {:ok, %{data: [], has_more: false}} end,
+           retrieve_invoice: retrieve
+         ]}
+      ])
+
+      {:ok, summary} = Sync.run()
 
       assert summary.refresh == %{invoices_upserted: 2, lines_upserted: 2}
 
@@ -340,11 +345,11 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
       assert is_pid(Process.whereis(SyncJob))
       SyncJob.subscribe()
 
-      with_mocks [stripe_mock([invoice()])] do
-        assert :ok = SyncJob.start_job(Date.add(@today, -1), @today, nil)
-        assert_receive {:sync_update, %{status: :done, result: result}}, 5_000
-        assert result.invoices_upserted == 1
-      end
+      Sanbase.MimicHelpers.stub_mocks([stripe_mock([invoice()])])
+
+      assert :ok = SyncJob.start_job(Date.add(@today, -1), @today, nil)
+      assert_receive {:sync_update, %{status: :done, result: result}}, 5_000
+      assert result.invoices_upserted == 1
 
       assert %{status: :done} = SyncJob.get_state()
     end
@@ -353,9 +358,9 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
   # ─── Helpers ─────────────────────────────────────────────────────────────
 
   defp sync(invoices) do
-    with_mocks [stripe_mock(invoices)] do
-      Sync.sync_range(Date.add(@today, -1), @today)
-    end
+    Sanbase.MimicHelpers.stub_mocks([stripe_mock(invoices)])
+
+    Sync.sync_range(Date.add(@today, -1), @today)
   end
 
   defp completed_run(from_date, to_date) do

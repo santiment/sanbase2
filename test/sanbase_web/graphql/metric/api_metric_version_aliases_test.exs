@@ -29,28 +29,27 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAliasesTest do
     create_alias!(%{version_num: "7.1", version_name: "seven_pit:v1", plan_access: pit()})
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      fn _metric, _selector, _from, _to, opts ->
-        send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
-        {:ok, %{ctx.slug => 100.0}}
-      end
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert %{"aggregatedTimeseriesData" => 100.0} =
-               execute_query(ctx.conn, aggregated_query(ctx, "seven_pit:v1"), "getMetric")
-
-      assert_receive {:adapter_version, "7.1"}
-
-      # Same canonical version, so the same GraphQL cache entry.
-      SanbaseWeb.Graphql.Cache.clear_all()
-
-      assert %{"aggregatedTimeseriesData" => 100.0} =
-               execute_query(ctx.conn, aggregated_query(ctx, "7.1"), "getMetric")
-
-      assert_receive {:adapter_version, "7.1"}
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, fn _metric,
+                                                                                 _selector,
+                                                                                 _from,
+                                                                                 _to,
+                                                                                 opts ->
+      send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
+      {:ok, %{ctx.slug => 100.0}}
     end)
+
+    assert %{"aggregatedTimeseriesData" => 100.0} =
+             execute_query(ctx.conn, aggregated_query(ctx, "seven_pit:v1"), "getMetric")
+
+    assert_receive {:adapter_version, "7.1"}
+
+    # Same canonical version, so the same GraphQL cache entry.
+    SanbaseWeb.Graphql.Cache.clear_all()
+
+    assert %{"aggregatedTimeseriesData" => 100.0} =
+             execute_query(ctx.conn, aggregated_query(ctx, "7.1"), "getMetric")
+
+    assert_receive {:adapter_version, "7.1"}
   end
 
   test "availableVersions returns the number, the name and the description" do

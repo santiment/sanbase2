@@ -1,7 +1,6 @@
 defmodule Sanbase.Alert.TriggerTrendingWordsTrendingWordTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
   import ExUnit.CaptureLog
 
@@ -39,21 +38,25 @@ defmodule Sanbase.Alert.TriggerTrendingWordsTrendingWordTest do
   end
 
   test "evaluate trending words triggers", context do
-    with_mock Sanbase.SocialData.TrendingWords, [:passthrough],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, [%{word: "Santiment", score: 10}] ++ top_words()}
-      end do
-      [triggered] =
-        TrendingWordsTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, [%{word: "Santiment", score: 10}] ++ top_words()}
+         end
+       ]}
+    ])
 
-      assert context.trigger_trending_words.id == triggered.id
-      payload = triggered.trigger.settings.payload |> Map.values() |> List.first()
+    [triggered] =
+      TrendingWordsTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
 
-      assert payload =~
-               "The word **santiment** is in the top 10 trending words on crypto social media."
-    end
+    assert context.trigger_trending_words.id == triggered.id
+    payload = triggered.trigger.settings.payload |> Map.values() |> List.first()
+
+    assert payload =~
+             "The word **santiment** is in the top 10 trending words on crypto social media."
   end
 
   test "signal setting cooldown works for trending words", _context do
@@ -62,21 +65,25 @@ defmodule Sanbase.Alert.TriggerTrendingWordsTrendingWordTest do
         %Tesla.Env{status: 200, body: "ok"}
     end)
 
-    with_mock Sanbase.SocialData.TrendingWords, [:passthrough],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, [%{word: "sANtiment", score: 10}] ++ top_words()}
-      end do
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-             end) =~
-               "In total 1/1 trending_words alerts were sent successfully"
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, [%{word: "sANtiment", score: 10}] ++ top_words()}
+         end
+       ]}
+    ])
 
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+           end) =~
+             "In total 1/1 trending_words alerts were sent successfully"
 
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-             end) =~ "There were no trending_words alerts triggered"
-    end
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+           end) =~ "There were no trending_words alerts triggered"
   end
 
   test "cache works when more than 1 word is triggered", _context do
@@ -85,21 +92,25 @@ defmodule Sanbase.Alert.TriggerTrendingWordsTrendingWordTest do
         %Tesla.Env{status: 200, body: "ok"}
     end)
 
-    with_mock Sanbase.SocialData.TrendingWords, [:passthrough],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, [%{word: "santiment", score: 10}, %{word: "san", score: 11}] ++ top_words()}
-      end do
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-             end) =~
-               "In total 1/1 trending_words alerts were sent successfully"
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, [%{word: "santiment", score: 10}, %{word: "san", score: 11}] ++ top_words()}
+         end
+       ]}
+    ])
 
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+           end) =~
+             "In total 1/1 trending_words alerts were sent successfully"
 
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
-             end) =~ "There were no trending_words alerts triggered"
-    end
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(TrendingWordsTriggerSettings)
+           end) =~ "There were no trending_words alerts triggered"
   end
 
   test "payload is correct when more than 1 word is triggered", context do
@@ -108,26 +119,30 @@ defmodule Sanbase.Alert.TriggerTrendingWordsTrendingWordTest do
         %Tesla.Env{status: 200, body: "ok"}
     end)
 
-    with_mock Sanbase.SocialData.TrendingWords, [:passthrough],
-      get_currently_trending_words: fn _, _ ->
-        {:ok, [%{word: "santiment", score: 10}, %{word: "san", score: 11}] ++ top_words()}
-      end do
-      [triggered] =
-        TrendingWordsTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok, [%{word: "santiment", score: 10}, %{word: "san", score: 11}] ++ top_words()}
+         end
+       ]}
+    ])
 
-      assert context.trigger_trending_words.id == triggered.id
-      payload = triggered.trigger.settings.payload |> Map.values() |> List.first()
+    [triggered] =
+      TrendingWordsTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
 
-      assert payload =~
-               "The words **san** and **santiment** are in the top 10 trending words on crypto social media."
+    assert context.trigger_trending_words.id == triggered.id
+    payload = triggered.trigger.settings.payload |> Map.values() |> List.first()
 
-      assert payload =~ "Trending words at"
+    assert payload =~
+             "The words **san** and **santiment** are in the top 10 trending words on crypto social media."
 
-      assert payload =~
-               "A coin's appearance in trending words may suggest an increased risk of local tops and short-term price correction."
-    end
+    assert payload =~ "Trending words at"
+
+    assert payload =~
+             "A coin's appearance in trending words may suggest an increased risk of local tops and short-term price correction."
   end
 
   defp top_words() do

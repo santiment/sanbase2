@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.ProjectDynamicWatchlistTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
 
@@ -158,23 +157,21 @@ defmodule SanbaseWeb.Graphql.ProjectDynamicWatchlistTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, ["ethereum", "dai", "bitcoin"]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      user_list = execute_mutation(conn, create_watchlist_query(function: function))
-
-      assert user_list["name"] == "My list"
-      assert user_list["color"] == "BLACK"
-      assert user_list["isPublic"] == false
-      assert user_list["user"]["id"] == user.id |> to_string()
-
-      assert length(user_list["listItems"]) == 3
-      assert %{"project" => %{"slug" => "dai"}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => "bitcoin"}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => "ethereum"}} in user_list["listItems"]
     end)
+
+    user_list = execute_mutation(conn, create_watchlist_query(function: function))
+
+    assert user_list["name"] == "My list"
+    assert user_list["color"] == "BLACK"
+    assert user_list["isPublic"] == false
+    assert user_list["user"]["id"] == user.id |> to_string()
+
+    assert length(user_list["listItems"]) == 3
+    assert %{"project" => %{"slug" => "dai"}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => "bitcoin"}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => "ethereum"}} in user_list["listItems"]
   end
 
   test "dynamic watchlist for selector with filtersCombinator OR", context do
@@ -213,22 +210,21 @@ defmodule SanbaseWeb.Graphql.ProjectDynamicWatchlistTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn
       "daily_active_addresses", _, _, _, _, _ -> {:ok, [p1.slug, p2.slug, p3.slug]}
       "nvt", _, _, _, _, _ -> {:ok, [p3.slug, p4.slug, p5.slug]}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = do_execute_mutation(conn, create_watchlist_query(function: function))
 
-      user_list = result["data"]["createWatchlist"]
+    result = do_execute_mutation(conn, create_watchlist_query(function: function))
 
-      assert length(user_list["listItems"]) == 5
-      assert %{"project" => %{"slug" => p1.slug}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => p2.slug}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => p3.slug}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => p4.slug}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => p5.slug}} in user_list["listItems"]
-    end)
+    user_list = result["data"]["createWatchlist"]
+
+    assert length(user_list["listItems"]) == 5
+    assert %{"project" => %{"slug" => p1.slug}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => p2.slug}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => p3.slug}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => p4.slug}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => p5.slug}} in user_list["listItems"]
   end
 
   test "dynamic watchlist for selector - dynamic datetimes", %{conn: conn, user: user} do
@@ -254,27 +250,25 @@ defmodule SanbaseWeb.Graphql.ProjectDynamicWatchlistTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, ["ethereum", "dai", "bitcoin"]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        do_execute_mutation(conn, create_watchlist_query(function: function, is_screener: true))
-
-      user_list = result["data"]["createWatchlist"]
-
-      assert user_list["name"] == "My list"
-      assert user_list["color"] == "BLACK"
-      assert user_list["isPublic"] == false
-      assert user_list["isScreener"]
-      assert user_list["user"]["id"] == user.id |> to_string()
-
-      assert length(user_list["listItems"]) == 3
-      assert %{"project" => %{"slug" => "dai"}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => "bitcoin"}} in user_list["listItems"]
-      assert %{"project" => %{"slug" => "ethereum"}} in user_list["listItems"]
     end)
+
+    result =
+      do_execute_mutation(conn, create_watchlist_query(function: function, is_screener: true))
+
+    user_list = result["data"]["createWatchlist"]
+
+    assert user_list["name"] == "My list"
+    assert user_list["color"] == "BLACK"
+    assert user_list["isPublic"] == false
+    assert user_list["isScreener"]
+    assert user_list["user"]["id"] == user.id |> to_string()
+
+    assert length(user_list["listItems"]) == 3
+    assert %{"project" => %{"slug" => "dai"}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => "bitcoin"}} in user_list["listItems"]
+    assert %{"project" => %{"slug" => "ethereum"}} in user_list["listItems"]
   end
 
   test "dynamic watchlist for market segments", %{conn: conn, user: user} do
@@ -358,24 +352,27 @@ defmodule SanbaseWeb.Graphql.ProjectDynamicWatchlistTest do
   end
 
   test "dynamic watchlist for currently trending projects", %{conn: conn} do
-    with_mock(Sanbase.SocialData.TrendingWords,
-      get_currently_trending_words: fn _, _ ->
-        {:ok,
-         [
-           %{word: "SAN", score: 5},
-           %{word: "bitcoin", score: 3},
-           %{word: "xrp", score: 2},
-           %{word: "random_str", score: 1}
-         ]}
-      end
-    ) do
-      function = %{"name" => "trending_projects"}
-      result = do_execute_mutation(conn, create_watchlist_query(function: function))
-      user_list = result["data"]["createWatchlist"]
-      slugs = user_list["listItems"] |> Enum.map(fn %{"project" => %{"slug" => slug}} -> slug end)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [],
+       [
+         get_currently_trending_words: fn _, _ ->
+           {:ok,
+            [
+              %{word: "SAN", score: 5},
+              %{word: "bitcoin", score: 3},
+              %{word: "xrp", score: 2},
+              %{word: "random_str", score: 1}
+            ]}
+         end
+       ]}
+    ])
 
-      assert slugs |> Enum.sort() == ["santiment", "bitcoin", "xrp"] |> Enum.sort()
-    end
+    function = %{"name" => "trending_projects"}
+    result = do_execute_mutation(conn, create_watchlist_query(function: function))
+    user_list = result["data"]["createWatchlist"]
+    slugs = user_list["listItems"] |> Enum.map(fn %{"project" => %{"slug" => slug}} -> slug end)
+
+    assert slugs |> Enum.sort() == ["santiment", "bitcoin", "xrp"] |> Enum.sort()
   end
 
   defp create_watchlist_query(opts) do

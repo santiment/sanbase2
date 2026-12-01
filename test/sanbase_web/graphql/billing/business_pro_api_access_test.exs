@@ -42,11 +42,11 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
     test "no word, summary or document is masked", context do
       {from, to} = from_to(1, 0)
 
-      Sanbase.Mock.prepare_mock2(
-        &TrendingWords.get_trending_words/6,
+      Mimic.stub(TrendingWords, :get_trending_words, fn _, _, _, _, _, _ ->
         {:ok, trending_words_response(from)}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
+      end)
+
+      Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
       |> Sanbase.Mock.run_with_mocks(fn ->
         top_words = get_top_words(context.conn, from, to)
 
@@ -68,11 +68,11 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
     test "is not masked when a FREE user made the same request first", context do
       {from, to} = from_to(1, 0)
 
-      Sanbase.Mock.prepare_mock2(
-        &TrendingWords.get_trending_words/6,
+      Mimic.stub(TrendingWords, :get_trending_words, fn _, _, _, _, _, _ ->
         {:ok, trending_words_response(from)}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
+      end)
+
+      Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
       |> Sanbase.Mock.run_with_mocks(fn ->
         free_top_words = get_top_words(context.free_conn, from, to)
         assert Enum.map(free_top_words, & &1["word"]) == ["***", "***", "***", "word4"]
@@ -341,12 +341,16 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
   defp capture_trending_words_calls(fun) do
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(TrendingWords, :get_trending_words, fn
-      from, to, _interval, _size, _source, _filter ->
-        send(test_pid, {:trending_words_called, from, to})
-        {:ok, %{}}
-    end)
-    |> Sanbase.Mock.run_with_mocks(fun)
+    get_trending_words = fn from, to, _interval, _size, _source, _filter ->
+      send(test_pid, {:trending_words_called, from, to})
+      {:ok, %{}}
+    end
+
+    # Scoped like the meck block it replaces: the stub ends when `fun` returns
+    Sanbase.MimicHelpers.with_stubs(
+      [{TrendingWords, [], [get_trending_words: get_trending_words]}],
+      fun
+    )
 
     collect_trending_words_calls([])
   end

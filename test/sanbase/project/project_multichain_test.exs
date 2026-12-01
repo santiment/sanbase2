@@ -74,35 +74,34 @@ defmodule Sanbase.ProjectMultichainTest do
         ]
       })
 
-    Sanbase.Mock.prepare_mock(Sanbase.Price, :combined_marketcap_and_volume, fn slugs, _, _, _ ->
+    Mimic.stub(Sanbase.Price, :combined_marketcap_and_volume, fn slugs, _, _, _ ->
       assert length(slugs) == 3
       assert context.project.slug in slugs
       assert "arb-tether" in slugs
       assert "o-tether" in slugs
       {:ok, []}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        watchlist(id: #{watchlist.id}){
-          id
-          historicalStats(from: "utc_now-7d", to: "utc_now", interval: "1d") {
-            datetime
-            marketcap
-            volume
-          }
+
+    query = """
+    {
+      watchlist(id: #{watchlist.id}){
+        id
+        historicalStats(from: "utc_now-7d", to: "utc_now", interval: "1d") {
+          datetime
+          marketcap
+          volume
         }
       }
-      """
+    }
+    """
 
-      data =
-        context.conn
-        |> post("/graphql", query_skeleton(query))
-        |> json_response(200)
+    data =
+      context.conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(200)
 
-      assert %{"data" => %{"watchlist" => %{"historicalStats" => [], "id" => "#{watchlist.id}"}}} ==
-               data
-    end)
+    assert %{"data" => %{"watchlist" => %{"historicalStats" => [], "id" => "#{watchlist.id}"}}} ==
+             data
 
     # Now mark the projects as multichain and expect that only one of them appears in the query
 
@@ -120,33 +119,32 @@ defmodule Sanbase.ProjectMultichainTest do
         ecosystem_id: context.optimism_ecosystem.id
       )
 
-    Sanbase.Mock.prepare_mock(Sanbase.Price, :combined_marketcap_and_volume, fn slugs, _, _, _ ->
+    Mimic.stub(Sanbase.Price, :combined_marketcap_and_volume, fn slugs, _, _, _ ->
       assert length(slugs) == 2
       assert context.project.slug in slugs
       assert "arb-tether" in slugs or "o-tether" in slugs
       {:ok, []}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        watchlist(id: #{watchlist.id}){
-          id
-          historicalStats(from: "utc_now-7d", to: "utc_now", interval: "1d") {
-            datetime
-            marketcap
-            volume
-          }
+
+    query = """
+    {
+      watchlist(id: #{watchlist.id}){
+        id
+        historicalStats(from: "utc_now-7d", to: "utc_now", interval: "1d") {
+          datetime
+          marketcap
+          volume
         }
       }
-      """
+    }
+    """
 
-      data =
-        context.conn
-        |> post("/graphql", query_skeleton(query))
-        |> json_response(200)
+    data =
+      context.conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(200)
 
-      assert %{"data" => %{"watchlist" => %{"historicalStats" => [], "id" => "#{watchlist.id}"}}} ==
-               data
-    end)
+    assert %{"data" => %{"watchlist" => %{"historicalStats" => [], "id" => "#{watchlist.id}"}}} ==
+             data
   end
 end

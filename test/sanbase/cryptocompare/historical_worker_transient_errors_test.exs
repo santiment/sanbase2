@@ -34,11 +34,10 @@ defmodule Sanbase.Cryptocompare.HistoricalWorkerTransientErrorsTest do
     @response response
 
     test "#{inspect(worker)} snoozes on #{name} instead of failing" do
-      Sanbase.Mock.prepare_mock2(&HTTPoison.get/3, @response)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert {:snooze, seconds} = @worker.perform(job(@worker))
-        assert is_integer(seconds) and seconds > 0
-      end)
+      Mimic.stub(HTTPoison, :get, fn _, _, _ -> @response end)
+
+      assert {:snooze, seconds} = @worker.perform(job(@worker))
+      assert is_integer(seconds) and seconds > 0
     end
   end
 

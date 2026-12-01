@@ -27,7 +27,6 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   alias Sanbase.Accounts.Apikey
@@ -52,10 +51,12 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
     "onchain_labels" => "nvt"
   }
 
-  setup_all_with_mocks([
-    {Sanbase.SocialData.TrendingWords, [:passthrough],
-     [get_trending_words: fn _, _, _, _, _, _ -> trending_words_resp() end]}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [get_trending_words: fn _, _, _, _, _, _ -> trending_words_resp() end]}
+    ])
+
     []
   end
 

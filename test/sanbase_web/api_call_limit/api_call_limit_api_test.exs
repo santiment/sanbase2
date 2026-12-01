@@ -599,50 +599,49 @@ defmodule SanbaseWeb.ApiCallLimitTest do
     alias Sanbase.StripeApiTestResponse, as: SATR
 
     test "subscribe while rate limited", context do
-      Sanbase.Mock.prepare_mocks2([
-        {&StripeApi.create_customer_with_card/2, SATR.create_or_update_customer_resp()},
-        {&StripeApi.create_subscription/1, SATR.create_subscription_resp()}
-      ])
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        # Exhaust the minute and hour limits of the sanapi_free plan. The amount
-        # should not exceed the minute limit of the sanapi_pro plan as it will get
-        # ratelimited for the minute
+      customer = SATR.create_or_update_customer_resp()
+      subscription = SATR.create_subscription_resp()
+      Mimic.stub(StripeApi, :create_customer_with_card, fn _, _ -> customer end)
+      Mimic.stub(StripeApi, :create_subscription, fn _ -> subscription end)
 
-        Sanbase.ApiCallLimit.update_usage(
-          :user,
-          :apikey,
-          context.user,
-          _api_calls_count = 550,
-          _result_size = 1000
-        )
+      # Exhaust the minute and hour limits of the sanapi_free plan. The amount
+      # should not exceed the minute limit of the sanapi_pro plan as it will get
+      # ratelimited for the minute
 
-        response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
+      Sanbase.ApiCallLimit.update_usage(
+        :user,
+        :apikey,
+        context.user,
+        _api_calls_count = 550,
+        _result_size = 1000
+      )
 
-        result =
-          response
-          |> json_response(429)
+      response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 
-        %{"errors" => %{"details" => error_msg}} = result
+      result =
+        response
+        |> json_response(429)
 
-        assert error_msg =~ "API Rate Limit Reached. Try again in"
+      %{"errors" => %{"details" => error_msg}} = result
 
-        Sanbase.Billing.Subscription.subscribe(
-          context.user,
-          context.plans.plan_pro
-        )
+      assert error_msg =~ "API Rate Limit Reached. Try again in"
 
-        response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
+      Sanbase.Billing.Subscription.subscribe(
+        context.user,
+        context.plans.plan_pro
+      )
 
-        result =
-          response
-          |> json_response(200)
+      response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 
-        assert result == %{
-                 "data" => %{
-                   "allProjects" => [%{"slug" => context.project.slug}]
-                 }
+      result =
+        response
+        |> json_response(200)
+
+      assert result == %{
+               "data" => %{
+                 "allProjects" => [%{"slug" => context.project.slug}]
                }
-      end)
+             }
     end
   end
 

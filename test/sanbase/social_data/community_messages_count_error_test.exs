@@ -1,5 +1,5 @@
 defmodule Sanbase.SocialData.CommunityMessagesCountErrorTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   alias Sanbase.SocialData.Community
 
@@ -10,34 +10,30 @@ defmodule Sanbase.SocialData.CommunityMessagesCountErrorTest do
   @moduletag capture_log: true
 
   test "single source returns an error when the response is not JSON" do
-    Sanbase.Mock.prepare_mock2(
-      &HTTPoison.get/3,
+    Mimic.stub(HTTPoison, :get, fn _, _, _ ->
       {:ok, %HTTPoison.Response{status_code: 200, body: "<html>not json</html>"}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:error, _} = run(:telegram)
     end)
+
+    assert {:error, _} = run(:telegram)
   end
 
   test "total source returns an error when one source fails" do
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn _url, _headers, options ->
+    Mimic.stub(HTTPoison, :get, fn _url, _headers, options ->
       case options |> Keyword.fetch!(:params) |> List.keyfind("source", 0) do
         {"source", "telegram"} -> {:ok, %HTTPoison.Response{status_code: 200, body: @ok_body}}
         {"source", "reddit"} -> {:error, %HTTPoison.Error{reason: :timeout}}
       end
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:error, _} = run("total")
-    end)
+
+    assert {:error, _} = run("total")
   end
 
   test "total source returns an error when a source request crashes" do
     Process.flag(:trap_exit, true)
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn _url, _headers, _options -> exit(:boom) end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:error, _} = run(:total)
-    end)
+    Mimic.stub(HTTPoison, :get, fn _url, _headers, _options -> exit(:boom) end)
+
+    assert {:error, _} = run(:total)
   end
 
   defp run(source) do

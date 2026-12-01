@@ -28,6 +28,9 @@ defmodule SanbaseWeb.ChannelCase do
   setup tags do
     require Sanbase.CaseHelpers
     Sanbase.CaseHelpers.checkout_shared(tags)
+    # Mimic stubs (see Sanbase.MimicHelpers): per test in async tests, global in sync ones
+    Mimic.set_mimic_from_context(tags)
+    Mimic.verify_on_exit!(tags)
     :ok
   end
 end

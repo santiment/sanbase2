@@ -15,14 +15,18 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
   @product "SANAPI"
 
   setup_all_with_mocks([
-    {Price, [], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
-    {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]},
-    {Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]}
+    {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]}
   ]) do
     []
   end
 
   setup do
+    # Per test: Mimic stubs belong to the process that sets them, so not setup_all
+    Sanbase.MimicHelpers.stub_mocks([
+      {Price, [], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
+      {Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]}
+    ])
+
     Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
 
     user = insert(:user, metric_access_level: "alpha")
@@ -58,7 +62,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -68,7 +72,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -180,7 +186,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -190,7 +196,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -362,7 +370,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
     #   query = signal_query(signal, slug, from, to)
     #   error_message = execute_query_with_error(context.conn, query, "getSignal")
 
-    #   refute called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+    #   refute Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
 
     #   assert error_message ==
     #            """
@@ -427,7 +435,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -437,7 +445,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -586,7 +596,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -596,7 +606,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 

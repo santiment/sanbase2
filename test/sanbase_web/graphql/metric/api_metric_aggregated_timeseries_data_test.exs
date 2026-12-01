@@ -61,25 +61,26 @@ defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
   test "returns data for an available metric", context do
     %{conn: conn, slug: slug, from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      fn _, slug, _, _, _ -> {:ok, %{slug => 100}} end
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_aggregated_timeseries_metric(
-          conn,
-          "daily_active_addresses",
-          %{slug: slug},
-          from,
-          to,
-          nil
-        )
-        |> extract_aggregated_timeseries_data()
-
-      assert result == 100
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, fn _,
+                                                                                 slug,
+                                                                                 _,
+                                                                                 _,
+                                                                                 _ ->
+      {:ok, %{slug => 100}}
     end)
+
+    result =
+      get_aggregated_timeseries_metric(
+        conn,
+        "daily_active_addresses",
+        %{slug: slug},
+        from,
+        to,
+        nil
+      )
+      |> extract_aggregated_timeseries_data()
+
+    assert result == 100
   end
 
   test "returns data for all available metrics", context do

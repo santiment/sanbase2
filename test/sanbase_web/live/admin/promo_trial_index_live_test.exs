@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Admin.PromoTrialLive.IndexTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
   import Phoenix.LiveViewTest
   import Sanbase.Factory
 
@@ -56,52 +55,58 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.IndexTest do
   test "extending the trial days propagates to Stripe", context do
     test_pid = self()
 
-    with_mock StripeApi, [:passthrough],
-      update_subscription: fn stripe_id, params ->
-        send(test_pid, {:stripe_update_subscription, stripe_id, params})
-        StripeApiTestResponse.update_subscription_resp(status: "trialing")
-      end do
-      {:ok, view, _html} = live(context.conn, "/admin/promo_trials")
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         update_subscription: fn stripe_id, params ->
+           send(test_pid, {:stripe_update_subscription, stripe_id, params})
+           StripeApiTestResponse.update_subscription_resp(status: "trialing")
+         end
+       ]}
+    ])
 
-      view
-      |> element("button[phx-click='edit_days'][phx-value-id='#{context.promo_trial.id}']")
-      |> render_click()
+    {:ok, view, _html} = live(context.conn, "/admin/promo_trials")
 
-      view
-      |> element("button[phx-click='shift_days'][phx-value-days='30']")
-      |> render_click()
+    view
+    |> element("button[phx-click='edit_days'][phx-value-id='#{context.promo_trial.id}']")
+    |> render_click()
 
-      view
-      |> element("button[phx-click='save_days'][phx-value-id='#{context.promo_trial.id}']")
-      |> render_click()
+    view
+    |> element("button[phx-click='shift_days'][phx-value-days='30']")
+    |> render_click()
 
-      assert_receive {:stripe_update_subscription, "sub_promo_live", params}
-      assert Repo.get(PromoTrial, context.promo_trial.id).trial_days == 44
-      assert params.cancel_at == params.trial_end - 60
-    end
+    view
+    |> element("button[phx-click='save_days'][phx-value-id='#{context.promo_trial.id}']")
+    |> render_click()
+
+    assert_receive {:stripe_update_subscription, "sub_promo_live", params}
+    assert Repo.get(PromoTrial, context.promo_trial.id).trial_days == 44
+    assert params.cancel_at == params.trial_end - 60
   end
 
   test "cancelling all subscriptions of a promo trial propagates to Stripe", context do
     test_pid = self()
 
-    with_mock StripeApi, [:passthrough],
-      cancel_subscription_immediately: fn stripe_id, _params ->
-        send(test_pid, {:stripe_cancel, stripe_id})
-        StripeApiTestResponse.cancel_subscription_immediately_resp(stripe_id: stripe_id)
-      end do
-      {:ok, view, _html} = live(context.conn, "/admin/promo_trials")
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         cancel_subscription_immediately: fn stripe_id, _params ->
+           send(test_pid, {:stripe_cancel, stripe_id})
+           StripeApiTestResponse.cancel_subscription_immediately_resp(stripe_id: stripe_id)
+         end
+       ]}
+    ])
 
-      view
-      |> element(
-        "button[phx-click='confirm_cancel_all'][phx-value-id='#{context.promo_trial.id}']"
-      )
-      |> render_click()
+    {:ok, view, _html} = live(context.conn, "/admin/promo_trials")
 
-      view |> element("button[phx-click='do_confirmed']") |> render_click()
+    view
+    |> element("button[phx-click='confirm_cancel_all'][phx-value-id='#{context.promo_trial.id}']")
+    |> render_click()
 
-      assert_receive {:stripe_cancel, "sub_promo_live"}
-      assert Repo.get(Subscription, context.subscription.id).status == :canceled
-    end
+    view |> element("button[phx-click='do_confirmed']") |> render_click()
+
+    assert_receive {:stripe_cancel, "sub_promo_live"}
+    assert Repo.get(Subscription, context.subscription.id).status == :canceled
   end
 
   test "searching filters the listed promo trials", context do

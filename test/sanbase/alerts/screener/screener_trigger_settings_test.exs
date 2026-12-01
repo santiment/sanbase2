@@ -128,38 +128,38 @@ defmodule Sanbase.Alert.ScreenerTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 6)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, mock_fun)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # After creation the post create processing adds p1, p2 and p3 to the state.
-      # 0s cooldown so it can be re-run in order to test the behaviour when
-      # the state did not hange
-      {:ok, _user_trigger} =
-        UserTrigger.create_user_trigger(user, %{
-          title: "Generic title",
-          is_public: true,
-          cooldown: "0s",
-          settings: settings_selector
-        })
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, mock_fun)
 
-      # Clear the result of the filter
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
 
-      # First run
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
-             end) =~ "In total 1/1 screener_signal alerts were sent successfully"
+    # After creation the post create processing adds p1, p2 and p3 to the state.
+    # 0s cooldown so it can be re-run in order to test the behaviour when
+    # the state did not hange
+    {:ok, _user_trigger} =
+      UserTrigger.create_user_trigger(user, %{
+        title: "Generic title",
+        is_public: true,
+        cooldown: "0s",
+        settings: settings_selector
+      })
 
-      # Clear the result of the filter
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    # Clear the result of the filter
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
 
-      # Second run
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
-             end) =~ "There were no screener_signal alerts triggered"
-    end)
+    # First run
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
+           end) =~ "In total 1/1 screener_signal alerts were sent successfully"
+
+    # Clear the result of the filter
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    # Second run
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
+           end) =~ "There were no screener_signal alerts triggered"
   end
 
   test "enter/exit screener with watchlist", context do
@@ -177,39 +177,39 @@ defmodule Sanbase.Alert.ScreenerTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 6)
 
-    Sanbase.Mock.prepare_mock(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, mock_fun)
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # After creation the post create processing adds p1, p2 and p3 to the state.
-      # 0s cooldown so it can be re-run in order to test the behaviour when
-      # the state did not hange
-      {:ok, _user_trigger} =
-        UserTrigger.create_user_trigger(user, %{
-          title: "Generic title",
-          is_public: true,
-          cooldown: "0s",
-          settings: settings_watchlist
-        })
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, mock_fun)
 
-      # Clear the result of the filter
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
 
-      # First run
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
-             end) =~
-               "In total 1/1 screener_signal alerts were sent successfully"
+    # After creation the post create processing adds p1, p2 and p3 to the state.
+    # 0s cooldown so it can be re-run in order to test the behaviour when
+    # the state did not hange
+    {:ok, _user_trigger} =
+      UserTrigger.create_user_trigger(user, %{
+        title: "Generic title",
+        is_public: true,
+        cooldown: "0s",
+        settings: settings_watchlist
+      })
 
-      # Clear the result of the filter
-      Sanbase.Cache.clear_all()
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    # Clear the result of the filter
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
 
-      # Second run
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
-             end) =~ "There were no screener_signal alerts triggered"
-    end)
+    # First run
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
+           end) =~
+             "In total 1/1 screener_signal alerts were sent successfully"
+
+    # Clear the result of the filter
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    # Second run
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(ScreenerTriggerSettings)
+           end) =~ "There were no screener_signal alerts triggered"
   end
 
   describe "watchlists in the selector" do

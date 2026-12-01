@@ -16,8 +16,6 @@ defmodule Sanbase.MetricTest do
   ]
 
   setup_all_with_mocks([
-    {Sanbase.Clickhouse.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
     {Sanbase.Clickhouse.Github.MetricAdapter, [:passthrough],
      timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
     {Sanbase.Twitter.MetricAdapter, [:passthrough],
@@ -36,6 +34,16 @@ defmodule Sanbase.MetricTest do
      timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end}
   ]) do
     []
+  end
+
+  # Mimic copies Sanbase.Clickhouse.MetricAdapter (see Sanbase.MimicHelpers), so it
+  # is stubbed per test instead of mocked with meck in setup_all_with_mocks
+  setup do
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, @resp}
+    end)
+
+    :ok
   end
 
   setup do

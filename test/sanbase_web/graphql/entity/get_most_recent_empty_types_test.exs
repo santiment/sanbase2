@@ -1,6 +1,6 @@
 defmodule SanbaseWeb.Graphql.GetMostRecentEmptyTypesTest do
   use SanbaseWeb.ConnCase,
-    async: false,
+    async: true,
     parameterize: [
       %{args: "types: []", selection: "data { insight { id } }"},
       %{args: "", selection: "stats { totalEntitiesCount }"}

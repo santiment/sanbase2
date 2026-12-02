@@ -1,5 +1,5 @@
 defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Ecto.Query
   import Sanbase.Factory

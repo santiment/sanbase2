@@ -8,7 +8,7 @@ defmodule SanbaseWeb.AvailableMetricsLiveTest do
   Only the metrics below get available assets, and the asset checkbox is on by
   default, so the page under test holds exactly them.
   """
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
 

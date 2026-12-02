@@ -1,5 +1,5 @@
 defmodule Sanbase.MCP.AuthTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
 

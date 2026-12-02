@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepthTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   @max_depth 15
 

@@ -400,7 +400,8 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
       # the api_call_limits row.
       %{bundle_plan: plan, project: project} = context
 
-      %{conn: conn} = subscribe(plan, ["social"], email: "bundle-customer@example.com")
+      %{conn: conn} =
+        subscribe(plan, ["social"], email: unique_str("bundle-customer") <> "@example.com")
 
       result = get_metric(conn, @packaged_metrics["social"], project.slug)
 
@@ -411,7 +412,8 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
     test "reports the resolved monthly allowance, not a standard tier's", context do
       %{bundle_plan: plan} = context
 
-      %{user: user} = subscribe(plan, ["social"], email: "bundle-quota@example.com")
+      %{user: user} =
+        subscribe(plan, ["social"], email: unique_str("bundle-quota") <> "@example.com")
 
       {:ok, %{api_calls_limits: limits}} = Sanbase.ApiCallLimit.usage_and_limits(:user, user)
 
@@ -423,7 +425,7 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
       %{bundle_plan: plan} = context
 
       %{subscription: subscription, user: user} =
-        subscribe(plan, ["social"], email: "bundle-addon@example.com")
+        subscribe(plan, ["social"], email: unique_str("bundle-addon") <> "@example.com")
 
       {:ok, _} =
         Item.create(%{

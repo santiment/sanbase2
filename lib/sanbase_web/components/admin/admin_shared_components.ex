@@ -4,7 +4,6 @@ defmodule SanbaseWeb.AdminSharedComponents do
 
   These components extract common patterns found in the admin panel:
   - Action buttons (phx-click buttons with optional count badges)
-  - Filter checkboxes
   - Approval button groups (approve/decline/undo)
   - Status badges
   - Page headers with user details
@@ -37,26 +36,6 @@ defmodule SanbaseWeb.AdminSharedComponents do
       {@text}
       <span :if={@count && @count > 0} class="badge badge-sm badge-ghost">{@count}</span>
     </button>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :name, :string, required: true
-  attr :label, :string, required: true
-  attr :checked, :boolean, default: false
-
-  def filter_checkbox(assigns) do
-    ~H"""
-    <label for={@id} class="label cursor-pointer gap-2 mb-2">
-      <input
-        id={@id}
-        name={@name}
-        type="checkbox"
-        checked={@checked}
-        class="checkbox checkbox-sm checkbox-primary"
-      />
-      <span class="label-text">{@label}</span>
-    </label>
     """
   end
 
@@ -105,10 +84,12 @@ defmodule SanbaseWeb.AdminSharedComponents do
   attr :text, :string, required: true
   attr :disabled, :boolean, required: true
   attr :variant, :string, required: true
+  attr :id, :string, default: nil
 
   def approval_button(assigns) do
     ~H"""
     <button
+      id={@id}
       name={@name}
       value={@value}
       class={["btn btn-sm phx-submit-loading:opacity-75", @variant]}
@@ -127,10 +108,11 @@ defmodule SanbaseWeb.AdminSharedComponents do
   def undo_text(_), do: "Undo"
 
   attr :status, :string, required: true
+  attr :class, :string, default: nil, doc: "Extra classes, e.g. a badge size like badge-xs"
 
   def status_badge(assigns) do
     ~H"""
-    <span class={["badge whitespace-nowrap", status_variant(@status)]}>
+    <span class={["badge whitespace-nowrap", status_variant(@status), @class]}>
       {status_text(@status)}
     </span>
     """

@@ -223,6 +223,22 @@ defmodule Sanbase.Metric.Category.MetricCategoryMapping do
   end
 
   @doc """
+  Lists only the mappings that point to a metric registry record, preloading just
+  the category and group. Lighter than list_all/0 for pages that already hold the
+  registry records and only need the category labels.
+  """
+  @spec list_registry_mappings() :: [t()]
+  def list_registry_mappings() do
+    query =
+      from(m in __MODULE__,
+        where: not is_nil(m.metric_registry_id),
+        preload: [:category, :group]
+      )
+
+    Repo.all(query)
+  end
+
+  @doc """
   Creates a mapping by metric registry ID.
   """
   @spec create_by_metric_registry_id(integer(), integer() | nil, integer() | nil) ::

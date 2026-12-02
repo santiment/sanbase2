@@ -720,7 +720,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.SqlQuery do
   def metrics_with_weighted_age_implementation_query() do
     sql = """
     SELECT dictGet('metrics', 'name', metric_id)
-    FROM available_metrics_experimental
+    FROM experimental.available_metrics_experimental
     """
 
     params = %{}

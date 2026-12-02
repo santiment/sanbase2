@@ -12,7 +12,7 @@ defmodule SanbaseWeb.ScheduledDeprecationLiveTest do
   describe "scheduled deprecation form" do
     setup do
       user = insert(:user)
-      admin_role = insert(:role_admin_panel_viewer)
+      admin_role = insert(:role_admin_panel_editor)
       Sanbase.Accounts.UserRole.create(user.id, admin_role.id)
       {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
       conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)

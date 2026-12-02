@@ -131,8 +131,17 @@ defmodule SanbaseWeb.GenericAdminController do
   end
 
   defp forbid_action(%Plug.Conn{} = conn, resource, action) do
+    # A Viewer is told how to get the Editor role. An Editor or Owner was refused
+    # because the resource does not allow the action, which no role changes.
+    message =
+      if SanbaseWeb.AdminEditPermission.can_edit?(conn),
+        do: "Not allowed to #{action} #{resource}.",
+        else:
+          "Not allowed to #{action} #{resource}. " <>
+            SanbaseWeb.AdminEditPermission.denied_message(conn.assigns[:current_user])
+
     conn
-    |> put_flash(:error, "Not allowed to #{action} #{resource}.")
+    |> put_flash(:error, message)
     |> redirect(to: ~p"/admin/generic?resource=#{resource}")
     |> halt()
   end

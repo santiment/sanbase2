@@ -37,10 +37,10 @@ defmodule SanbaseWeb.MetricRegistrySyncLive do
       />
       <div class="text-base-content/50 text-sm py-2">
         <div>
-          {length(@syncable_metrics)} metric(s) available to be synced from stage to prod}
+          {length(@syncable_metrics)} metric(s) available to be synced from stage to prod
         </div>
         <div :if={@non_syncable_metrics != []}>
-          {length(@non_syncable_metrics)} metric(s) not synced but need(s) to be verified first}
+          {length(@non_syncable_metrics)} metric(s) not synced but need(s) to be verified first
         </div>
       </div>
       <div class="my-4">

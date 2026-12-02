@@ -141,7 +141,8 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
   end
 
   defp build_error_msg(msg) do
-    %{errors: %{details: msg}} |> Jason.encode!()
+    # The message can quote the sent apikey, which may not be valid UTF-8.
+    %{errors: %{details: String.replace_invalid(msg)}} |> Jason.encode!()
   end
 
   defp authenticate(conn, [auth_method | rest]) do

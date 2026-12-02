@@ -6,46 +6,58 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
 
   alias Sanbase.Metric.Registry.Permissions
   alias Sanbase.Metric.Category.MetricCategoryMapping
+  alias Sanbase.Metric.Registry.ChangeSuggestion
   alias SanbaseWeb.AvailableMetricsComponents
   alias SanbaseWeb.AdminSharedComponents
   alias SanbaseWeb.MetricRegistryComponents
 
   require Logger
 
+  # Number of rows rendered at once. The rest are streamed in pages when the user
+  # scrolls to the bottom of the table. Rendering all ~1k+ rows at once makes the
+  # initial load and every filter change send and patch a multi-MB table.
+  @page_size 100
+
+  # The filters applied by the summary counters. The counters count with the same
+  # filters, so the number on a counter always matches the list it opens.
+  @quick_filter_presets %{
+    "unverified" => %{"verified" => "no"},
+    "ready_to_sync" => %{"verified" => "yes", "synced" => "no"}
+  }
+
   @impl true
   def mount(_params, _session, socket) do
-    metrics = if connected?(socket), do: Sanbase.Metric.Registry.all(), else: []
+    roles = socket.assigns.current_user_role_names
 
-    {:ok, metric_ids_with_changes} =
-      if connected?(socket),
-        do: Sanbase.Metric.Registry.Changelog.metric_registry_ids_with_changes(),
-        else: {:ok, MapSet.new()}
+    socket =
+      socket
+      |> assign(
+        page_title: "Metric Registry",
+        show_verified_changes_modal: false,
+        show_not_synced_diff: false,
+        not_synced_metric_registry: nil,
+        # The metrics are loaded only once the socket is connected. Until then the
+        # counts would all be 0, so they are not shown.
+        loaded?: false,
+        metrics: [],
+        visible_metrics_ids: [],
+        shown_count: 0,
+        metric_ids_with_changes: MapSet.new(),
+        pending_change_requests: %{},
+        changed_metrics_ids: [],
+        verified_metrics_updates_map: %{},
+        filter: %{},
+        sort_by: "ID ↑",
+        category_mappings_by_metric_id: %{},
+        can_edit?: Permissions.can?(:edit, roles: roles),
+        can_access_verified_status?: Permissions.can?(:access_verified_status, roles: roles),
+        can_access_sync_status?: Permissions.can?(:access_sync_status, roles: roles)
+      )
+      |> stream(:metrics, [])
 
-    category_mappings_by_metric_id =
-      if connected?(socket) do
-        MetricCategoryMapping.list_all()
-        |> Enum.filter(& &1.metric_registry_id)
-        |> Enum.reduce(%{}, fn m, acc -> Map.update(acc, m.metric_registry_id, [m], &[m | &1]) end)
-      else
-        %{}
-      end
+    socket = if connected?(socket), do: load_metrics(socket), else: socket
 
-    {:ok,
-     socket
-     |> assign(
-       page_title: "Metric Registry",
-       show_verified_changes_modal: false,
-       show_not_synced_diff: false,
-       not_synced_metric_registry: nil,
-       visible_metrics_ids: Enum.map(metrics, & &1.id),
-       metrics: metrics,
-       metric_ids_with_changes: metric_ids_with_changes,
-       changed_metrics_ids: [],
-       verified_metrics_updates_map: %{},
-       filter: %{},
-       sort_by: "ID ↑",
-       category_mappings_by_metric_id: category_mappings_by_metric_id
-     )}
+    {:ok, socket}
   end
 
   @impl true
@@ -82,20 +94,29 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         trim_role_prefix="Metric Registry "
       />
       <div class="text-base-content/60 text-sm py-2">
-        <div>
+        <div :if={@loaded?} id="metrics-count">
           Showing {length(@visible_metrics_ids)} metrics
         </div>
+        <div :if={!@loaded?}>Loading metrics...</div>
       </div>
+      <.summary
+        :if={@loaded?}
+        metrics={@metrics}
+        verified_metrics_updates_map={@verified_metrics_updates_map}
+        pending_change_requests={@pending_change_requests}
+        show_verification_counts={@can_access_verified_status? and @can_access_sync_status?}
+      />
       <.navigation current_user_role_names={@current_user_role_names} />
       <.filters
         filter={@filter}
         changed_metrics_ids={@changed_metrics_ids}
-        current_user_role_names={@current_user_role_names}
+        can_access_verified_status?={@can_access_verified_status?}
         sort_by={@sort_by}
       />
       <AvailableMetricsComponents.table_with_popover_th
         id="metrics_registry"
-        rows={take_ordered(@metrics, @visible_metrics_ids)}
+        rows={@streams.metrics}
+        row_item={fn {_dom_id, metric} -> metric end}
       >
         <:col :let={row} label="ID">
           {row.id}
@@ -108,8 +129,11 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
             status={row.status}
             category_mappings={Map.get(@category_mappings_by_metric_id, row.id, [])}
           />
+          <.pending_change_requests_badge count={Map.get(@pending_change_requests, row.id, 0)} />
         </:col>
-        <:col :let={row} label="Docs"><.docs docs={row.docs} /></:col>
+        <:col :let={row} label="Access">
+          <.access_and_plans row={row} />
+        </:col>
         <:col
           :let={row}
           label="Table"
@@ -120,7 +144,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         </:col>
         <:col
           :let={row}
-          :if={Permissions.can?(:access_verified_status, roles: @current_user_role_names)}
+          :if={@can_access_verified_status?}
           label="Verified Status"
           popover_target="popover-verified-status"
           popover_target_text={get_popover_text(%{key: "Verified Status"})}
@@ -130,7 +154,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
 
         <:col
           :let={row}
-          :if={Permissions.can?(:access_sync_status, roles: @current_user_role_names)}
+          :if={@can_access_sync_status?}
           label="Sync Status"
           popover_target="popover-sync-status"
           popover_target_text={get_popover_text(%{key: "Sync Status"})}
@@ -156,7 +180,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
               Show
             </.link>
             <.link
-              :if={Permissions.can?(:edit, roles: @current_user_role_names)}
+              :if={@can_edit?}
               navigate={~p"/admin/metric_registry/edit/#{row.id}"}
               class="btn btn-sm btn-outline btn-success"
             >
@@ -165,22 +189,66 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
           </div>
         </:col>
       </AvailableMetricsComponents.table_with_popover_th>
+      <div :if={@shown_count < length(@visible_metrics_ids)} class="w-full flex justify-center py-6">
+        <button
+          id="load-more-metrics"
+          type="button"
+          phx-click="load_more"
+          phx-hook="InfiniteScroll"
+          class="btn btn-sm btn-ghost"
+        >
+          Load more ({length(@visible_metrics_ids) - @shown_count} remaining)
+        </button>
+      </div>
     </div>
     """
   end
 
   @impl true
   def handle_event("apply_filters", params, socket) do
-    visible_metrics_ids =
-      apply_filters(socket.assigns.metrics, params)
-      |> Enum.map(& &1.id)
+    # The tri-state chips are not form inputs - their state is kept only in @filter.
+    # Take it from there, so a form change sent right after a chip click (before the
+    # page is patched) cannot reset the chip.
+    chip_names = Enum.map(tri_state_filters(), &elem(&1, 0))
+
+    filter =
+      params
+      |> Map.drop(chip_names)
+      |> Map.merge(Map.take(socket.assigns.filter, chip_names))
+
+    {:noreply, filter_metrics(socket, filter)}
+  end
+
+  # The summary counters at the top apply a preset filter. Other filters are
+  # cleared so the count on the counter matches the rows shown.
+  def handle_event("quick_filter", %{"preset" => preset}, socket)
+      when is_map_key(@quick_filter_presets, preset) do
+    filter = Map.put(@quick_filter_presets[preset], "sort_by", socket.assigns.sort_by)
+
+    {:noreply, filter_metrics(socket, filter)}
+  end
+
+  def handle_event("cycle_filter", %{"name" => name}, socket) do
+    true = Enum.any?(tri_state_filters(), fn {filter_name, _, _, _} -> filter_name == name end)
+    next = %{"" => "yes", "yes" => "no", "no" => ""}
+    current = Map.get(socket.assigns.filter, name, "")
+
+    filter =
+      socket.assigns.filter
+      |> Map.put(name, Map.get(next, current, ""))
+      |> Map.put_new("sort_by", socket.assigns.sort_by)
+
+    {:noreply, filter_metrics(socket, filter)}
+  end
+
+  def handle_event("load_more", _params, socket) do
+    %{visible_metrics_ids: ids, shown_count: shown_count, metrics: metrics} = socket.assigns
+    next_page_ids = ids |> Enum.drop(shown_count) |> Enum.take(@page_size)
 
     {:noreply,
      socket
-     |> assign(
-       visible_metrics_ids: visible_metrics_ids,
-       filter: params
-     )}
+     |> assign(shown_count: shown_count + length(next_page_ids))
+     |> stream(:metrics, metrics_by_ids(metrics, next_page_ids))}
   end
 
   def handle_event("show_verified_changes_modal", _params, socket) do
@@ -209,100 +277,232 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         %{"metric_registry_id" => id, "is_verified" => bool},
         socket
       ) do
-    verified_metrics_updates_map =
-      Map.update(
-        socket.assigns.verified_metrics_updates_map,
-        id,
-        # This will be invoked only the first time the metric registry is updated
-        %{old: Enum.find(socket.assigns.metrics, &(&1.id == id)).is_verified, new: bool},
-        fn map -> Map.put(map, :new, bool) end
-      )
+    Permissions.raise_if_cannot(:access_verified_status,
+      roles: socket.assigns.current_user_role_names
+    )
 
-    # Keep only the IDs and not the full metric list otherwise this list needs to be
-    # updated after each time update_metric/4 is called or the metrics list is mutated
-    # in any other way.
-    changed_metrics_ids =
-      verified_metrics_updates_map
-      |> Enum.reduce([], fn {id, map}, acc ->
-        if map.new != map.old, do: [id | acc], else: acc
-      end)
-
-    {:noreply,
-     assign(socket,
-       changed_metrics_ids: changed_metrics_ids,
-       verified_metrics_updates_map: verified_metrics_updates_map,
-       metrics: update_metric(socket.assigns.metrics, id, :is_verified, bool)
-     )}
+    {:noreply, stage_verified_changes(socket, [{id, bool}])}
   end
 
   def handle_event("confirm_verified_changes_update", _params, socket) do
-    results =
-      for metric <- socket.assigns.metrics, metric.id in socket.assigns.changed_metrics_ids do
-        map = Map.get(socket.assigns.verified_metrics_updates_map, metric.id)
+    Permissions.raise_if_cannot(:access_verified_status,
+      roles: socket.assigns.current_user_role_names
+    )
+
+    changed_ids = socket.assigns.changed_metrics_ids
+    {saved, errors} = persist_verified_changes(socket.assigns)
+
+    # The metrics in memory hold the staged values. Put the saved records in their
+    # place (they also carry the new updated_at) and revert the ones that failed to be
+    # written, so the table does not show a state that is not in the DB.
+    failed_original_values = Enum.map(errors, fn {id, old, _error} -> {id, old} end)
+
+    metrics =
+      socket.assigns.metrics
+      |> replace_metrics(saved)
+      |> put_is_verified(failed_original_values)
+
+    socket =
+      socket
+      |> assign(
+        metrics: metrics,
+        changed_metrics_ids: [],
+        verified_metrics_updates_map: %{},
+        show_verified_changes_modal: false
+      )
+      |> reapply_filters_after_save(changed_ids)
+
+    {:noreply, put_verified_changes_flash(socket, length(changed_ids), errors)}
+  end
+
+  # Writes the staged verified statuses to the DB. Returns the saved records and the
+  # failed ones as {id, old_is_verified, error} tuples.
+  defp persist_verified_changes(%{
+         metrics: metrics,
+         changed_metrics_ids: changed_ids,
+         verified_metrics_updates_map: updates_map
+       }) do
+    {saved, errors} =
+      metrics
+      |> metrics_by_ids(changed_ids)
+      |> Enum.reduce({[], []}, fn metric, {saved, errors} ->
+        %{old: old, new: new} = Map.fetch!(updates_map, metric.id)
 
         # Explicitly put the old is_verified status in the first argument otherwise Ecto
-        # will decide that the value does not change and will not mutate the DB
-        Sanbase.Metric.Registry.update_is_verified(
-          # Put the old is_verified here so after a few toggles we still know
-          # how it started
-          %{metric | is_verified: map.old},
-          map.new
-        )
-      end
+        # will decide that the value does not change and will not mutate the DB.
+        # Put the old is_verified here so after a few toggles we still know how it started
+        case Sanbase.Metric.Registry.update_is_verified(%{metric | is_verified: old}, new) do
+          {:ok, updated} -> {[updated | saved], errors}
+          {:error, error} -> {saved, [{metric.id, old, error} | errors]}
+        end
+      end)
 
-    errors = Enum.filter(results, &match?({:error, _}, &1))
+    {saved, Enum.reverse(errors)}
+  end
 
-    case errors do
-      [_ | _] ->
-        {:noreply,
-         socket
-         |> assign(
-           changed_metric_ids: [],
-           verified_metrics_updates_map: %{},
-           show_verified_changes_modal: false
-         )
-         |> put_flash(
-           :error,
-           """
-           Successfully updated the is_verified status of #{length(socket.assigns.changed_metrics_ids) - length(errors)} metric metrics.
-           Failed to update the is_verified status of #{length(errors)} metric metrics.
+  defp replace_metrics(metrics, []), do: metrics
 
-           Errors:
-           #{Enum.map(errors, fn {:error, error} -> changeset_errors_string(error) end) |> Enum.join(", ")}
-           """
-         )}
+  defp replace_metrics(metrics, updated) do
+    updated_by_id = Map.new(updated, &{&1.id, &1})
+    Enum.map(metrics, &Map.get(updated_by_id, &1.id, &1))
+  end
 
-      [] ->
-        {:noreply,
-         socket
-         |> assign(
-           changed_metrics_ids: [],
-           verified_metrics_updates_map: %{},
-           show_verified_changes_modal: false
-         )
-         |> put_flash(
-           :info,
-           "Successfully updated the is_verified status of #{length(socket.assigns.changed_metrics_ids)} metric metrics"
-         )}
+  defp put_verified_changes_flash(socket, changed_count, []) do
+    put_flash(
+      socket,
+      :info,
+      "Successfully updated the is_verified status of #{changed_count} metrics"
+    )
+  end
+
+  defp put_verified_changes_flash(socket, changed_count, errors) do
+    errors_str =
+      Enum.map_join(errors, ", ", fn {_id, _old, error} -> changeset_errors_string(error) end)
+
+    put_flash(
+      socket,
+      :error,
+      """
+      Successfully updated the is_verified status of #{changed_count - length(errors)} metrics.
+      Failed to update the is_verified status of #{length(errors)} metrics.
+
+      Errors:
+      #{errors_str}
+      """
+    )
+  end
+
+  defp load_metrics(socket) do
+    metrics = Sanbase.Metric.Registry.all()
+
+    {:ok, metric_ids_with_changes} =
+      Sanbase.Metric.Registry.Changelog.metric_registry_ids_with_changes()
+
+    category_mappings_by_metric_id =
+      MetricCategoryMapping.list_registry_mappings()
+      |> Enum.group_by(& &1.metric_registry_id)
+
+    socket
+    |> assign(
+      loaded?: true,
+      metrics: metrics,
+      metric_ids_with_changes: metric_ids_with_changes,
+      pending_change_requests: ChangeSuggestion.pending_counts_by_metric_registry_id(),
+      category_mappings_by_metric_id: category_mappings_by_metric_id
+    )
+    |> show_metrics(Enum.map(metrics, & &1.id))
+  end
+
+  # Apply the filters to the saved values and show the first page of the result
+  defp filter_metrics(socket, filter) do
+    visible_metrics_ids =
+      socket.assigns
+      |> saved_metrics()
+      |> apply_filters(filter)
+      |> Enum.map(& &1.id)
+
+    socket
+    |> assign(filter: filter, sort_by: Map.get(filter, "sort_by", socket.assigns.sort_by))
+    |> show_metrics(visible_metrics_ids)
+  end
+
+  # Reset the stream to the first page(s) of the given (already filtered and sorted) ids
+  defp show_metrics(socket, visible_metrics_ids, count \\ @page_size) do
+    first_page_ids = Enum.take(visible_metrics_ids, count)
+
+    socket
+    |> assign(visible_metrics_ids: visible_metrics_ids, shown_count: length(first_page_ids))
+    |> stream(:metrics, metrics_by_ids(socket.assigns.metrics, first_page_ids), reset: true)
+  end
+
+  # After the verified changes are saved, apply the active filters again, so a
+  # metric that no longer matches them (e.g. unverified while filtering by
+  # Verified = yes) is removed. Toggling alone does not do this - a staged row
+  # stays visible so the toggle can be reverted before it is saved.
+  defp reapply_filters_after_save(socket, changed_ids) do
+    %{filter: filter, visible_metrics_ids: visible_ids, shown_count: shown_count} =
+      socket.assigns
+
+    new_visible_ids =
+      socket.assigns |> saved_metrics() |> apply_filters(filter) |> Enum.map(& &1.id)
+
+    if new_visible_ids == visible_ids do
+      refresh_rows(socket, changed_ids)
+    else
+      # Keep the already loaded pages, so the table does not jump back to the top
+      show_metrics(socket, new_visible_ids, max(shown_count, @page_size))
     end
   end
 
-  defp docs(assigns) do
-    ~H"""
-    <div>
-      <span :if={@docs == []} class="text-base-content/60 text-sm font-semibold">Missing</span>
-      <span :if={@docs != []} class="text-base-content text-sm font-semibold">
-        <.link
-          :for={%{link: link} <- @docs}
-          class="underline text-primary hover:text-primary/80 hover:cursor-pointer"
-          href={link}
-          target="_blank"
-        >
-          Link
-        </.link>
-      </span>
-    </div>
-    """
+  # The metrics as stored in the DB, without the staged (not yet confirmed) verified
+  # status changes. Filters and counters use them, so toggling a row does not hide it
+  # or change the counters before the change is saved.
+  defp saved_metrics(%{metrics: metrics, verified_metrics_updates_map: updates_map}) do
+    put_is_verified(metrics, Enum.map(updates_map, fn {id, %{old: old}} -> {id, old} end))
+  end
+
+  # Re-render only the rows that are currently in the DOM. Inserting a row that is
+  # not rendered yet would append it at the end of the table.
+  defp refresh_rows(socket, ids) do
+    %{visible_metrics_ids: visible_ids, shown_count: shown_count, metrics: metrics} =
+      socket.assigns
+
+    shown_ids = visible_ids |> Enum.take(shown_count) |> MapSet.new()
+    ids = Enum.filter(ids, &(&1 in shown_ids))
+
+    metrics
+    |> metrics_by_ids(ids)
+    |> Enum.reduce(socket, fn metric, acc -> stream_insert(acc, :metrics, metric) end)
+  end
+
+  defp stage_verified_changes(socket, changes) do
+    verified_metrics_updates_map =
+      merge_verified_updates(
+        socket.assigns.verified_metrics_updates_map,
+        socket.assigns.metrics,
+        changes
+      )
+
+    # Keep only the IDs and not the full metric list otherwise this list needs to be
+    # updated after each time the metrics list is mutated.
+    changed_metrics_ids =
+      for {id, %{old: old, new: new}} <- verified_metrics_updates_map, old != new, do: id
+
+    socket
+    |> assign(
+      changed_metrics_ids: changed_metrics_ids,
+      verified_metrics_updates_map: verified_metrics_updates_map,
+      metrics: put_is_verified(socket.assigns.metrics, changes)
+    )
+    |> refresh_rows(Enum.map(changes, &elem(&1, 0)))
+  end
+
+  defp merge_verified_updates(updates_map, metrics, changes) do
+    metrics_by_id = Map.new(metrics, &{&1.id, &1})
+
+    Enum.reduce(changes, updates_map, fn {id, bool}, acc ->
+      Map.update(
+        acc,
+        id,
+        # Invoked only the first time the metric is staged, so after a few toggles
+        # we still know the value stored in the DB
+        %{old: Map.fetch!(metrics_by_id, id).is_verified, new: bool},
+        &Map.put(&1, :new, bool)
+      )
+    end)
+  end
+
+  defp put_is_verified(metrics, []), do: metrics
+
+  defp put_is_verified(metrics, id_value_pairs) do
+    values = Map.new(id_value_pairs)
+
+    Enum.map(metrics, fn metric ->
+      case Map.fetch(values, metric.id) do
+        {:ok, value} -> %{metric | is_verified: value}
+        :error -> metric
+      end
+    end)
   end
 
   defp tables_and_interval(assigns) do
@@ -394,7 +594,7 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
       <div :if={@changed_metrics_ids != []}>
         <.table
           id="confirm_verified_changes_update_table"
-          rows={Enum.filter(@metrics, &(&1.id in @changed_metrics_ids))}
+          rows={metrics_by_ids(@metrics, @changed_metrics_ids)}
         >
           <:col :let={row} label="Metric" col_class="max-w-[420px]">
             <MetricRegistryComponents.metric_names
@@ -412,7 +612,9 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         </.table>
         <div class="mt-4">
           <AdminSharedComponents.action_button
+            id="confirm-verified-changes"
             phx_click="confirm_verified_changes_update"
+            phx_disable_with="Saving..."
             class="btn-success"
             text="Confirm Changes"
             count={length(@changed_metrics_ids)}
@@ -427,6 +629,104 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     </div>
     """
   end
+
+  attr :metrics, :list, required: true
+  attr :verified_metrics_updates_map, :map, required: true
+  attr :pending_change_requests, :map, required: true
+  attr :show_verification_counts, :boolean, required: true
+
+  # Counters of what is left to do. The verification ones apply a filter on click,
+  # the change requests one leads to the change requests page. They count the saved
+  # values, not the staged toggles, with the same filters the counters apply.
+  defp summary(assigns) do
+    metrics = saved_metrics(assigns)
+
+    assigns =
+      assign(assigns,
+        unverified_count: preset_count(metrics, "unverified"),
+        ready_to_sync_count: preset_count(metrics, "ready_to_sync"),
+        pending_change_requests_count:
+          assigns.pending_change_requests |> Map.values() |> Enum.sum()
+      )
+
+    ~H"""
+    <div id="metric-registry-summary" class="flex flex-wrap items-center gap-2 my-1 text-xs">
+      <button
+        :if={@show_verification_counts}
+        id="summary-unverified"
+        type="button"
+        phx-click={JS.push("quick_filter", value: %{preset: "unverified"})}
+        title="Show the metrics waiting for verification"
+        class="badge badge-soft badge-error gap-1 cursor-pointer hover:brightness-95"
+      >
+        <span class="font-bold">{@unverified_count}</span> waiting for verification
+      </button>
+      <button
+        :if={@show_verification_counts}
+        id="summary-ready-to-sync"
+        type="button"
+        phx-click={JS.push("quick_filter", value: %{preset: "ready_to_sync"})}
+        title="Show the verified metrics that are not synced yet"
+        class="badge badge-soft badge-success gap-1 cursor-pointer hover:brightness-95"
+      >
+        <span class="font-bold">{@ready_to_sync_count}</span> ready to sync
+      </button>
+      <.link
+        id="summary-pending-change-requests"
+        navigate={~p"/admin/metric_registry/change_suggestions"}
+        title="Open the change requests"
+        class="badge badge-soft badge-warning gap-1 hover:brightness-95"
+      >
+        <span class="font-bold">{@pending_change_requests_count}</span>
+        pending change {if(@pending_change_requests_count == 1, do: "request", else: "requests")}
+      </.link>
+    </div>
+    """
+  end
+
+  attr :count, :integer, required: true
+
+  defp pending_change_requests_badge(assigns) do
+    ~H"""
+    <.link
+      :if={@count > 0}
+      navigate={~p"/admin/metric_registry/change_suggestions"}
+      class="badge badge-xs badge-warning badge-soft mt-1 whitespace-nowrap"
+    >
+      {@count} pending change {if(@count == 1, do: "request", else: "requests")}
+    </.link>
+    """
+  end
+
+  attr :row, :map, required: true
+
+  defp access_and_plans(assigns) do
+    ~H"""
+    <div class="flex flex-col items-start gap-0.5 text-xs">
+      <span class={[
+        "badge badge-xs badge-soft uppercase",
+        if(@row.access == "free", do: "badge-success", else: "badge-warning")
+      ]}>
+        {@row.access}
+      </span>
+      <div class="text-nowrap">
+        <span class="text-base-content/60">Sanbase:</span>
+        <span data-plan="sanbase" class={plan_class(@row.sanbase_min_plan)}>{@row.sanbase_min_plan ||
+          "-"}</span>
+      </div>
+      <div class="text-nowrap">
+        <span class="text-base-content/60">API:</span>
+        <span data-plan="api" class={plan_class(@row.sanapi_min_plan)}>{@row.sanapi_min_plan || "-"}</span>
+      </div>
+    </div>
+    """
+  end
+
+  defp plan_class("pro"), do: "font-semibold text-info"
+  defp plan_class("max"), do: "font-semibold text-secondary"
+  defp plan_class(_), do: nil
+
+  attr :row, :map, required: true
 
   defp verified_toggle(assigns) do
     ~H"""
@@ -534,9 +834,16 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
   end
 
   defp filters(assigns) do
+    assigns = assign(assigns, :plans, ["free", "pro", "max"])
+
     ~H"""
     <div>
-      <form phx-change="apply_filters" class="flex flex-col mb-4">
+      <form
+        id="metric-registry-filters"
+        phx-change="apply_filters"
+        phx-submit="apply_filters"
+        class="flex flex-col mb-4"
+      >
         <div>
           <span class="text-sm font-semibold leading-6 text-base-content">Filters</span>
           <div class="flex flex-col flex-wrap space-y-2 items-start md:flex-row md:items-center md:gap-x-2 md:space-y-0">
@@ -547,32 +854,40 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
               placeholder="Filter by metric name"
             />
 
-            <.filter_status value={@filter["status"]} />
+            <.filter_select
+              name="status"
+              value={@filter["status"]}
+              prompt="All Statuses"
+              options={
+                Enum.map(Sanbase.Metric.Registry.allowed_statuses(), &{String.capitalize(&1), &1})
+              }
+            />
+            <.filter_select
+              name="access"
+              value={@filter["access"]}
+              prompt="Any Access"
+              options={[{"Free", "free"}, {"Restricted", "restricted"}]}
+            />
+            <.filter_select
+              name="sanbase_min_plan"
+              value={@filter["sanbase_min_plan"]}
+              prompt="Any Sanbase Plan"
+              options={Enum.map(@plans, &{"Sanbase: #{String.capitalize(&1)}", &1})}
+            />
+            <.filter_select
+              name="sanapi_min_plan"
+              value={@filter["sanapi_min_plan"]}
+              prompt="Any API Plan"
+              options={Enum.map(@plans, &{"API: #{String.capitalize(&1)}", &1})}
+            />
           </div>
-          <div class="flex flex-row mt-4 space-x-2 ">
-            <AdminSharedComponents.filter_checkbox
-              id="not-deprecated-only"
-              name="not_deprecated_only"
-              label="Not Deprecated"
-              checked={@filter["not_deprecated_only"] == "on"}
-            />
-            <AdminSharedComponents.filter_checkbox
-              id="unverified-only"
-              name="unverified_only"
-              label="Unverified"
-              checked={@filter["unverified_only"] == "on"}
-            />
-            <AdminSharedComponents.filter_checkbox
-              id="not-synced-only"
-              name="not_synced_only"
-              label="Not Synced"
-              checked={@filter["not_synced_only"] == "on"}
-            />
-            <AdminSharedComponents.filter_checkbox
-              id="no-docs-only"
-              name="no_docs_only"
-              label="Without Docs"
-              checked={@filter["no_docs_only"] == "on"}
+          <div class="flex flex-wrap items-center gap-2 mt-3">
+            <.tri_state_filter
+              :for={{name, label, negated_label, _predicate} <- tri_state_filters()}
+              name={name}
+              label={label}
+              negated_label={negated_label}
+              value={@filter[name]}
             />
           </div>
         </div>
@@ -597,7 +912,8 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
         </div>
       </form>
       <AdminSharedComponents.action_button
-        :if={Permissions.can?(:access_verified_status, roles: @current_user_role_names)}
+        :if={@can_access_verified_status?}
+        id="show-verified-changes"
         phx_click="show_verified_changes_modal"
         class={
           if(@changed_metrics_ids == [],
@@ -627,47 +943,112 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     """
   end
 
-  defp filter_status(assigns) do
+  attr :name, :string, required: true
+  attr :value, :string, default: nil
+  attr :prompt, :string, required: true
+  attr :options, :list, required: true, doc: "A list of {label, value} tuples"
+
+  defp filter_select(assigns) do
     ~H"""
-    <select
-      name="status"
-      class="select select-bordered select-sm w-48"
-    >
-      <option value="">All Statuses</option>
-      <option
-        :for={status <- Sanbase.Metric.Registry.allowed_statuses()}
-        value={status}
-        selected={@value == status}
-      >
-        {String.capitalize(status)}
-      </option>
-    </select>
+    <.input
+      type="select"
+      id={"filter-#{@name}"}
+      name={@name}
+      value={@value}
+      prompt={@prompt}
+      options={@options}
+      outer_div_class="w-44 mb-0 py-0"
+    />
     """
   end
 
-  defp update_metric(metrics, id, key, value) do
-    Enum.map(metrics, fn metric ->
-      if metric.id == id do
-        %{metric | key => value}
-      else
-        metric
-      end
-    end)
+  attr :name, :string, required: true
+  attr :label, :string, required: true, doc: "Shown for 'any' and 'yes', e.g. Verified"
+  attr :negated_label, :string, required: true, doc: "Shown for 'no', e.g. Unverified"
+  attr :value, :string, default: nil
+
+  # A chip that cycles any -> yes -> no on click. Its value is kept only in @filter
+  # on the server, not in a form input - see the apply_filters handler.
+  defp tri_state_filter(assigns) do
+    assigns = assign(assigns, :value, assigns.value || "")
+
+    ~H"""
+    <button
+      type="button"
+      id={"filter-#{@name}"}
+      data-state={if(@value == "", do: "any", else: @value)}
+      phx-click={JS.push("cycle_filter", value: %{name: @name})}
+      title="Click to switch between: any, yes, no"
+      class={[
+        "badge gap-1 cursor-pointer select-none transition-colors",
+        tri_state_class(@value)
+      ]}
+    >
+      <.icon :if={@value == "yes"} name="hero-check" class="size-3" />
+      <.icon :if={@value == "no"} name="hero-x-mark" class="size-3" />
+      {if(@value == "no", do: @negated_label, else: @label)}
+    </button>
+    """
   end
+
+  defp tri_state_class("yes"), do: "badge-primary"
+  defp tri_state_class("no"), do: "badge-neutral"
+
+  defp tri_state_class(_),
+    do: "badge-ghost text-base-content/60 hover:text-base-content hover:bg-base-300"
 
   defp apply_filters(metrics, filters) do
-    metrics
-    |> maybe_apply_filter(:not_deprecated_only, filters)
-    |> maybe_apply_filter(:match_metric, filters)
-    |> maybe_apply_filter(:status, filters)
-    |> maybe_apply_filter(:unverified_only, filters)
-    |> maybe_apply_filter(:not_synced_only, filters)
-    |> maybe_apply_filter(:no_docs_only, filters)
-    |> maybe_apply_filter(:sort_by, filters)
+    tri_state_filtered =
+      Enum.reduce(tri_state_filters(), metrics, fn {name, _, _, predicate}, acc ->
+        filter_tri_state(acc, filters, name, predicate)
+      end)
+
+    tri_state_filtered
+    |> filter_by_name(filters)
+    |> filter_by_value(filters, :status)
+    |> filter_by_value(filters, :access)
+    |> filter_by_value(filters, :sanbase_min_plan)
+    |> filter_by_value(filters, :sanapi_min_plan)
+    |> sort_metrics(filters)
   end
 
-  defp maybe_apply_filter(metrics, :match_metric, %{"match_metric" => query})
-       when query != "" do
+  # The Any / Yes / No filter chips: {name, label, label when "no", predicate for "yes"}
+  defp tri_state_filters() do
+    [
+      {"deprecated", "Deprecated", "Not deprecated", &deprecated?/1},
+      {"verified", "Verified", "Unverified", &(&1.is_verified == true)},
+      {"synced", "Synced", "Not synced", &(&1.sync_status == "synced")},
+      {"has_docs", "Has docs", "Without docs", &(&1.docs != [])}
+    ]
+  end
+
+  # Keep the metrics whose field equals the selected value. "" means any value.
+  defp filter_by_value(metrics, filters, field) do
+    case Map.get(filters, to_string(field)) do
+      value when value in [nil, ""] -> metrics
+      value -> Enum.filter(metrics, &(Map.get(&1, field) == value))
+    end
+  end
+
+  # "yes" keeps the metrics matching the predicate, "no" keeps the rest, "" keeps all.
+  defp filter_tri_state(metrics, filters, name, predicate) do
+    case Map.get(filters, name) do
+      "yes" -> Enum.filter(metrics, predicate)
+      "no" -> Enum.reject(metrics, predicate)
+      _ -> metrics
+    end
+  end
+
+  defp deprecated?(metric) do
+    metric.is_deprecated == true or
+      (not is_nil(metric.hard_deprecate_after) and
+         DateTime.before?(metric.hard_deprecate_after, DateTime.utc_now()))
+  end
+
+  defp preset_count(metrics, preset),
+    do: metrics |> apply_filters(@quick_filter_presets[preset]) |> length()
+
+  defp filter_by_name(metrics, %{"match_metric" => query}) when query != "" do
     query = String.downcase(query)
     query_parts = String.split(query)
 
@@ -682,42 +1063,9 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     |> Enum.sort_by(&String.jaro_distance(query, &1.metric), :desc)
   end
 
-  defp maybe_apply_filter(metrics, :not_deprecated_only, %{"not_deprecated_only" => "on"}) do
-    metrics
-    |> Enum.reject(fn m ->
-      m.hard_deprecate_after && DateTime.before?(m.hard_deprecate_after, DateTime.utc_now())
-    end)
-  end
+  defp filter_by_name(metrics, _filters), do: metrics
 
-  defp maybe_apply_filter(metrics, :unverified_only, %{"unverified_only" => "on"}) do
-    metrics
-    |> Enum.filter(fn m ->
-      m.is_verified == false
-    end)
-  end
-
-  defp maybe_apply_filter(metrics, :not_synced_only, %{"not_synced_only" => "on"}) do
-    metrics
-    |> Enum.filter(fn m ->
-      m.sync_status != "synced"
-    end)
-  end
-
-  defp maybe_apply_filter(metrics, :no_docs_only, %{"no_docs_only" => "on"}) do
-    metrics
-    |> Enum.filter(fn m ->
-      m.docs == []
-    end)
-  end
-
-  defp maybe_apply_filter(metrics, :status, %{"status" => status}) when status != "" do
-    metrics
-    |> Enum.filter(fn m ->
-      m.status == status
-    end)
-  end
-
-  defp maybe_apply_filter(metrics, :sort_by, %{"sort_by" => sort_by}) do
+  defp sort_metrics(metrics, %{"sort_by" => sort_by}) do
     case sort_by do
       "ID ↑" -> Enum.sort_by(metrics, & &1.id, :asc)
       "ID ↓" -> Enum.sort_by(metrics, & &1.id, :desc)
@@ -730,10 +1078,13 @@ defmodule SanbaseWeb.MetricRegistryIndexLive do
     end
   end
 
-  defp maybe_apply_filter(metrics, _, _), do: metrics
+  defp sort_metrics(metrics, _filters), do: metrics
 
-  defp take_ordered(metrics, ids) do
+  # Returns the metrics with the given ids, in the order of the ids
+  defp metrics_by_ids(_metrics, []), do: []
+
+  defp metrics_by_ids(metrics, ids) do
     metrics_map = Map.new(metrics, &{&1.id, &1})
-    Enum.map(ids, &Map.get(metrics_map, &1))
+    Enum.map(ids, &Map.fetch!(metrics_map, &1))
   end
 end

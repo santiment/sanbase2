@@ -191,7 +191,7 @@ defmodule SanbaseWeb.NotificationsLive.BroadcastOverviewLive do
   defp deny_delete(socket) do
     socket
     |> assign(:confirming, nil)
-    |> put_flash(:error, "You don't have permission to delete broadcasts.")
+    |> SanbaseWeb.AdminEditPermission.put_denied_flash()
   end
 
   defp recipients_url(notification_id) do

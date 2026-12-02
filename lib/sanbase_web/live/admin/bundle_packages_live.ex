@@ -12,6 +12,9 @@ defmodule SanbaseWeb.Admin.BundlePackagesLive do
 
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(publish)}}
+
   alias Sanbase.Billing.Plan.Bundle.ApiCallAddon
   alias Sanbase.Billing.Plan.Bundle.Package
   alias Sanbase.Billing.Plan.Bundle.PackageSnapshot

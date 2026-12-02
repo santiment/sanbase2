@@ -1,6 +1,11 @@
 defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission,
+            {:write_events,
+             ~w(edit_days save_days confirm_cancel_all confirm_cancel_subscription do_confirmed)}}
+
   import SanbaseWeb.AdminLiveHelpers, only: [parse_int: 2]
 
   alias Sanbase.Billing.Subscription.PromoTrial

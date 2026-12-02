@@ -13,7 +13,10 @@ defmodule Sanbase.SocialData.MetricshubLiveTest do
 
   Set METRICS_HUB_LIVE_URL to test against another metricshub server.
   """
-  use ExUnit.Case, async: false
+  # DataCase gives the slug tests a local test database to store the project in
+  use Sanbase.DataCase, async: false
+
+  import Sanbase.Factory
 
   alias Sanbase.SocialData.{ActiveUsers, Community, Sentiment, SocialVolume, Tweet}
 
@@ -171,6 +174,65 @@ defmodule Sanbase.SocialData.MetricshubLiveTest do
 
       for %{timeseries_data: data} <- result do
         assert_daily_timeseries(data, :mentions_count, context)
+      end
+    end
+  end
+
+  describe "slug selector" do
+    # A slug is sent to metricshub as the project's social query, and metricshub keys
+    # the response data by that query string.
+    setup do
+      project = insert(:random_project, slug: "bitcoin", name: "Bitcoin", ticker: "BTC")
+      # The default social query of the project
+      assert {:ok, "search_text", ~s/"btc" OR "bitcoin"/} =
+               Sanbase.SocialData.SocialHelper.social_metrics_selector_handler(%{slug: "bitcoin"})
+
+      %{project: project}
+    end
+
+    test "social volume", context do
+      assert {:ok, data} =
+               SocialVolume.social_volume(
+                 %{slug: "bitcoin"},
+                 context.from,
+                 context.to,
+                 "1d",
+                 :total
+               )
+
+      assert_daily_timeseries(data, :mentions_count, context)
+      assert Enum.sum_by(data, & &1.mentions_count) > 0
+    end
+
+    test "social volume with a stored social query", context do
+      insert(:social_volume_query, project: context.project, query: "bitcoin OR btc")
+
+      assert {:ok, data} =
+               SocialVolume.social_volume(
+                 %{slug: "bitcoin"},
+                 context.from,
+                 context.to,
+                 "1d",
+                 "telegram"
+               )
+
+      assert_daily_timeseries(data, :mentions_count, context)
+    end
+
+    for type <- ["positive", "balance"] do
+      @type_name type
+      test "sentiment #{type}", context do
+        assert {:ok, data} =
+                 Sentiment.sentiment(
+                   %{slug: "bitcoin"},
+                   context.from,
+                   context.to,
+                   "1d",
+                   "total",
+                   @type_name
+                 )
+
+        assert_daily_timeseries(data, :value, context)
       end
     end
   end

@@ -123,62 +123,47 @@ defmodule SanbaseWeb.Graphql.AnonymousChatApiTest do
       end)
     end
 
-    test "creates new DYOR dashboard chat for anonymous user", %{conn: conn} do
-      mock_dyor_response()
+    test "refuses a new DYOR dashboard chat for anonymous user", %{conn: conn} do
+      dashboard = insert(:dashboard, is_public: true)
+
+      for type_arg <- ["", "type: DYOR_DASHBOARD"] do
+        mutation = """
+        mutation {
+          sendChatMessage(
+            content: "Analyze Bitcoin trends"
+            context: { dashboardId: "#{dashboard.id}", asset: "bitcoin" }
+            #{type_arg}
+          ) {
+            id
+          }
+        }
+        """
+
+        assert %{"errors" => [%{"message" => message}]} =
+                 conn |> post("/graphql", %{"query" => mutation}) |> json_response(200)
+
+        assert message =~ "DYOR dashboard chat is no longer supported"
+      end
+
+      assert Sanbase.Repo.aggregate(Sanbase.Chat.Chat, :count) == 0
+    end
+
+    test "refuses a new message to an existing DYOR dashboard chat", %{conn: conn} do
+      {:ok, chat} = Chat.create_chat_with_message(nil, "Old question", %{}, "dyor_dashboard")
 
       mutation = """
       mutation {
-        sendChatMessage(
-          content: "Analyze Bitcoin trends"
-          context: {
-            asset: "bitcoin"
-            metrics: ["price_usd"]
-          }
-        ) {
+        sendChatMessage(chatId: "#{chat.id}", content: "New question") {
           id
-          title
-          type
-          chatMessages {
-            content
-            role
-            context
-          }
         }
       }
       """
 
-      conn = post(conn, "/graphql", %{"query" => mutation})
+      assert %{"errors" => [%{"message" => message}]} =
+               conn |> post("/graphql", %{"query" => mutation}) |> json_response(200)
 
-      assert %{
-               "data" => %{
-                 "sendChatMessage" => %{
-                   "id" => chat_id,
-                   "title" => "Analyze Bitcoin trends",
-                   "type" => "DYOR_DASHBOARD",
-                   "chatMessages" => [
-                     %{
-                       "content" => "Analyze Bitcoin trends",
-                       "role" => "USER",
-                       "context" => %{
-                         "asset" => "bitcoin",
-                         "metrics" => ["price_usd"]
-                       }
-                     },
-                     %{
-                       "content" => content,
-                       "role" => "ASSISTANT"
-                     }
-                   ]
-                 }
-               }
-             } = json_response(conn, 200)
-
-      assert String.contains?(content, "Bitcoin analysis shows strong fundamentals")
-
-      # Verify chat exists in database as anonymous
-      chat = Chat.get_chat(chat_id)
-      assert chat.user_id == nil
-      assert chat.type == "dyor_dashboard"
+      assert message =~ "DYOR dashboard chat is no longer supported"
+      assert length(Chat.get_chat_messages(chat.id)) == 1
     end
 
     test "anonymous user can access anonymous chat", %{conn: conn} do
@@ -438,17 +423,5 @@ defmodule SanbaseWeb.Graphql.AnonymousChatApiTest do
       end,
       passthrough: false
     )
-  end
-
-  defp mock_dyor_response do
-    # Mock OpenAI for DYOR dashboard AI responses
-    expect(Sanbase.AI.MockOpenAIClient, :chat_completion, fn _system_prompt,
-                                                             _user_message,
-                                                             _opts ->
-      {:ok,
-       "Bitcoin analysis shows strong fundamentals with current market trends indicating potential for growth."}
-    end)
-
-    # No title generation for anonymous users
   end
 end

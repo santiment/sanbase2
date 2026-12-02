@@ -65,6 +65,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "What are the top Bitcoin metrics?"
+          type: ACADEMY_QA
           context: {
             dashboardId: "crypto_dashboard"
             asset: "bitcoin"
@@ -92,7 +93,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
       # AI generates some title
       assert String.length(result["title"]) > 0
-      assert result["type"] == "DYOR_DASHBOARD"
+      assert result["type"] == "ACADEMY_QA"
       assert result["user"]["id"] == to_string(user.id)
       # At least user message
       assert length(result["chatMessages"]) >= 1
@@ -114,6 +115,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "Simple question"
+          type: ACADEMY_QA
         ) {
           id
           title
@@ -140,6 +142,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "Test message"
+          type: ACADEMY_QA
         ) {
           id
           title
@@ -172,6 +175,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "#{long_message}"
+          type: ACADEMY_QA
         ) {
           title
         }
@@ -188,7 +192,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
   describe "sendChatMessage to existing chat" do
     setup %{user: user} do
-      {:ok, chat} = Chat.create_chat(%{title: "Test Chat", user_id: user.id})
+      {:ok, chat} = Chat.create_chat(%{title: "Test Chat", user_id: user.id, type: "academy_qa"})
       %{chat: chat}
     end
 
@@ -233,7 +237,8 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     end
 
     test "fails when accessing other user's chat", %{other_user: other_user, conn: conn} do
-      {:ok, other_chat} = Chat.create_chat(%{title: "Other Chat", user_id: other_user.id})
+      {:ok, other_chat} =
+        Chat.create_chat(%{title: "Other Chat", user_id: other_user.id, type: "academy_qa"})
 
       mutation = """
       mutation {
@@ -579,6 +584,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "What's Bitcoin's price?"
+          type: ACADEMY_QA
           context: {
             asset: "bitcoin"
             metrics: ["price_usd"]

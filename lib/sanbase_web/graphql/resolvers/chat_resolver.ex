@@ -129,11 +129,20 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
     result
   end
 
+  # The DYOR dashboard chat ran the dashboard's SQL with the max access ClickHouse
+  # repo and gave the rows to the LLM, so any caller could read any table through
+  # a dashboard of their own. It is removed: new DYOR chats are refused, and so
+  # are new messages to the DYOR chats that already exist.
+  @dyor_removed_error "DYOR dashboard chat is no longer supported"
+
   defp do_send_chat_message(args, user_id) do
     context = parse_context_input(Map.get(args, :context, %{}))
     chat_type = convert_enum_to_string(Map.get(args, :type, :dyor_dashboard))
 
     case Map.get(args, :chat_id) do
+      nil when chat_type == "dyor_dashboard" ->
+        {:error, @dyor_removed_error}
+
       nil ->
         create_new_chat_with_message(user_id, args.content, context, chat_type)
 
@@ -165,22 +174,31 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
         {:error, "Chat not found"}
 
       chat ->
-        if can_modify_chat?(chat, user_id) do
-          case Chat.add_message_to_chat(chat_id, content, :user, context) do
-            {:ok, message} ->
-              maybe_generate_ai_response(chat, content, context, user_id,
-                is_new_chat: false,
-                message_id: message.id
-              )
+        cond do
+          not can_modify_chat?(chat, user_id) ->
+            {:error, "Access denied"}
 
-              {:ok, Chat.get_chat_with_messages(chat_id)}
+          chat.type == "dyor_dashboard" ->
+            {:error, @dyor_removed_error}
 
-            {:error, changeset} ->
-              {:error, format_changeset_errors(changeset)}
-          end
-        else
-          {:error, "Access denied"}
+          true ->
+            do_add_message_to_existing_chat(chat, content, context, user_id)
         end
+    end
+  end
+
+  defp do_add_message_to_existing_chat(chat, content, context, user_id) do
+    case Chat.add_message_to_chat(chat.id, content, :user, context) do
+      {:ok, message} ->
+        maybe_generate_ai_response(chat, content, context, user_id,
+          is_new_chat: false,
+          message_id: message.id
+        )
+
+        {:ok, Chat.get_chat_with_messages(chat.id)}
+
+      {:error, changeset} ->
+        {:error, format_changeset_errors(changeset)}
     end
   end
 
@@ -357,32 +375,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
     |> Enum.join("; ")
   end
 
-  defp maybe_generate_ai_response(chat, user_message, context, user_id, opts) do
+  defp maybe_generate_ai_response(chat, user_message, _context, user_id, opts) do
     # Generate AI responses based on chat type
     case chat.type do
-      "dyor_dashboard" ->
-        # Generate DYOR AI response synchronously
-        case ChatAIService.generate_ai_response(user_message, context, chat.id, user_id) do
-          {:ok, ai_response} ->
-            Chat.add_assistant_response(chat.id, ai_response)
-
-          {:error, reason} ->
-            require Logger
-            Logger.error("Failed to generate AI response: #{reason}")
-        end
-
-        # Generate chat title for new chats synchronously (only for authenticated users)
-        if Keyword.get(opts, :is_new_chat, false) && user_id do
-          case ChatAIService.generate_and_update_chat_title_sync(chat.id, user_message) do
-            {:ok, _updated_chat} ->
-              :ok
-
-            {:error, reason} ->
-              require Logger
-              Logger.error("Failed to update chat title: #{inspect(reason)}")
-          end
-        end
-
       "academy_qa" ->
         case AcademyAIService.generate_local_response(user_message, chat.id, user_id, true) do
           {:ok, %{answer: answer, sources: sources, suggestions: suggestions}} ->

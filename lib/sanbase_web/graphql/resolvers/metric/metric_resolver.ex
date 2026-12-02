@@ -419,7 +419,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
          {:ok, data} <-
            Metric.histogram_data(metric, selector, from, to, interval, limit),
          {:ok, data} <- maybe_enrich_with_labels(metric, data) do
-      {:ok, %{values: %{data: data}}}
+      {:ok, %{metric: metric, values: %{data: data}}}
     end
     |> maybe_handle_graphql_error(fn error ->
       handle_graphql_error(metric, args_to_raw_selector(args), error)

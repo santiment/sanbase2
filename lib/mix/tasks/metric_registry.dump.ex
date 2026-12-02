@@ -44,14 +44,12 @@ defmodule Mix.Tasks.MetricRegistry.Dump do
       )
 
     if invalid != [], do: Mix.raise("Invalid options: #{inspect(invalid)}")
-    # A forgotten --dir would otherwise write to the default directory.
     if rest != [], do: Mix.raise("Unexpected arguments: #{inspect(rest)}. Use --dir DIR.")
 
     include_unreleased? = Keyword.get(opts, :include_unreleased, false)
     dir = opts |> Keyword.get(:dir, Dump.default_dir()) |> Path.expand()
 
-    # Not only the committed directory: anything inside the project can be committed by
-    # accident (e.g. a subdirectory or an un-ignored tmp/).
+    # Anything inside the project could get committed.
     if include_unreleased? and inside_project?(dir) do
       Mix.raise(
         "--include-unreleased needs --dir outside the project (#{File.cwd!()}): " <>
@@ -96,8 +94,7 @@ defmodule Mix.Tasks.MetricRegistry.Dump do
     LocalGuard.ensure_local_config!()
     start_repo!()
 
-    # One pinned connection: the live check runs on the same connection as the export,
-    # a single statement, so it reads one snapshot.
+    # Same connection for the live check and the export.
     Sanbase.Repo.checkout(fn ->
       LocalGuard.ensure_local_connection!(Sanbase.Repo)
       Dump.export()
@@ -115,7 +112,7 @@ defmodule Mix.Tasks.MetricRegistry.Dump do
 
     Mix.shell().info("Fetching #{url}")
 
-    # No redirects: following one would send the secret in the query to another URL.
+    # A redirect would forward the secret.
     case Req.get(url,
            params: [secret: secret],
            receive_timeout: @receive_timeout,
@@ -125,7 +122,6 @@ defmodule Mix.Tasks.MetricRegistry.Dump do
         body
 
       {:ok, %Req.Response{status: status}} ->
-        # The body is not printed: it is not useful and the URL carries the secret.
         Mix.raise("Fetching the metric registry dump failed with status #{status}")
 
       {:error, error} ->
@@ -133,7 +129,6 @@ defmodule Mix.Tasks.MetricRegistry.Dump do
     end
   end
 
-  # Only the repo is started, never the whole application.
   defp start_repo!() do
     {:ok, _} = Application.ensure_all_started([:postgrex, :ecto_sql])
 

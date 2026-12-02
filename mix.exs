@@ -205,8 +205,7 @@ defmodule Sanbase.Mixfile do
         "ecto.drop -r Sanbase.Repo",
         "ecto.create -r Sanbase.Repo",
         "ecto.load -r Sanbase.Repo",
-        # Fill the fresh database with the committed metric registry dump. The tables
-        # are empty here, so it does not ask for confirmation.
+        # Empty tables, so no confirmation prompt
         "metric_registry.load"
       ],
       "ecto.migrate": [

@@ -41,7 +41,6 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
   end
 
   @doc false
-  # Pure version of ensure_local_config!/0, so it can be unit tested.
   @spec check_config!(Keyword.t()) :: :ok
   def check_config!(opts) do
     env = Keyword.fetch!(opts, :env)
@@ -91,7 +90,7 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
   @spec check_connection!(Keyword.t()) :: :ok
   def check_connection!(opts) do
     database = Keyword.fetch!(opts, :database)
-    # nil when connected over a unix socket
+    # nil over a unix socket
     server_address = Keyword.fetch!(opts, :server_address)
 
     cond do

@@ -435,12 +435,20 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       assert response["plan"]["name"] == context.plans.plan_pro.name
     end
 
-    test "subscribe to SanAPI CUSTOM plan doesn't give free trial", context do
-      query = subscribe_mutation(context.plans.plan_custom.id)
-      execute_mutation(context.conn, query, "subscribe")
+    test "cannot subscribe to a custom plan", context do
+      bespoke =
+        insert(:plan_custom, id: 1_500, name: "CUSTOM_ACME", product: context.plans.product_api)
 
-      assert_called(StripeApi.create_subscription(:_))
-      refute called(StripeApi.create_subscription(%{trial_end: :_}))
+      for plan <- [context.plans.plan_custom, bespoke] do
+        query = subscribe_mutation(plan.id)
+
+        capture_log(fn ->
+          assert execute_mutation_with_error(context.conn, query) =~
+                   "Custom plans cannot be subscribed to directly"
+        end)
+      end
+
+      assert_not_called(StripeApi.create_subscription(:_))
     end
 
     test "subscribe to SanAPI BUSINESS_MAX plan doesn't give free trial", context do
@@ -469,6 +477,24 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       response = execute_mutation(context.conn, query, "updateSubscription")
 
       assert response["plan"]["name"] == context.plans.plan_pro.name
+    end
+
+    test "cannot move a subscription onto a custom plan", context do
+      subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
+
+      bespoke =
+        insert(:plan_custom, id: 1_501, name: "CUSTOM_ACME", product: context.plans.product_api)
+
+      for plan <- [context.plans.plan_custom, bespoke] do
+        query = update_subscription_mutation(subscription.id, plan.id)
+
+        capture_log(fn ->
+          assert execute_mutation_with_error(context.conn, query) =~
+                   "Custom plans cannot be subscribed to directly"
+        end)
+      end
+
+      assert_not_called(StripeApi.upgrade_downgrade(:_, :_))
     end
 
     test "returns error if subscription is scheduled for cancellation", context do

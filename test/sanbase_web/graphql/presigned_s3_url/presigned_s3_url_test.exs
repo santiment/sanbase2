@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.PresignedS3UrlTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.MimicHelpers, only: [called?: 3]
 

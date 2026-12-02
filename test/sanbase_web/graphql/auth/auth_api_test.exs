@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.AuthApiTest do
-  use SanbaseWeb.ConnCase
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers

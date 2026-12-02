@@ -6,7 +6,7 @@ defmodule SanbaseWeb.Graphql.PrivateEntityCommentsApiTest do
   neither by entity id, nor through the listing without an id, nor through
   `subcomments`.
   """
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers

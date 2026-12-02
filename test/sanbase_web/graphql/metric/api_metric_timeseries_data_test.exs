@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.MimicHelpers, only: [called?: 3]
 
@@ -84,7 +84,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
   test "market segments selector", context do
     %{conn: conn, from: from, to: to, interval: interval} = context
 
-    market_segment = insert(:market_segment, name: "Stablecoin")
+    market_segment = insert(:market_segment, name: unique_str("Stablecoin"))
     insert(:random_project, market_segments: [market_segment])
     insert(:random_project, market_segments: [market_segment])
     insert(:random_project, market_segments: [market_segment])
@@ -127,7 +127,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataTest do
   test "market segments selector with ignored slugs", context do
     %{conn: conn, from: from, to: to, interval: interval} = context
 
-    market_segment = insert(:market_segment, name: "Stablecoin")
+    market_segment = insert(:market_segment, name: unique_str("Stablecoin"))
     _p1 = insert(:random_project, market_segments: [market_segment])
     _p2 = insert(:random_project, market_segments: [market_segment])
     p3 = insert(:random_project, market_segments: [market_segment])

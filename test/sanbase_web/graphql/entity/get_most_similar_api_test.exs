@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.GetMostSimilarApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
@@ -327,12 +327,15 @@ defmodule SanbaseWeb.Graphql.GetMostSimilarApiTest do
   end
 
   test "get most similar with filter", %{conn: conn} do
+    # Tag names are unique, and other async tests insert tags too
+    btc_tag = unique_str("bitcoin")
+
     insight1 =
       insert(:published_post,
         inserted_at: seconds_ago(30),
         title: "Bitcoin price analysis",
         text: "Bitcoin price analysis content",
-        tags: [build(:tag, name: "bitcoin"), build(:tag, name: "price")],
+        tags: [build(:tag, name: btc_tag), build(:tag, name: unique_str("price"))],
         ready_state: "published",
         state: "approved"
       )
@@ -342,7 +345,7 @@ defmodule SanbaseWeb.Graphql.GetMostSimilarApiTest do
         inserted_at: seconds_ago(25),
         title: "Ethereum trends",
         text: "Ethereum trends content",
-        tags: [build(:tag, name: "ethereum")],
+        tags: [build(:tag, name: unique_str("ethereum"))],
         ready_state: "published",
         state: "approved"
       )
@@ -361,7 +364,7 @@ defmodule SanbaseWeb.Graphql.GetMostSimilarApiTest do
           map_as_input_object: true,
           insight: %{
             map_as_input_object: true,
-            tags: ["bitcoin"]
+            tags: [btc_tag]
           }
         }
       )

@@ -103,50 +103,6 @@ defmodule Sanbase.Queries do
     end
   end
 
-  @doc ~s"""
-  Run a query using the system user but tracking the actual requesting user in metadata.
-  This uses the max access dynamic repo to bypass permission restrictions.
-
-  This is intended for internal use where we need to run queries on behalf of users
-  without the user needing the appropriate permissions (e.g., AI chat features).
-  """
-  @spec run_query_internal(Query.t(), QueryMetadata.t(), Keyword.t()) ::
-          {:ok, Executor.Result.t()} | {:error, String.t()}
-  def run_query_internal(%Query{} = query, query_metadata, opts \\ []) do
-    system_user = %User{id: -1}
-
-    with_max_access_dynamic_repo(fn ->
-      with {:ok, environment} <- Environment.new(query, system_user),
-           {:ok, result} <- Queries.Executor.run(query, query_metadata, environment) do
-        maybe_store_execution_data_async(result, system_user.id, opts)
-
-        {:ok, result}
-      end
-    end)
-  end
-
-  # The max access repo must not outlive this call: the executor also sets it
-  # as Ecto's dynamic repo (`ClickhouseRepo.put_dynamic_repo/1`), so every later
-  # ClickhouseRepo call in the same process would otherwise keep using it.
-  # Both values are restored on success, on error and on exception.
-  defp with_max_access_dynamic_repo(fun) do
-    previous_queries_repo = Process.get(:queries_dynamic_repo)
-    previous_clickhouse_repo = Sanbase.ClickhouseRepo.get_dynamic_repo()
-
-    Process.put(:queries_dynamic_repo, max_access_dynamic_repo())
-
-    try do
-      fun.()
-    after
-      case previous_queries_repo do
-        nil -> Process.delete(:queries_dynamic_repo)
-        repo -> Process.put(:queries_dynamic_repo, repo)
-      end
-
-      Sanbase.ClickhouseRepo.put_dynamic_repo(previous_clickhouse_repo)
-    end
-  end
-
   def user_executions_summary(user_id) do
     query = QueryExecution.executions_summary(user_id)
 

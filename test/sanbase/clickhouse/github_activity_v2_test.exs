@@ -38,6 +38,17 @@ defmodule Sanbase.Clickhouse.GithubActivityV2Test do
       end
     end
 
+    test "intraday intervals do not alias an aggregate with the name of its column" do
+      for interval <- ["1h", "5h", "12h", "toStartOfHour"],
+          query <- [
+            SqlQuery.dev_activity_v2_query(["org"], @from, @to, interval),
+            SqlQuery.github_activity_v2_query(["org"], @from, @to, interval)
+          ] do
+        refute query.sql =~ ~r/\b(sum|sumIf|count)\((\w+)[^)]*\)\s+AS\s+\2\b/i,
+               "#{interval} aliases an aggregate with the name of its column"
+      end
+    end
+
     test "the groups span whole days, not the requested time range" do
       query = SqlQuery.dev_activity_v2_query(["org"], @from, @to, "1h")
 

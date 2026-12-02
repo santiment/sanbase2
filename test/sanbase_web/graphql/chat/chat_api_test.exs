@@ -7,6 +7,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   import Sanbase.Factory
   import Sanbase.TestHelpers
   import Mox
+  import Mock
 
   alias Sanbase.Chat
 
@@ -60,11 +61,24 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   end
 
   describe "sendChatMessage mutation" do
+    # These tests check the chat plumbing, not the Academy answer. Without this mock
+    # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
+    # answer).
+    setup_with_mocks([
+      {Sanbase.AI.AcademyAIService, [:passthrough],
+       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
+         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
+       end}
+    ]) do
+      :ok
+    end
+
     test "creates a new chat when chat_id not provided", %{conn: conn, user: user} do
       mutation = """
       mutation {
         sendChatMessage(
           content: "What are the top Bitcoin metrics?"
+          type: ACADEMY_QA
           context: {
             dashboardId: "crypto_dashboard"
             asset: "bitcoin"
@@ -92,7 +106,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
       # AI generates some title
       assert String.length(result["title"]) > 0
-      assert result["type"] == "DYOR_DASHBOARD"
+      assert result["type"] == "ACADEMY_QA"
       assert result["user"]["id"] == to_string(user.id)
       # At least user message
       assert length(result["chatMessages"]) >= 1
@@ -114,6 +128,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "Simple question"
+          type: ACADEMY_QA
         ) {
           id
           title
@@ -140,6 +155,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "Test message"
+          type: ACADEMY_QA
         ) {
           id
           title
@@ -172,6 +188,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
       mutation {
         sendChatMessage(
           content: "#{long_message}"
+          type: ACADEMY_QA
         ) {
           title
         }
@@ -187,8 +204,20 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   end
 
   describe "sendChatMessage to existing chat" do
+    # These tests check the chat plumbing, not the Academy answer. Without this mock
+    # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
+    # answer).
+    setup_with_mocks([
+      {Sanbase.AI.AcademyAIService, [:passthrough],
+       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
+         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
+       end}
+    ]) do
+      :ok
+    end
+
     setup %{user: user} do
-      {:ok, chat} = Chat.create_chat(%{title: "Test Chat", user_id: user.id})
+      {:ok, chat} = Chat.create_chat(%{title: "Test Chat", user_id: user.id, type: "academy_qa"})
       %{chat: chat}
     end
 
@@ -221,6 +250,13 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
       # Should have the new message
       messages = result["chatMessages"]
+
+      # The answer comes from the mocked Academy pipeline, not from OpenAI
+      assert Enum.any?(
+               messages,
+               &(&1["role"] == "ASSISTANT" and &1["content"] == "Mocked Academy answer")
+             )
+
       follow_up_message = Enum.find(messages, &(&1["content"] == "Follow-up question"))
       assert follow_up_message["role"] == "USER"
 
@@ -233,7 +269,8 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     end
 
     test "fails when accessing other user's chat", %{other_user: other_user, conn: conn} do
-      {:ok, other_chat} = Chat.create_chat(%{title: "Other Chat", user_id: other_user.id})
+      {:ok, other_chat} =
+        Chat.create_chat(%{title: "Other Chat", user_id: other_user.id, type: "academy_qa"})
 
       mutation = """
       mutation {
@@ -573,12 +610,25 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   end
 
   describe "complete chat workflow" do
+    # These tests check the chat plumbing, not the Academy answer. Without this mock
+    # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
+    # answer).
+    setup_with_mocks([
+      {Sanbase.AI.AcademyAIService, [:passthrough],
+       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
+         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
+       end}
+    ]) do
+      :ok
+    end
+
     test "full conversation flow", %{conn: conn} do
       # 1. Create a new chat with first message
       create_mutation = """
       mutation {
         sendChatMessage(
           content: "What's Bitcoin's price?"
+          type: ACADEMY_QA
           context: {
             asset: "bitcoin"
             metrics: ["price_usd"]

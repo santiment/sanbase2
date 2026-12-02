@@ -10,6 +10,9 @@ defmodule Sanbase.SocialData.Community do
 
   @recv_timeout 25_000
   @sources [:telegram, :reddit]
+  # Count every message in the project's own channels. Metricshub keys the response
+  # data by this search text.
+  @search_text "*"
 
   def community_messages_count(selector, from, to, interval, source)
       when source in [:all, "all", :total, "total"] do
@@ -83,7 +86,7 @@ defmodule Sanbase.SocialData.Community do
         {"to_timestamp", to |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
         {"interval", interval},
         {"source", to_string(source)},
-        {"search_text", "*"},
+        {"search_text", @search_text},
         {"include_units", "own"}
       ]
     ]
@@ -92,17 +95,24 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_result(%{"data" => data}) do
-    result =
-      data
-      |> Enum.map(fn {timestamp, value} ->
-        %{
-          datetime: Sanbase.Utils.DateTime.from_iso8601!(timestamp),
-          mentions_count: value
-        }
-      end)
-      |> Enum.sort_by(& &1.datetime, {:asc, DateTime})
+    case Sanbase.SocialData.Utils.element_timeseries(data, @search_text) do
+      {:ok, timeseries} ->
+        result =
+          timeseries
+          |> Enum.map(fn {timestamp, value} ->
+            %{
+              datetime: Sanbase.Utils.DateTime.from_iso8601!(timestamp),
+              mentions_count: value
+            }
+          end)
+          |> Enum.sort_by(& &1.datetime, {:asc, DateTime})
 
-    {:ok, result}
+        {:ok, result}
+
+      {:error, error} ->
+        Logger.error("[Community] #{error}")
+        {:error, "Error fetching community messages count."}
+    end
   end
 
   defp community_messages_count_result(%{"error" => %{"message" => error_msg}}) do

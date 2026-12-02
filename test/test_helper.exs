@@ -4,7 +4,8 @@
 {:ok, _} = Finch.start_link(name: Anubis.Finch, pools: %{default: [size: 15]})
 
 ExUnit.configure(
-  exclude: [skip_suite: true],
+  # metricshub_live tests call a live metricshub server. Run them with `--only metricshub_live`
+  exclude: [skip_suite: true, metricshub_live: true],
   max_cases: System.schedulers_online() * 2
 )
 

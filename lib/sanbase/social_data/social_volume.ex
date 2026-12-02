@@ -7,6 +7,7 @@ defmodule Sanbase.SocialData.SocialVolume do
   alias Sanbase.Utils.Config
 
   alias Sanbase.SocialData.SocialHelper
+  alias Sanbase.SocialData.Utils
   alias Sanbase.Project
   alias Sanbase.Clickhouse.NftTrade
 
@@ -71,18 +72,29 @@ defmodule Sanbase.SocialData.SocialVolume do
   end
 
   def social_volume(selector, from, to, interval, source, opts) do
-    social_volume_request(selector, from, to, interval, source, opts)
-    |> handle_response(selector)
+    with {:ok, selector_name, selector_value} when selector_name in ["search_text", "founders"] <-
+           SocialHelper.social_metrics_selector_handler(selector) do
+      social_volume_request(
+        {selector_name, selector_value},
+        selector,
+        from,
+        to,
+        interval,
+        source,
+        opts
+      )
+      |> handle_response(selector, selector_value)
+    end
   end
 
-  defp handle_response(response, selector) do
+  defp handle_response(response, selector, selector_value) do
     case response do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
-        body
-        |> Jason.decode!()
-        |> Map.get("data")
-        |> social_volume_result()
-        |> wrap_ok()
+        data = body |> Jason.decode!() |> Map.get("data")
+
+        with {:ok, timeseries} <- Utils.element_timeseries(data, selector_value) do
+          {:ok, social_volume_result(timeseries)}
+        end
 
       {:ok, %HTTPoison.Response{status_code: status}} ->
         warn_result("Error status #{status} fetching social volume for #{inspect(selector)}")
@@ -125,11 +137,11 @@ defmodule Sanbase.SocialData.SocialVolume do
   defp maybe_format_response(_data, [] = _words), do: %{}
 
   defp maybe_format_response(data, words) do
-    # Metricshub returns a different format for a single word - unify both. With more than
-    # one word the data is keyed by word:
+    # The data is keyed by word:
     #   %{"data" => %{"bitcoin" => %{"2022-10-05T00:00:00Z" => 1401}, "ethereum" => ...}}
-    # With one word there is no word key:
+    # Before metrics-hub v1.4.0 a single word was returned without the word key:
     #   %{"data" => %{"2022-10-05T00:00:00Z" => 1399}}
+    # Both formats are accepted.
     case Map.values(data) |> List.first() do
       %{} ->
         data
@@ -168,29 +180,34 @@ defmodule Sanbase.SocialData.SocialVolume do
     http_client().post(url, body, headers, options)
   end
 
-  defp social_volume_request(selector, from, to, interval, source, opts) do
-    with {:ok, selector_name, selector_value} when selector_name in ["search_text", "founders"] <-
-           SocialHelper.social_metrics_selector_handler(selector) do
-      url = Path.join([metrics_hub_url(), opts_to_metric(opts)])
+  defp social_volume_request(
+         {selector_name, selector_value},
+         selector,
+         from,
+         to,
+         interval,
+         source,
+         opts
+       ) do
+    url = Path.join([metrics_hub_url(), opts_to_metric(opts)])
 
-      options =
-        [
-          recv_timeout: @recv_timeout,
-          params:
-            [
-              {selector_name, selector_value},
-              {"from_timestamp", from |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
-              {"to_timestamp", to |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
-              {"interval", interval},
-              {"source", source}
-            ]
-            |> maybe_add_and_rename_field(selector, :only_project_channels, "project")
-            |> maybe_add_and_rename_field(selector, :only_project_channels_spec, "project_spec")
-            |> maybe_add_is_market_metric_param(opts)
-        ]
+    options =
+      [
+        recv_timeout: @recv_timeout,
+        params:
+          [
+            {selector_name, selector_value},
+            {"from_timestamp", from |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
+            {"to_timestamp", to |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
+            {"interval", interval},
+            {"source", source}
+          ]
+          |> maybe_add_and_rename_field(selector, :only_project_channels, "project")
+          |> maybe_add_and_rename_field(selector, :only_project_channels_spec, "project_spec")
+          |> maybe_add_is_market_metric_param(opts)
+      ]
 
-      http_client().get(url, [], options)
-    end
+    http_client().get(url, [], options)
   end
 
   defp social_volume_result(map) do

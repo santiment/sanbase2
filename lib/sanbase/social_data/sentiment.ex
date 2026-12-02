@@ -45,7 +45,7 @@ defmodule Sanbase.SocialData.Sentiment do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
         case Jason.decode(body) do
           {:ok, result} ->
-            sentiment_result(result, selector_value)
+            sentiment_result(result, selector_value, "/sentiment_#{type}")
 
           {:error, error} ->
             error_result(
@@ -94,8 +94,8 @@ defmodule Sanbase.SocialData.Sentiment do
     http_client().get(url, [], options)
   end
 
-  defp sentiment_result(%{"data" => data}, selector_value) do
-    with {:ok, timeseries} <- Utils.element_timeseries(data, selector_value) do
+  defp sentiment_result(%{"data" => data}, selector_value, endpoint) do
+    with {:ok, timeseries} <- Utils.element_timeseries(data, selector_value, endpoint) do
       result =
         Enum.map(timeseries, fn {datetime, value} ->
           %{
@@ -109,8 +109,8 @@ defmodule Sanbase.SocialData.Sentiment do
     end
   end
 
-  defp sentiment_result(result, _selector_value) do
-    {:error, "Unexpected sentiment response from metricshub: #{inspect(result, limit: 5)}"}
+  defp sentiment_result(result, _selector_value, endpoint) do
+    Utils.report_unexpected_response(endpoint, inspect(result, limit: 5))
   end
 
   defp metrics_hub_url() do

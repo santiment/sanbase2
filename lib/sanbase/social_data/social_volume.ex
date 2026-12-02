@@ -83,16 +83,16 @@ defmodule Sanbase.SocialData.SocialVolume do
         source,
         opts
       )
-      |> handle_response(selector, selector_value)
+      |> handle_response(selector, selector_value, "/" <> opts_to_metric(opts))
     end
   end
 
-  defp handle_response(response, selector, selector_value) do
+  defp handle_response(response, selector, selector_value, endpoint) do
     case response do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
         data = body |> Jason.decode!() |> Map.get("data")
 
-        with {:ok, timeseries} <- Utils.element_timeseries(data, selector_value) do
+        with {:ok, timeseries} <- Utils.element_timeseries(data, selector_value, endpoint) do
           {:ok, social_volume_result(timeseries)}
         end
 

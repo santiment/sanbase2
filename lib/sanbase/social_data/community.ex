@@ -3,7 +3,6 @@ defmodule Sanbase.SocialData.Community do
 
   alias Sanbase.Utils.Config
 
-  require Logger
   require Mockery.Macro
 
   defp http_client, do: Mockery.Macro.mockable(HTTPoison)
@@ -13,6 +12,7 @@ defmodule Sanbase.SocialData.Community do
   # Count every message in the project's own channels. Metricshub keys the response
   # data by this search text.
   @search_text "*"
+  @endpoint "/social_volume_unit"
 
   def community_messages_count(selector, from, to, interval, source)
       when source in [:all, "all", :total, "total"] do
@@ -76,7 +76,7 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_request(slug, from, to, interval, source) do
-    url = "#{metrics_hub_url()}/social_volume_unit"
+    url = "#{metrics_hub_url()}#{@endpoint}"
 
     options = [
       recv_timeout: @recv_timeout,
@@ -95,7 +95,7 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_result(%{"data" => data}) do
-    case Sanbase.SocialData.Utils.element_timeseries(data, @search_text) do
+    case Sanbase.SocialData.Utils.element_timeseries(data, @search_text, @endpoint) do
       {:ok, timeseries} ->
         result =
           timeseries
@@ -109,8 +109,8 @@ defmodule Sanbase.SocialData.Community do
 
         {:ok, result}
 
-      {:error, error} ->
-        Logger.error("[Community] #{error}")
+      {:error, _error} ->
+        # The details are logged and reported to Sentry by element_timeseries/3
         {:error, "Error fetching community messages count."}
     end
   end
@@ -120,7 +120,7 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_result(result) do
-    Logger.error("Unexpected community messages count result: #{inspect(result)}")
+    Sanbase.SocialData.Utils.report_unexpected_response(@endpoint, inspect(result, limit: 5))
     {:error, "Error fetching community messages count."}
   end
 

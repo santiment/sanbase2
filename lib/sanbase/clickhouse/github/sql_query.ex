@@ -325,17 +325,17 @@ defmodule Sanbase.Clickhouse.Github.SqlQuery do
         time = to_unix_timestamp(interval, "dt", argument_name: "interval")
 
         """
-        SELECT time, SUM(events * #{@daily_cap_weight}) AS value
+        SELECT time, SUM(interval_events * #{@daily_cap_weight}) AS value
         FROM (
           SELECT
             time,
             in_range,
-            events,
+            interval_events,
             sum(dev_events) OVER (PARTITION BY owner, repo, actor, day) AS day_dev_events
           FROM (
             SELECT
               owner, repo, actor, day, time, in_range,
-              sum(events) AS events,
+              sum(events) AS interval_events,
               sumIf(events, is_dev) AS dev_events
             FROM (
               #{human_event_counts_query([in_range: in_range, time: time] ++ opts)}

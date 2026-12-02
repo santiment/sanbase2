@@ -59,7 +59,7 @@ within budget and hit@K does not regress. Tag the relevant items
 | `lib/mix/tasks/knowledge_eval.ex` | `mix knowledge_eval` CLI |
 | `priv/knowledge/eval/golden_set.exs` | golden Q-set with expected ids + optional `answer_facts` |
 | `lib/sanbase/knowledge/reranker.ex` | behavior + dispatcher with input-order fallback |
-| `lib/sanbase/knowledge/reranker/openai.ex` | listwise reranker against `gpt-5-nano`, JSON output |
+| `lib/sanbase/knowledge/reranker/openai.ex` | listwise reranker against `gpt-6-luna`, JSON output |
 | `lib/sanbase/knowledge/reranker/noop.ex` | identity reranker (`--no-rerank` baseline, default in tests) |
 | `test/sanbase/knowledge/eval_test.exs` | unit tests for scoring math + context recall |
 | `test/sanbase/knowledge/context_test.exs` | unit tests for context assembly |

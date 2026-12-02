@@ -32,9 +32,8 @@ defmodule Sanbase.OpenAI.Question do
     - `:response_format` - OpenAI `response_format` payload (e.g. a JSON-schema
       map) to request structured output; omitted from the request when absent
     - `:reasoning_effort` - reasoning effort for reasoning models. gpt-6 takes
-      "none" | "low" | "medium" | "high" | "xhigh"; the original gpt-5 models
-      take "minimal" instead of "none". Omitted from the request when absent
-      and `:model` is given. Use "none" (or "minimal") for simple extraction
+      "none" | "low" | "medium" | "high" | "xhigh". Omitted from the request
+      when absent and `:model` is given. Use "none" for simple extraction
       calls where reasoning latency dominates
     - `:user_id` - User ID for Langfuse trace
     - `:session_id` - Session ID for grouping traces

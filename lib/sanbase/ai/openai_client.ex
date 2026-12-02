@@ -19,8 +19,8 @@ defmodule Sanbase.AI.OpenAIClient do
   require Logger
 
   @base_url "https://api.openai.com/v1"
-  # gpt-6-luna replaced gpt-5-nano at "minimal" effort on 2026-10-02: a much
-  # stronger model for these user-facing answers at ~25-40% more per call.
+  # gpt-6-luna with reasoning off: strong enough for these user-facing answers
+  # while staying fast and cheap per call.
   @model "gpt-6-luna"
 
   @doc """
@@ -37,11 +37,10 @@ defmodule Sanbase.AI.OpenAIClient do
       %{"role" => "user", "content" => user_message}
     ]
 
-    # gpt-5/gpt-6 models take `max_completion_tokens` (not `max_tokens`).
+    # gpt-6 models take `max_completion_tokens` (not `max_tokens`).
     # Reasoning off keeps latency/cost low and stops reasoning tokens from
-    # eating the output budget. `:temperature` is not sent: gpt-5 models reject
-    # anything but the default (1.0). Pass `reasoning_effort: "minimal"` when
-    # overriding `:model` with an original gpt-5 model, which has no "none".
+    # eating the output budget. `:temperature` is not sent, so the model's
+    # default applies.
     payload = %{
       model: model,
       messages: messages,

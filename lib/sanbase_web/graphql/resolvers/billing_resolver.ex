@@ -535,18 +535,31 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   defp current_user(%{context: %{auth: %{current_user: user}}}), do: user
   defp current_user(_), do: nil
 
-  # Only the bundle marker plans are rejected here. `is_private` deliberately is
-  # not enforced: on production the current Sanbase tiers (`PRO`, `PRO_PLUS`,
+  # Bundle marker plans and custom plans are rejected here. `is_private` deliberately
+  # is not enforced: on production the current Sanbase tiers (`PRO`, `PRO_PLUS`,
   # `MAX`) and `FREE` are all `is_private = true` and are bought through this
   # mutation every day, whatever the field's name suggests. Turning it into a
   # gate would stop those purchases.
+  #
+  # Custom plans (`CUSTOM` and `CUSTOM_*`) are never self-serve: they are set up by
+  # staff in Stripe and reach us through the webhook. The legacy `CUSTOM` plans cost
+  # $0 and give more access than Business Max, so subscribing to one, or switching an
+  # existing subscription onto one, handed out top-tier access for free.
   defp ensure_standard_subscribe_allowed(%Plan{} = plan) do
-    if Plan.type(plan.name) == :bundle do
-      {:error, "Bundle plans must be purchased via subscribeBundle"}
-    else
-      :ok
+    cond do
+      Plan.type(plan.name) == :bundle ->
+        {:error, "Bundle plans must be purchased via subscribeBundle"}
+
+      custom_plan?(plan) ->
+        {:error, "Custom plans cannot be subscribed to directly. Please contact Santiment."}
+
+      true ->
+        :ok
     end
   end
+
+  defp custom_plan?(%Plan{name: "CUSTOM"}), do: true
+  defp custom_plan?(%Plan{} = plan), do: Plan.type(plan.name) == :custom
 
   # `updateSubscription` is a second route onto a plan, and it needs the sale switch
   # as much as `subscribe` does. Without this, any customer holding a legacy SanAPI

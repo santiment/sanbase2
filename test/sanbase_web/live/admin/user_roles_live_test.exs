@@ -14,7 +14,7 @@ defmodule SanbaseWeb.Admin.UserRolesLiveTest do
 
   defp sign_in(role_factory) do
     user = insert(:user, email: "admin#{System.unique_integer([:positive])}@santiment.net")
-    role = insert(role_factory)
+    role = role(role_factory)
     {:ok, _user_role} = UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
 
@@ -47,8 +47,8 @@ defmodule SanbaseWeb.Admin.UserRolesLiveTest do
   describe "roles editor" do
     setup do
       {owner, conn} = sign_in(:role_admin_panel_owner)
-      team_role = insert(:role_san_team)
-      family_role = insert(:role_san_family)
+      team_role = role(:san_team)
+      family_role = role(:san_family)
       target = insert(:user, email: "target#{System.unique_integer([:positive])}@santiment.net")
       {:ok, _} = UserRole.create(target.id, team_role.id)
 
@@ -105,7 +105,7 @@ defmodule SanbaseWeb.Admin.UserRolesLiveTest do
   describe "handle_event authorization" do
     test "save_roles is refused for a non-owner" do
       target = insert(:user, email: "target2@santiment.net")
-      insert(:role_admin_panel_owner)
+      role(:admin_panel_owner)
 
       # A non-owner's roles in assigns — the state a client that bypassed or
       # outlived the mount check would have.

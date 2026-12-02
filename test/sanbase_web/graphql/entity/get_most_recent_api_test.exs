@@ -5,7 +5,7 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   import Sanbase.Factory
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
 
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
@@ -500,7 +500,7 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   describe "views count" do
     test "moderator can see views count" do
       moderator_user = insert(:user)
-      role = insert(:role_san_moderator)
+      role = role(:san_moderator)
       {:ok, _} = Sanbase.Accounts.UserRole.create(moderator_user.id, role.id)
       Sanbase.Cache.clear_all()
 

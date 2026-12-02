@@ -8,7 +8,7 @@ defmodule SanbaseWeb.Graphql.PaywalledInsightApiTest do
 
   setup do
     user = insert(:user)
-    role_san_family = insert(:role_san_family)
+    role_san_family = role(:san_family)
     conn = setup_jwt_auth(build_conn(), user)
 
     {:ok, conn: conn, user: user, role_san_family: role_san_family}

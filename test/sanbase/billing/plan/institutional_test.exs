@@ -190,7 +190,7 @@ defmodule Sanbase.Billing.Plan.InstitutionalTest do
 
   describe "who may buy it" do
     setup do
-      insert(:role_san_team)
+      role(:san_team)
       institutional_plan("month")
       bundle_plan("month")
 

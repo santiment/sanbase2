@@ -12,7 +12,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.IndexTest do
 
   setup context do
     admin = insert(:user)
-    admin_role = insert(:role_admin_panel_editor)
+    admin_role = role(:admin_panel_editor)
     {:ok, _user_role} = Sanbase.Accounts.UserRole.create(admin.id, admin_role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(admin)
     conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)

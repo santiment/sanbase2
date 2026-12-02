@@ -30,11 +30,8 @@ defmodule Sanbase.MetricRegistryHelpers do
     {Plug.Test.init_test_session(Phoenix.ConnTest.build_conn(), jwt_tokens), user}
   end
 
-  # Roles have fixed ids, so a second conn in the same test reuses them
-  defp ensure_role(role_factory) do
-    role = Sanbase.Factory.build(role_factory)
-    Sanbase.Repo.get(Sanbase.Accounts.Role, role.id) || Sanbase.Factory.insert(role_factory)
-  end
+  # The roles are committed once before the tests run (Sanbase.Factory.all_roles/0)
+  defp ensure_role(role_factory), do: Sanbase.Factory.role(role_factory)
 
   @doc """
   Creates a metric registry row. Accepts a metric name or an attrs map with a

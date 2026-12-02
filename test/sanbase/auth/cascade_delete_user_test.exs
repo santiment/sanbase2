@@ -5,7 +5,7 @@ defmodule Sanbase.CascadeDeleteUserTest do
 
   test "delete user and all its associations" do
     user = insert(:user)
-    role_san_family = insert(:role_san_family)
+    role_san_family = role(:san_family)
 
     _ = insert(:subscription_pro_sanbase, user: user)
     _ = insert(:watchlist, user: user)

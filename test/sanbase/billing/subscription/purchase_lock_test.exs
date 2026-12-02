@@ -32,7 +32,7 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
   @namespace 8412
 
   setup context do
-    insert(:role_san_team)
+    role(:san_team)
 
     plan =
       insert(:plan_pro,

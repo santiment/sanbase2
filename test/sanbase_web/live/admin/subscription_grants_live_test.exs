@@ -49,7 +49,7 @@ defmodule SanbaseWeb.Admin.SubscriptionGrantsLiveTest do
     {:ok, _snapshot} = PackageSnapshot.publish(notes: "test")
 
     admin = insert(:user, email: "admin#{System.unique_integer([:positive])}@santiment.net")
-    role = insert(:role_admin_panel_owner)
+    role = role(:admin_panel_owner)
     {:ok, _} = UserRole.create(admin.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(admin)
 

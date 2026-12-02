@@ -210,7 +210,7 @@ defmodule Sanbase.Billing.Plan.EnterpriseTest do
 
   describe "who may buy it" do
     setup do
-      insert(:role_san_team)
+      role(:san_team)
       enterprise_plan()
       bundle_plan("month")
 

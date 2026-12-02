@@ -52,7 +52,7 @@ defmodule SanbaseWeb.DeepResearchLiveTest do
 
   defp admin_conn() do
     user = Sanbase.Factory.insert(:user)
-    role = Sanbase.Factory.insert(:role_admin_panel_viewer)
+    role = Sanbase.Factory.role(:admin_panel_viewer)
     Sanbase.Accounts.UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
 

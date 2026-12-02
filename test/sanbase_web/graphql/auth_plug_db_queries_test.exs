@@ -140,8 +140,8 @@ defmodule SanbaseWeb.Graphql.AuthPlugDbQueriesTest do
     test "loads roles, eth accounts and settings without duplicates" do
       user = insert(:user)
       insert(:user_settings, user: user)
-      role1 = insert(:role_san_family)
-      role2 = insert(:role_san_moderator)
+      role1 = role(:san_family)
+      role2 = role(:san_moderator)
       Repo.insert!(%UserRole{user_id: user.id, role_id: role1.id})
       Repo.insert!(%UserRole{user_id: user.id, role_id: role2.id})
       Repo.insert!(%EthAccount{user_id: user.id, address: "0x1"})

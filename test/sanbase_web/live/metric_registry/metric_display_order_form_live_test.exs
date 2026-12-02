@@ -10,8 +10,8 @@ defmodule SanbaseWeb.MetricDisplayOrderFormLiveTest do
   describe "args JSON editing" do
     setup do
       user = insert(:user)
-      metric_registry_role = insert(:role_metric_registry_owner)
-      admin_role = insert(:role_admin_panel_viewer)
+      metric_registry_role = role(:metric_registry_owner)
+      admin_role = role(:admin_panel_viewer)
       Sanbase.Accounts.UserRole.create(user.id, metric_registry_role.id)
       Sanbase.Accounts.UserRole.create(user.id, admin_role.id)
       {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)

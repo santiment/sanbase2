@@ -11,7 +11,7 @@ defmodule SanbaseWeb.NotificationsLive.BroadcastOverviewLiveTest do
 
   defp login_with_role(role_factory) do
     user = insert(:user)
-    role = insert(role_factory)
+    role = role(role_factory)
     Sanbase.Accounts.UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
     conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)

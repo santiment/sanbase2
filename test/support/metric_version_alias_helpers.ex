@@ -93,7 +93,7 @@ defmodule Sanbase.MetricVersionAliasHelpers do
   @spec admin_conn(atom()) :: Plug.Conn.t()
   def admin_conn(role_factory) do
     user = Sanbase.Factory.insert(:user)
-    role = Sanbase.Factory.insert(role_factory)
+    role = Sanbase.Factory.role(role_factory)
     {:ok, _user_role} = Sanbase.Accounts.UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
 

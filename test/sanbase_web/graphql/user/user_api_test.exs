@@ -447,7 +447,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
              |> json_response(200)
              |> get_in(["data", "currentUser", "isModerator"])
 
-    role = insert(:role_san_moderator)
+    role = role(:san_moderator)
     assert {:ok, _} = Sanbase.Accounts.UserRole.create(user.id, role.id)
 
     # Clear the cache that hols the moderator user ids

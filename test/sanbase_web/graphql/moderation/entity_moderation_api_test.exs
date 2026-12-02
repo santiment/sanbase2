@@ -6,7 +6,7 @@ defmodule SanbaseWeb.Graphql.EntityModerationApiTest do
 
   setup do
     moderator_user = insert(:user)
-    role = insert(:role_san_moderator)
+    role = role(:san_moderator)
     user = insert(:user)
 
     {:ok, _} = Sanbase.Accounts.UserRole.create(moderator_user.id, role.id)

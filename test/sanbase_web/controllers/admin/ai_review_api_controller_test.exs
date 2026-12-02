@@ -30,7 +30,7 @@ defmodule SanbaseWeb.Admin.AiReviewApiControllerTest do
     user = insert(:user)
 
     if role_factory do
-      role = insert(role_factory)
+      role = role(role_factory)
       {:ok, _} = UserRole.create(user.id, role.id)
     end
 

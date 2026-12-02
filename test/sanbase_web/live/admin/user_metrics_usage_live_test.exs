@@ -11,7 +11,7 @@ defmodule SanbaseWeb.Admin.UserMetricsUsageLiveTest do
 
   defp sign_in do
     user = insert(:user)
-    role = insert(:role_admin_panel_viewer)
+    role = role(:admin_panel_viewer)
     {:ok, _user_role} = UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
 

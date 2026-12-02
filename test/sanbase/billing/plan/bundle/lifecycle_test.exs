@@ -25,7 +25,7 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
   }
 
   setup context do
-    insert(:role_san_team)
+    role(:san_team)
     categorize_metrics()
     {:ok, _} = PackageSnapshot.publish(notes: "lifecycle test")
     {:ok, _} = Catalog.ensure_local_catalog()

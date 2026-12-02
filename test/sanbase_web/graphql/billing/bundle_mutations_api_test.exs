@@ -37,7 +37,7 @@ defmodule SanbaseWeb.Graphql.BundleMutationsApiTest do
   }
 
   setup context do
-    insert(:role_san_team)
+    role(:san_team)
     categorize_metrics()
     {:ok, _} = PackageSnapshot.publish(notes: "bundle mutations test")
     {:ok, _} = Catalog.ensure_local_catalog()

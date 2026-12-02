@@ -18,6 +18,13 @@ IO.puts("Seeding billing products and plans...")
 # See Sanbase.Billing.TestSeed.
 _ = Sanbase.Billing.TestSeed.seed_committed!()
 
+IO.puts("Seeding roles...")
+
+# Committed once, as production's migrations insert them. See Sanbase.Accounts.Role.all/0.
+for role <- Sanbase.Accounts.Role.all() do
+  Sanbase.Repo.insert!(role, on_conflict: :nothing, conflict_target: :id)
+end
+
 IO.puts("Seeding shared infrastructures...")
 
 # Committed once so tests never insert these fixed unique keys in their own

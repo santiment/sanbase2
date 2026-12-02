@@ -16,7 +16,7 @@ defmodule SanbaseWeb.GenericAdminControllerTest do
 
   defp sign_in(role_factory) do
     user = insert(:user)
-    role = insert(role_factory)
+    role = role(role_factory)
     {:ok, _user_role} = Sanbase.Accounts.UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
 

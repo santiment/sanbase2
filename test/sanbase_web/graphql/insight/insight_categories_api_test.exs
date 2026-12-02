@@ -7,7 +7,7 @@ defmodule SanbaseWeb.Graphql.InsightCategoriesApiTest do
   alias Sanbase.Insight.{Category, PostCategory}
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
 
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)

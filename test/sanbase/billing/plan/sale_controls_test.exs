@@ -41,7 +41,7 @@ defmodule Sanbase.Billing.Plan.SaleControlsTest do
           )
       end
 
-    insert(:role_san_team)
+    role(:san_team)
 
     %{bundle: bundle}
   end

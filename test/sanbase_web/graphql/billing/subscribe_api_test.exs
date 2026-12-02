@@ -193,7 +193,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     end
 
     test "lists Institutional with its id for a team member before go-live", context do
-      insert(:role_san_team)
+      role(:san_team)
 
       {:ok, _} =
         Sanbase.Accounts.UserRole.create(
@@ -211,7 +211,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     end
 
     test "lists Institutional for everyone once the offering is activated", _context do
-      insert(:role_san_team)
+      role(:san_team)
       {:ok, _} = Sanbase.Billing.Plan.SaleControls.activate_bundle_plans()
 
       assert "INSTITUTIONAL" in listed_plan_names(build_conn())

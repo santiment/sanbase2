@@ -8,7 +8,7 @@ defmodule SanbaseWeb.Graphql.GetMostSimilarApiTest do
   # Other entity types (dashboard, screener, etc.) are not supported.
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
 
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)

@@ -752,67 +752,39 @@ defmodule Sanbase.Factory do
     }
   end
 
-  def role_san_team_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.san_team_role_id(),
-      name: "Santiment Team Member"
-    }
-  end
+  # role/1 names and the Role function that returns each role's id
+  @role_ids [
+    san_team: :san_team_role_id,
+    san_family: :san_family_role_id,
+    san_moderator: :san_moderator_role_id,
+    metric_registry_viewer: :metric_registry_viewer_role_id,
+    metric_registry_change_suggester: :metric_registry_change_suggester_role_id,
+    metric_registry_change_approver: :metric_registry_change_approver_role_id,
+    metric_registry_deployer: :metric_registry_deployer_role_id,
+    metric_registry_owner: :metric_registry_owner_role_id,
+    admin_panel_viewer: :admin_panel_viewer_role_id,
+    admin_panel_editor: :admin_panel_editor_role_id,
+    admin_panel_owner: :admin_panel_owner_role_id
+  ]
 
-  def role_san_family_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.san_family_role_id(),
-      name: "Santiment Family Member"
-    }
-  end
+  @doc ~s"""
+  The role named `name`, e.g. `role(:san_family)`; the former factory names work
+  too (`role(:role_san_family)`).
 
-  def role_san_moderator_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.san_moderator_role_id(),
-      name: "Santiment Moderator"
-    }
-  end
+  Tests never insert roles: test/test_seeds.exs commits all of them
+  (Sanbase.Accounts.Role.all/0) once before the tests run, as production's
+  migrations do. Two async tests inserting the same fixed primary key would
+  make the second wait until the first test's transaction ends.
+  """
+  def role(name) do
+    name =
+      case Atom.to_string(name) do
+        "role_" <> rest -> String.to_existing_atom(rest)
+        _ -> name
+      end
 
-  def role_admin_panel_viewer_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.admin_panel_viewer_role_id(),
-      name: "Admin Panel Viewer"
-    }
-  end
-
-  def role_admin_panel_editor_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.admin_panel_editor_role_id(),
-      name: "Admin Panel Editor"
-    }
-  end
-
-  def role_admin_panel_owner_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.admin_panel_owner_role_id(),
-      name: "Admin Panel Owner"
-    }
-  end
-
-  def role_metric_registry_viewer_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.metric_registry_viewer_role_id(),
-      name: "Metric Registry Viewer"
-    }
-  end
-
-  def role_metric_registry_change_suggester_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.metric_registry_change_suggester_role_id(),
-      name: "Metric Registry Change Suggester"
-    }
-  end
-
-  def role_metric_registry_owner_factory() do
-    %Role{
-      id: Sanbase.Accounts.Role.metric_registry_owner_role_id(),
-      name: "Metric Registry Owner"
-    }
+    id_fun = Keyword.fetch!(@role_ids, name)
+    Sanbase.Repo.get!(Role, apply(Role, id_fun, []))
   end
 
   def user_role_factory() do

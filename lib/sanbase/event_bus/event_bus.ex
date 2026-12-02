@@ -116,9 +116,62 @@ defmodule Sanbase.EventBus do
         error_topic: Map.fetch!(params, :topic)
       })
 
+    track_emitted(params)
+
     EventSource.notify params do
       Map.fetch!(params, :data)
     end
+  end
+
+  case Application.compile_env(:sanbase, :env) do
+    :test ->
+      @emitted_key {__MODULE__, :emitted}
+
+      # The events this process emitted, for await_emitted/1
+      defp track_emitted(%{topic: topic, id: id}) do
+        Process.put(@emitted_key, [{topic, id} | Process.get(@emitted_key, [])])
+      end
+
+      @doc false
+      # Test build: wait until every subscriber has handled the events this process
+      # emitted, for at most `timeout_ms`. Sanbase.EventBus.EventEmitter calls it
+      # after emitting, so a test does not end (and take its sandbox connection
+      # with it) while subscribers still work on its events, and does not wait for
+      # other tests' events either.
+      def await_emitted(timeout_ms \\ 500) do
+        case Process.delete(@emitted_key) do
+          nil ->
+            :ok
+
+          emitted ->
+            # notify/1 casts to EventBus's notification manager, which creates each
+            # event's watcher entry; once it has handled the casts the entries exist
+            _ = :sys.get_state(EventBus.Manager.Notification)
+            deadline = System.monotonic_time(:millisecond) + timeout_ms
+            Enum.each(emitted, fn {topic, id} -> await_watcher_gone(topic, id, deadline) end)
+        end
+      end
+
+      # EventBus deletes an event's watcher entry once every subscriber has marked
+      # it completed or skipped
+      defp await_watcher_gone(topic, id, deadline) do
+        table = :"eb_ew_#{topic}"
+
+        cond do
+          :ets.whereis(table) == :undefined or not :ets.member(table, id) ->
+            :ok
+
+          System.monotonic_time(:millisecond) >= deadline ->
+            :ok
+
+          true ->
+            Process.sleep(1)
+            await_watcher_gone(topic, id, deadline)
+        end
+      end
+
+    _ ->
+      defp track_emitted(_params), do: :ok
   end
 
   @doc ~s"""

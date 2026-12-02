@@ -1,5 +1,5 @@
 defmodule Sanbase.Metric.Registry.DumpTest do
-  # Loading truncates shared tables (inside the sandbox transaction), so not async.
+  # Truncates shared tables, so not async.
   use Sanbase.DataCase, async: false
 
   alias Sanbase.Metric.Registry
@@ -60,7 +60,6 @@ defmodule Sanbase.Metric.Registry.DumpTest do
       assert ids.("metric_ui_metadata") == [20, 22]
       assert ids.("metric_tag_mappings") == [30]
       assert ids.("metric_display_order") == [41]
-      # The vocabulary tables are kept whole
       assert filtered["metric_tags"] == tables["metric_tags"]
     end
   end
@@ -91,9 +90,10 @@ defmodule Sanbase.Metric.Registry.DumpTest do
       assert Dump.read_dir!(dir)["metric_registry"] == Enum.sort_by(registry, & &1["id"])
 
       content = File.read!(Path.join(dir, "metric_registry.json"))
-      # Sorted keys at every level
-      assert content =~ ~r/"fixed_parameters".*"id".*"metric"/s
-      assert content =~ ~r/"a": 2,\s+"z": 1/
+      # Defining keys first, id last
+      assert content =~ ~r/^\{"metric":"a","fixed_parameters":\{\},"id":1\}/m
+      assert content =~ ~r/"a":2,"z":1/
+      assert [_, _] = content |> String.split("\n", trim: true) |> Enum.filter(&(&1 =~ ~r/^\{/))
 
       manifest = dir |> Path.join("manifest.json") |> File.read!() |> Jason.decode!()
 
@@ -130,7 +130,6 @@ defmodule Sanbase.Metric.Registry.DumpTest do
       tables = Dump.export() |> Dump.tables_from_export!()
       assert length(tables["metric_registry"]) > 100
 
-      # Change the local state: delete one metric, edit another
       [first, second | _] = Registry.all()
       Repo.delete!(first)
       {:ok, _} = second |> Ecto.Changeset.change(human_readable_name: "Edited") |> Repo.update()
@@ -141,7 +140,7 @@ defmodule Sanbase.Metric.Registry.DumpTest do
 
       assert Dump.export() |> Dump.tables_from_export!() == tables
 
-      # The id sequence is moved past the loaded ids, so new rows do not collide
+      # The sequence is moved past the loaded ids
       max_id = tables["metric_registry"] |> Enum.map(& &1["id"]) |> Enum.max()
 
       %{rows: [[next_id]]} =

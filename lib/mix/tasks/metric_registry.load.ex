@@ -42,17 +42,14 @@ defmodule Mix.Tasks.MetricRegistry.Load do
   def run(args) do
     {opts, rest, invalid} = OptionParser.parse(args, strict: [dry_run: :boolean, dir: :string])
     if invalid != [], do: Mix.raise("Invalid options: #{inspect(invalid)}")
-    # A forgotten --dir would otherwise load the default directory.
     if rest != [], do: Mix.raise("Unexpected arguments: #{inspect(rest)}. Use --dir DIR.")
 
-    # The SQL debug logs of the repo would drown the plan and the question.
     Logger.configure(level: :info)
 
-    # .env first: a DATABASE_URL set there must be seen by the guards.
+    # Before the guards: .env may set DATABASE_URL.
     Mix.Task.run("load_dotenv")
     Mix.Task.run("app.config")
 
-    # Fail on the configuration before connecting anywhere.
     LocalGuard.ensure_local_config!()
     start_repo!()
 
@@ -113,7 +110,6 @@ defmodule Mix.Tasks.MetricRegistry.Load do
 
     case IO.gets(message <> " ") do
       answer when is_binary(answer) -> String.trim(answer) == "yes"
-      # :eof or an error: no terminal to answer from
       _ -> false
     end
   end
@@ -137,7 +133,6 @@ defmodule Mix.Tasks.MetricRegistry.Load do
     end
   end
 
-  # Only the repo is started, never the whole application.
   defp start_repo!() do
     {:ok, _} = Application.ensure_all_started([:postgrex, :ecto_sql])
 

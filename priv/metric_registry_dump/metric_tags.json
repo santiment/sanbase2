@@ -1,37 +1,7 @@
 [
-  {
-    "description": "Metrics exposed on the Basic bundle plan",
-    "id": 1,
-    "inserted_at": "2026-11-24T16:42:17",
-    "name": "basic",
-    "updated_at": "2026-11-24T16:42:17"
-  },
-  {
-    "description": "Development activity metrics",
-    "id": 2,
-    "inserted_at": "2026-11-24T16:42:17",
-    "name": "development_data",
-    "updated_at": "2026-11-24T16:42:17"
-  },
-  {
-    "description": "Price and market metrics",
-    "id": 3,
-    "inserted_at": "2026-11-24T16:42:17",
-    "name": "market_data",
-    "updated_at": "2026-11-24T16:42:17"
-  },
-  {
-    "description": "Social volume and sentiment metrics",
-    "id": 4,
-    "inserted_at": "2026-11-24T16:42:17",
-    "name": "social_data",
-    "updated_at": "2026-11-24T16:42:17"
-  },
-  {
-    "description": "Onchain and blockchain metrics",
-    "id": 5,
-    "inserted_at": "2026-11-24T16:42:17",
-    "name": "onchain_data",
-    "updated_at": "2026-11-24T16:42:17"
-  }
+{"name":"basic","description":"Metrics exposed on the Basic bundle plan","id":1,"inserted_at":"2026-11-24T16:42:17","updated_at":"2026-11-24T16:42:17"},
+{"name":"development_data","description":"Development activity metrics","id":2,"inserted_at":"2026-11-24T16:42:17","updated_at":"2026-11-24T16:42:17"},
+{"name":"market_data","description":"Price and market metrics","id":3,"inserted_at":"2026-11-24T16:42:17","updated_at":"2026-11-24T16:42:17"},
+{"name":"social_data","description":"Social volume and sentiment metrics","id":4,"inserted_at":"2026-11-24T16:42:17","updated_at":"2026-11-24T16:42:17"},
+{"name":"onchain_data","description":"Onchain and blockchain metrics","id":5,"inserted_at":"2026-11-24T16:42:17","updated_at":"2026-11-24T16:42:17"}
 ]

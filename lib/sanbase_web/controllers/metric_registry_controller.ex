@@ -100,8 +100,6 @@ defmodule SanbaseWeb.MetricRegistryController do
     |> send_resp()
   end
 
-  # The full metric registry dump (the registry and the tables depending on it, all
-  # columns) consumed by `mix metric_registry.dump`. Read-only.
   def export_dump(conn, %{"secret" => secret}) do
     case valid_secret?(secret, get_export_secret()) do
       true ->
@@ -156,7 +154,7 @@ defmodule SanbaseWeb.MetricRegistryController do
     Sanbase.Utils.Config.module_get(Sanbase.Metric.Registry.Sync, :export_secret)
   end
 
-  # An empty configured secret must not let an empty `?secret=` through.
+  # An empty configured secret never matches.
   defp valid_secret?(secret, expected)
        when is_binary(secret) and is_binary(expected) and expected != "" do
     Plug.Crypto.secure_compare(secret, expected)

@@ -89,9 +89,9 @@ Local before/after, with a full reindex each time and 32 questions × 3 runs:
 Ordered by expected user impact.
 
 ### 1. "Not covered" signal — partly done
-**Q&A chat:** handled. With `gpt-5.4-mini` the answer model replies "not in the Academy" for
-all 5 uncovered questions of the answer eval (`negative_dk_rate` 1.0), so no score cutoff is
-needed there.
+**Q&A chat:** handled. In the answer eval (run before the move to `gpt-6-luna`) the answer
+model replied "not in the Academy" for all 5 uncovered questions (`negative_dk_rate` 1.0), so
+no score cutoff is needed there.
 
 **`academySearch`:** still returns confident-looking results for uncovered questions, and
 its API consumers (MCP) cannot tell. Cosine similarity cannot separate them (uncovered up to
@@ -109,8 +109,9 @@ listwise `gpt-4o-mini` reranker stays.
 355 pages and matched the whole query as one substring.
 
 - Each article stores about 5 questions (`academy_articles.suggested_questions`), written by
-  `gpt-5.4-mini` from the indexed chunks. Generation is manual, never part of the reindex; the
-  reindex keeps stored questions (see `Sanbase.Knowledge.AcademyQuestions`).
+  an LLM from the indexed chunks. New generations use `gpt-6-luna`; questions stored earlier
+  came from an earlier model and stay until regenerated. Generation is manual, never part of
+  the reindex; the reindex keeps stored questions (see `Sanbase.Knowledge.AcademyQuestions`).
 - Matching is in memory over the questions, article titles and section headings: every word
   must match, the last word may be partial, and close misspellings match. When nothing
   matches all words, all but one is enough. At most 2 questions per article. About 2ms per
@@ -174,10 +175,10 @@ answers paraphrase them; use the judge.
 Changes, measured locally (38 items):
 - **Chat history bug:** the history held the chat's *first* 20 messages, not the latest,
   and repeated the current question. Now the latest 6, without the current one.
-- **Follow-up rewrite:** with history, `gpt-5.4-mini` (no reasoning) turns the question into
+- **Follow-up rewrite:** with history, a small model (no reasoning) turns the question into
   a standalone search query; the answer prompt keeps the original question.
-- **Answer model:** `gpt-5-nano` (default reasoning) → `gpt-5.4-mini`, `reasoning_effort: "low"`.
-  Suggestions use `gpt-5.4-mini` without reasoning.
+- **Answer model:** a smaller default-reasoning model → a stronger one at
+  `reasoning_effort: "low"`. Suggestions use the answer model without reasoning.
 
 | | before | after (2 runs) |
 |---|---|---|
@@ -187,6 +188,9 @@ Changes, measured locally (38 items):
 | Follow-ups answered and correctly cited | 60% | 100% |
 | Uncovered questions answered "not in the Academy" | 100% | 100% |
 | Latency p50 / p95 | 9.0 / 20.2 s | 3.3 / 5.2 s |
+
+These results were measured with an earlier model generation. Production now runs
+`gpt-6-luna` for all three steps; it has not been re-measured with `E.run_answers()`.
 
 Rollout (remote shell, after the deploy):
 1. `a = E.run_answers()`, `E.print_answers(a)`: the model change is live immediately.

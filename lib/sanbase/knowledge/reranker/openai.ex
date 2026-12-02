@@ -125,7 +125,7 @@ defmodule Sanbase.Knowledge.Reranker.OpenAI do
   defp put_sampling(body, "gpt-6" <> _),
     do: Map.merge(body, %{"reasoning_effort" => "none", "temperature" => 0})
 
-  # gpt-5* and o* reject temperature.
+  # Other models get no sampling params: some reject temperature.
   defp put_sampling(body, _model), do: body
 
   @doc """

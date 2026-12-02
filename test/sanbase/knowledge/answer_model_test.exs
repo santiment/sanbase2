@@ -11,10 +11,9 @@ defmodule Sanbase.Knowledge.AnswerModelTest do
   end
 
   describe "selectable/0" do
-    test "always offers the OpenAI gpt models" do
+    test "always offers the OpenAI gpt model" do
       keys = Enum.map(AnswerModel.selectable(), & &1.key)
       assert "gpt-6-luna" in keys
-      assert "gpt-5-mini" in keys
     end
 
     test "offers the OpenRouter model only when OPENROUTER_API_KEY is set" do
@@ -30,14 +29,7 @@ defmodule Sanbase.Knowledge.AnswerModelTest do
   end
 
   describe "options_for/1" do
-    test "maps a known key to its client and model" do
-      assert AnswerModel.options_for("gpt-5-mini") == [
-               answer_client: Sanbase.OpenAI.Question,
-               answer_model: "gpt-5-mini"
-             ]
-    end
-
-    test "carries the entry's reasoning effort when it sets one" do
+    test "maps a known key to its client, model and reasoning effort" do
       assert AnswerModel.options_for("gpt-6-luna") == [
                answer_client: Sanbase.OpenAI.Question,
                answer_model: "gpt-6-luna",

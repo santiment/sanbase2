@@ -12,8 +12,8 @@ defmodule Sanbase.Insight.Categorizer do
   alias Sanbase.OpenAI.Question
 
   @base_url "https://api.openai.com/v1/chat/completions"
-  # gpt-6-luna with reasoning off replaced gpt-5-nano at its default (medium)
-  # effort on 2026-10-02: ~5x cheaper per insight and ~4x faster.
+  # gpt-6-luna with reasoning off: categorization needs no reasoning, and the
+  # default (medium) effort is several times slower and costlier per insight.
   @model "gpt-6-luna"
   @receive_timeout_ms 60_000
 

@@ -77,8 +77,7 @@ defmodule Sanbase.Knowledge.QueryPlan do
 
   # Plan extraction is trivial classification — reasoning tokens only add
   # latency (a default-effort call regularly blows multi-second budgets just
-  # thinking). Reasoning off keeps the call fast AND cheap. gpt-6-luna replaced
-  # gpt-5-nano at "minimal" on 2026-10-02: same cost per plan, better plans.
+  # thinking). Reasoning off keeps the call fast AND cheap.
   @reasoning_effort "none"
 
   @doc """

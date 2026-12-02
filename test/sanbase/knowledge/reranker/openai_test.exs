@@ -142,12 +142,12 @@ defmodule Sanbase.Knowledge.Reranker.OpenAITest do
 
     test "omits temperature for models that reject it" do
       refute Map.has_key?(
-               OpenAI.build_request_body("q", candidates(), "gpt-5-nano"),
+               OpenAI.build_request_body("q", candidates(), "other-model"),
                "temperature"
              )
 
       refute Map.has_key?(
-               OpenAI.build_request_body("q", candidates(), "gpt-5-nano"),
+               OpenAI.build_request_body("q", candidates(), "other-model"),
                "reasoning_effort"
              )
     end

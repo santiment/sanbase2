@@ -23,21 +23,14 @@ defmodule Sanbase.Knowledge.AnswerModel do
   @default_client Sanbase.OpenAI.Question
 
   @models [
-    # Replaced gpt-5-nano on 2026-10-02. gpt-5-nano ran at its default (medium)
-    # effort, spending ~2k reasoning tokens per answer; gpt-6-luna at "low" costs
-    # about a fifth as much per answer and answers in under 2s instead of ~15s.
+    # At "low" effort gpt-6-luna answers in under 2s and spends few reasoning
+    # tokens per answer; the model's default (medium) effort is much slower.
     %{
       key: "gpt-6-luna",
       label: "GPT-6 Luna",
       client: Sanbase.OpenAI.Question,
       model: "gpt-6-luna",
       reasoning_effort: "low"
-    },
-    %{
-      key: "gpt-5-mini",
-      label: "GPT-5 Mini",
-      client: Sanbase.OpenAI.Question,
-      model: "gpt-5-mini"
     },
     %{
       key: "deepseek-v4-flash",

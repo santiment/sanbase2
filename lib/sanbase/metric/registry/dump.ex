@@ -23,11 +23,11 @@ defmodule Sanbase.Metric.Registry.Dump do
 
   ## Format
 
-  A directory with a `manifest.json` and one `<table>.json` file per table. Every
-  table file is a pretty-printed JSON array of rows sorted by id, with all
-  columns and sorted keys, so a change shows up in git as a diff of the changed
-  fields only. Rows are exported and loaded with Postgres' own JSON functions
-  (`to_jsonb` / `jsonb_populate_recordset`), so every column round-trips as is.
+  A directory with a `manifest.json` and one `<table>.json` file per table: a JSON
+  array with one compact row per line, sorted by id, with all columns. Keys start
+  with the defining ones (`metric`, `data_type`, `fixed_parameters`, ...) and end
+  with bookkeeping (`id`, timestamps, sync state). Rows round-trip through
+  Postgres' `to_jsonb` / `jsonb_populate_recordset`.
   """
 
   alias Sanbase.Metric.Registry.Dump.LocalGuard
@@ -66,8 +66,6 @@ defmodule Sanbase.Metric.Registry.Dump do
   @spec default_dir() :: String.t()
   def default_dir(), do: @default_dir
 
-  # Export
-
   @doc """
   Export every dumped table, all rows and all columns. Used by the
   `/metric_registry_dump` endpoint and by `mix metric_registry.dump --source local`.
@@ -80,10 +78,7 @@ defmodule Sanbase.Metric.Registry.Dump do
     %{"schema_version" => @schema_version, "tables" => tables}
   end
 
-  # All tables in ONE statement: a single statement reads one snapshot, so a sync or
-  # an edit running meanwhile cannot produce a dump with a child row whose parent is
-  # missing. This holds in any context, without an explicit transaction.
-  # The table names come from the @tables allow-list, never from user input.
+  # One statement reads one snapshot, so no child row can miss its parent.
   defp export_query() do
     pairs =
       Enum.map_join(@tables, ",\n", fn table ->
@@ -131,8 +126,7 @@ defmodule Sanbase.Metric.Registry.Dump do
       Enum.split_with(tables["metric_registry"], &(&1["status"] == "released"))
 
     unreleased_ids = MapSet.new(unreleased, & &1["id"])
-    # A name can be used by a released and an unreleased record (different data_type
-    # or fixed_parameters). Such a name is public already, so it is not dropped.
+    # A name shared with a released record is already public.
     unreleased_names =
       MapSet.difference(
         MapSet.new(Enum.flat_map(unreleased, &metric_names/1)),
@@ -162,7 +156,6 @@ defmodule Sanbase.Metric.Registry.Dump do
     |> Map.update!("metric_display_order", &Enum.reject(&1, references_unreleased?))
   end
 
-  # A name that cannot be expanded is kept as is: it is in the list already.
   defp expand_template(name, params) do
     case Sanbase.TemplateEngine.run(name, params: params) do
       {:ok, expanded_name} -> expanded_name
@@ -172,8 +165,7 @@ defmodule Sanbase.Metric.Registry.Dump do
     _ -> name
   end
 
-  # Every name a registry row is exposed under: the metric and its aliases, expanded
-  # with each parameters map for a template (e.g. `x_{{timebound}}` -> `x_7d`).
+  # The metric and alias names, plus their expansions for a template.
   defp metric_names(row) do
     names = [row["metric"] | Enum.map(row["aliases"] || [], & &1["name"])]
 
@@ -191,8 +183,6 @@ defmodule Sanbase.Metric.Registry.Dump do
     end
   end
 
-  # Files
-
   @doc """
   Write the dump into `dir`: a manifest and one file per table.
   Options:
@@ -205,7 +195,7 @@ defmodule Sanbase.Metric.Registry.Dump do
 
     for table <- @tables do
       rows = tables |> Map.fetch!(table) |> Enum.sort_by(& &1["id"])
-      File.write!(Path.join(dir, "#{table}.json"), encode!(rows))
+      File.write!(Path.join(dir, "#{table}.json"), encode!(table, rows))
     end
 
     manifest =
@@ -240,9 +230,46 @@ defmodule Sanbase.Metric.Registry.Dump do
     end
   end
 
-  # Sorted keys at every level, so the output is deterministic and diffs are minimal.
-  # Plain maps are not enough: Jason does not guarantee key order for big maps.
-  defp encode!(rows), do: (rows |> sort_keys() |> Jason.encode!(pretty: true)) <> "\n"
+  defp encode!(_table, []), do: "[]\n"
+
+  defp encode!(table, rows) do
+    lines = Enum.map_join(rows, ",\n", &(&1 |> order_row_keys(table) |> Jason.encode!()))
+    "[\n" <> lines <> "\n]\n"
+  end
+
+  # Defining keys first, bookkeeping last, the rest alphabetical.
+  @leading_keys %{
+    "metric_registry" => ~w(
+      metric data_type fixed_parameters internal_metric human_readable_name status
+      is_template parameters tables default_aggregation min_interval access
+      sanbase_min_plan sanapi_min_plan selectors required_selectors aliases
+    ),
+    "metric_category_mappings" => ~w(metric_registry_id module metric category_id group_id),
+    "metric_ui_metadata" => ~w(metric metric_category_mapping_id ui_human_readable_name),
+    "metric_tag_mappings" => ~w(metric_registry_id module metric tag_id),
+    "metric_display_order" => ~w(
+      metric registry_metric metric_registry_id source_type code_module category_id group_id
+    )
+  }
+  @default_leading_keys ~w(name)
+  @trailing_keys ~w(id inserted_at updated_at is_verified sync_status last_sync_datetime)
+
+  defp order_row_keys(row, table) do
+    leading = Map.get(@leading_keys, table, @default_leading_keys)
+
+    rank = fn key ->
+      cond do
+        key in leading -> {0, Enum.find_index(leading, &(&1 == key)), key}
+        key in @trailing_keys -> {2, Enum.find_index(@trailing_keys, &(&1 == key)), key}
+        true -> {1, 0, key}
+      end
+    end
+
+    row
+    |> Enum.sort_by(fn {key, _value} -> rank.(key) end)
+    |> Enum.map(fn {key, value} -> {key, sort_keys(value)} end)
+    |> Jason.OrderedObject.new()
+  end
 
   defp sort_keys(map) when is_map(map) do
     map
@@ -253,8 +280,6 @@ defmodule Sanbase.Metric.Registry.Dump do
 
   defp sort_keys(list) when is_list(list), do: Enum.map(list, &sort_keys/1)
   defp sort_keys(value), do: value
-
-  # Load
 
   @doc """
   What a load would do to the local database: the current row counts of the
@@ -335,8 +360,7 @@ defmodule Sanbase.Metric.Registry.Dump do
     }
   end
 
-  # Every table that TRUNCATE ... CASCADE on the dumped tables also wipes: the tables
-  # with a foreign key to them, recursively.
+  # The tables TRUNCATE ... CASCADE also wipes (FK referrers, recursively).
   defp cascade_tables() do
     %{rows: rows} =
       Repo.query!(
@@ -362,9 +386,7 @@ defmodule Sanbase.Metric.Registry.Dump do
     count
   end
 
-  # Insert only the columns present both in the dump and in the table. Columns the
-  # table has but the dump lacks (added by a newer migration) get their defaults.
-  # Columns the dump has but the table lacks are skipped and returned.
+  # Columns missing from the dump get their defaults; unknown ones are skipped.
   defp insert_rows!(_table, []), do: []
 
   defp insert_rows!(table, rows) do

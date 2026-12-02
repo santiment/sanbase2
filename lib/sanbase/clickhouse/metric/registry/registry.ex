@@ -123,9 +123,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     Sanbase.Cache.clear(registry_cache_key(remove_hard_deprecated: true))
     Sanbase.Cache.clear(registry_cache_key(remove_hard_deprecated: false))
 
-    # Compute everything before storing anything: if loading the registry fails, this
-    # raises before the first put and the last-known-good terms stay in place, instead
-    # of a mix of fresh and stale ones.
+    # Compute all before storing any, so a failure keeps the last good terms.
     computed =
       for {fun, args} <- @functions do
         data = compute(fun, args)
@@ -186,19 +184,14 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
       else: metrics
   end
 
-  # A failing database raises instead of returning an error tuple, and the cache does not
-  # rescue it. Turn the database errors into {:error, _} so get_metrics/2 retries them.
-  # Any other exception is a bug and is raised right away.
+  # DB errors raise; turn them into {:error, _} so get_metrics/2 retries them.
   defp fetch_metrics_from_registry(opts) do
     get_metrics_from_registry(opts)
   rescue
     error in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, error}
   end
 
-  # Retried a few times, sleeping 5ms to 5s from the second attempt on. If every attempt
-  # fails, it raises. There is no fallback: the registry lives only in the database. A
-  # failure is not cached, so the next call tries the database again, and a failed
-  # refresh_stored_terms/0 keeps the last-known-good data.
+  # Retried with growing sleeps (up to 5s), then raises. No fallback; failures are not cached.
   @sleep_time_ms %{
     1 => 0,
     2 => 5,

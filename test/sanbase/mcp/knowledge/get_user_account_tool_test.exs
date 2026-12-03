@@ -1,5 +1,6 @@
 defmodule Sanbase.MCP.Knowledge.GetUserAccountToolTest do
-  use Sanbase.DataCase, async: true
+  # Clears the global ApiCallLimit.ETS table in setup
+  use Sanbase.DataCase, async: false
 
   import Sanbase.Factory
 

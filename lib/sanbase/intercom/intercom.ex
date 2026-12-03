@@ -157,16 +157,26 @@ defmodule Sanbase.Intercom do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
         Jason.decode(body)
 
-      {:ok, %HTTPoison.Response{} = response} ->
-        Logger.error(
-          "Error fetching intercom events for url: #{url}. Response: #{inspect(response)}"
+      # Users that were never synced to Intercom have no contact there.
+      # They have no events, so this is not an error.
+      {:ok, %HTTPoison.Response{status_code: 404}} ->
+        {:ok, %{"events" => []}}
+
+      # Log only the status and body: the response struct also holds the
+      # request with its Authorization header.
+      {:ok, %HTTPoison.Response{status_code: status, body: body}} ->
+        Logger.warning(
+          "Error fetching intercom events for url: #{url}. Status: #{status}. Body: #{inspect(body, limit: 500)}"
         )
 
-        {:error, response}
+        {:error, status}
 
-      {:error, reason} ->
-        Logger.error("Error fetching intercom events for url: #{url}. Reason: #{inspect(reason)}")
-        {:error, reason}
+      {:error, %HTTPoison.Error{} = error} ->
+        Logger.error(
+          "Error fetching intercom events for url: #{url}. Reason: #{HTTPoison.Error.message(error)}"
+        )
+
+        {:error, error}
     end
   end
 

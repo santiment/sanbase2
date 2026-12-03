@@ -1,17 +1,16 @@
 defmodule Sanbase.SocialData.UtilsTest do
-  # Mock replaces Sentry globally, so the tests cannot be async
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
-  import Mock
 
+  alias Sanbase.MimicHelpers
   alias Sanbase.SocialData.Utils
 
   @endpoint "/social_volume"
   @timeseries %{"2026-11-28T00:00:00Z" => 750, "2026-11-29T00:00:00Z" => 799}
 
-  setup_with_mocks([{Sentry, [:passthrough], [capture_message: fn _, _ -> {:ok, ""} end]}]) do
-    :ok
+  setup do
+    MimicHelpers.stub_mocks([{Sentry, [], [capture_message: fn _, _ -> {:ok, ""} end]}])
   end
 
   describe "element_timeseries/3" do
@@ -25,17 +24,17 @@ defmodule Sanbase.SocialData.UtilsTest do
       assert Utils.element_timeseries(%{"*" => @timeseries}, "*", @endpoint) ==
                {:ok, @timeseries}
 
-      assert_not_called(Sentry.capture_message(:_, :_))
+      refute MimicHelpers.called?(Sentry, :capture_message, [:_, :_])
     end
 
     test "flat timeseries (metrics-hub before v1.4.0)" do
       assert Utils.element_timeseries(@timeseries, "bitcoin", @endpoint) == {:ok, @timeseries}
-      assert_not_called(Sentry.capture_message(:_, :_))
+      refute MimicHelpers.called?(Sentry, :capture_message, [:_, :_])
     end
 
     test "empty data" do
       assert Utils.element_timeseries(%{}, "bitcoin", @endpoint) == {:ok, %{}}
-      assert_not_called(Sentry.capture_message(:_, :_))
+      refute MimicHelpers.called?(Sentry, :capture_message, [:_, :_])
     end
 
     test "data keyed by other elements is logged and reported to Sentry" do
@@ -54,8 +53,8 @@ defmodule Sanbase.SocialData.UtilsTest do
 
       assert log =~ "Unexpected metricshub response from /social_volume"
 
-      assert [{_pid, {Sentry, :capture_message, ["Unexpected metricshub response", opts]}, _}] =
-               call_history(Sentry)
+      assert [["Unexpected metricshub response", opts]] =
+               MimicHelpers.calls(Sentry, :capture_message, 2)
 
       assert opts[:level] == :error
       assert opts[:tags] == %{metricshub_endpoint: @endpoint}
@@ -67,7 +66,7 @@ defmodule Sanbase.SocialData.UtilsTest do
         assert {:error, _} = Utils.element_timeseries(%{"bitcoin" => 5}, "bitcoin", @endpoint)
       end)
 
-      assert_called_exactly(Sentry.capture_message(:_, :_), 1)
+      assert MimicHelpers.call_count(Sentry, :capture_message, [:_, :_]) == 1
     end
 
     test "a flat map with keys that are not datetimes is reported" do
@@ -75,7 +74,7 @@ defmodule Sanbase.SocialData.UtilsTest do
         assert {:error, _} = Utils.element_timeseries(%{"abc" => 5}, "bitcoin", @endpoint)
       end)
 
-      assert_called_exactly(Sentry.capture_message(:_, :_), 1)
+      assert MimicHelpers.call_count(Sentry, :capture_message, [:_, :_]) == 1
     end
 
     test "a flat map with datetimes without an offset is reported" do
@@ -85,7 +84,7 @@ defmodule Sanbase.SocialData.UtilsTest do
                  Utils.element_timeseries(%{"2026-11-28T00:00:00" => 5}, "bitcoin", @endpoint)
       end)
 
-      assert_called_exactly(Sentry.capture_message(:_, :_), 1)
+      assert MimicHelpers.call_count(Sentry, :capture_message, [:_, :_]) == 1
     end
 
     test "data that is not a map is reported" do
@@ -94,7 +93,7 @@ defmodule Sanbase.SocialData.UtilsTest do
         assert error =~ "expected the data for \"bitcoin\" to be a map, got: nil"
       end)
 
-      assert_called_exactly(Sentry.capture_message(:_, :_), 1)
+      assert MimicHelpers.call_count(Sentry, :capture_message, [:_, :_]) == 1
     end
   end
 end

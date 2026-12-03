@@ -9,7 +9,7 @@
 ]>
 <!--
   ImageMagick security policy for the sanbase runtime image.
-  Installed over /etc/ImageMagick-6/policy.xml by the Dockerfile.
+  Installed into /etc/ImageMagick-{6,7}/policy.xml by rel/install-imagemagick-policy.sh.
 
   Our only ImageMagick use is resizing raster images via Mogrify
   (Sanbase.FileStore.Image, SanbaseWeb.UploadImageLive, CoinMarketCap logo fetcher):

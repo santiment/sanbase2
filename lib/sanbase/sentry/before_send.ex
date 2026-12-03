@@ -7,9 +7,11 @@ defmodule Sanbase.Sentry.BeforeSend do
 
   1. Removes email addresses and Stripe customer ids from the event: the
      message, the exceptions, the arguments in the stacktrace frames (`vars`),
-     the threads, `extra`, `request`, `user`, `tags`, `contexts` and the
-     breadcrumbs. Crash reports contain the inspected arguments and state of
-     the crashed process, which can include user structs.
+     the threads, `extra`, `request`, `user`, `tags`, `contexts`, the
+     breadcrumbs and the fingerprint. Map keys are scrubbed as well as values,
+     and percent-encoded emails (`someone%40example.com`, as in a query string)
+     are removed too. Crash reports contain the inspected arguments and state
+     of the crashed process, which can include user structs.
   2. Drops the event if too many events of the same kind were sent recently.
      See `Sanbase.Sentry.Throttle`.
 
@@ -23,7 +25,13 @@ defmodule Sanbase.Sentry.BeforeSend do
   alias Sanbase.Sentry.Throttle
 
   @email_regex ~r/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/
+  # An email in a URL or a query string: `@` is encoded as `%40`
+  @encoded_email_regex ~r/[A-Za-z0-9._%+-]+%40[A-Za-z0-9.-]+\.[A-Za-z]{2,}/i
   @stripe_customer_regex ~r/\bcus_[A-Za-z0-9]+\b/
+
+  # The `extra` keys that `Sentry.LoggerHandler` fills with inspected terms as
+  # chardata (nested lists of strings and characters), not as strings.
+  @chardata_extra_keys [:genserver_state, :last_message, :pid_which_sent_last_message]
 
   @spec before_send(Sentry.Event.t() | term()) :: Sentry.Event.t() | term() | false
   def before_send(event), do: before_send(event, System.system_time(:second))
@@ -45,12 +53,14 @@ defmodule Sanbase.Sentry.BeforeSend do
       | message: scrub_message(event.message),
         exception: Enum.map(event.exception || [], &scrub_exception/1),
         threads: scrub_threads(event.threads),
-        extra: scrub_term(event.extra),
+        extra: scrub_extra(event.extra),
         request: scrub_request(event.request),
         user: scrub_term(event.user),
         tags: scrub_term(event.tags),
         contexts: scrub_term(event.contexts),
-        breadcrumbs: Enum.map(event.breadcrumbs || [], &scrub_breadcrumb/1)
+        breadcrumbs: Enum.map(event.breadcrumbs || [], &scrub_breadcrumb/1),
+        # "{{ default }}" and fixed parts have nothing to scrub and stay as they are
+        fingerprint: scrub_term(event.fingerprint)
     }
   end
 
@@ -58,6 +68,7 @@ defmodule Sanbase.Sentry.BeforeSend do
   def scrub_string(text) when is_binary(text) do
     text
     |> String.replace(@email_regex, "[email]")
+    |> String.replace(@encoded_email_regex, "[email]")
     |> String.replace(@stripe_customer_regex, "cus_[filtered]")
   end
 
@@ -174,13 +185,10 @@ defmodule Sanbase.Sentry.BeforeSend do
   defp scrub_term(text) when is_binary(text), do: scrub_string(text)
 
   defp scrub_term(list) when is_list(list) do
-    cond do
-      # Sentry sends an improper list inspected
-      List.improper?(list) -> list |> inspect() |> scrub_string()
-      # A list of strings keeps its shape; each string is scrubbed
-      Enum.all?(list, &is_binary/1) -> Enum.map(list, &scrub_string/1)
-      true -> scrub_list(list)
-    end
+    # Sentry sends an improper list inspected
+    if List.improper?(list),
+      do: list |> inspect() |> scrub_string(),
+      else: Enum.map(list, &scrub_term/1)
   end
 
   # Sentry JSON-encodes a struct if it can, and sends it inspected otherwise.
@@ -195,7 +203,7 @@ defmodule Sanbase.Sentry.BeforeSend do
   end
 
   defp scrub_term(map) when is_map(map),
-    do: Map.new(map, fn {key, value} -> {key, scrub_term(value)} end)
+    do: scrub_map(map, fn _key, value -> scrub_term(value) end)
 
   # Sentry sends a tuple inspected, so its elements must be scrubbed too.
   # This also covers the values of keyword lists.
@@ -204,18 +212,40 @@ defmodule Sanbase.Sentry.BeforeSend do
 
   defp scrub_term(other), do: other
 
-  # The crash reports of `Sentry.LoggerHandler` put the inspected GenServer state
-  # and last message into `extra` as chardata: nested lists of strings and
-  # characters. An email can be split between its pieces, so printable chardata
-  # is joined into one string before it is scrubbed. Only lists that contain a
-  # string are taken for chardata, so a plain list of numbers stays a list.
-  defp scrub_list(list) do
-    with true <- Enum.any?(list, &is_binary/1),
-         {:ok, text} <- chardata_to_string(list) do
-      scrub_string(text)
-    else
-      _ -> Enum.map(list, &scrub_term/1)
-    end
+  # An email can be split between the pieces of chardata, so the chardata that
+  # `Sentry.LoggerHandler` puts into `extra` is joined into one string before it
+  # is scrubbed. Every other list keeps its shape, so numbers are not taken for
+  # characters.
+  defp scrub_extra(extra) when is_map(extra) do
+    scrub_map(extra, fn
+      key, value when key in @chardata_extra_keys and is_list(value) ->
+        case chardata_to_string(value) do
+          {:ok, text} -> scrub_string(text)
+          :error -> scrub_term(value)
+        end
+
+      _key, value ->
+        scrub_term(value)
+    end)
+  end
+
+  defp scrub_extra(other), do: scrub_term(other)
+
+  # Values are scrubbed with `scrub_value`. A string key that holds personal data
+  # is scrubbed too; if the scrubbed key is already taken, the entry is dropped
+  # rather than overwrite another one.
+  defp scrub_map(map, scrub_value) do
+    {kept, renamed} =
+      Enum.reduce(map, {%{}, []}, fn {key, value}, {kept, renamed} ->
+        value = scrub_value.(key, value)
+
+        case scrub_string(key) do
+          ^key -> {Map.put(kept, key, value), renamed}
+          scrubbed_key -> {kept, [{scrubbed_key, value} | renamed]}
+        end
+      end)
+
+    Enum.reduce(renamed, kept, fn {key, value}, acc -> Map.put_new(acc, key, value) end)
   end
 
   defp chardata_to_string(list) do

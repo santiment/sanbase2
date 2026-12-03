@@ -17,7 +17,9 @@ defmodule Sanbase.Sentry.Throttle do
 
   The events that are dropped are counted. The next event of the same kind that
   is sent carries that count in its `suppressed_count` extra and a
-  `throttled: true` tag, so the real rate can still be read in Sentry.
+  `throttled: true` tag, so the real rate can still be read in Sentry. Only the
+  drops of the current and the previous hour are counted: if no event of that
+  kind is sent for longer, the older count is discarded.
 
   The counters live in an ETS table owned by this process. The counter updates
   are atomic, but concurrent events can make the budget a little loose; it is a
@@ -82,6 +84,7 @@ defmodule Sanbase.Sentry.Throttle do
     (the modules in Sentry's `:in_app_module_allow_list`). Without such frames,
     by its type and its message with ids and numbers removed.
   - Any other event is grouped by its message with ids and numbers removed.
+    Long messages are kept whole and hashed, so the key stays small.
   - An event with an explicit fingerprint is grouped by it. If the fingerprint
     also contains `"{{ default }}"`, as the Oban integration sets it
     (`[worker, "{{ default }}"]`), the key above is added to it, so the
@@ -103,7 +106,6 @@ defmodule Sanbase.Sentry.Throttle do
 
   def normalize(text) when is_binary(text) do
     text
-    |> String.slice(0, 300)
     |> String.replace(~r/#(PID|Reference|Port)<[^>]*>/, "#\\1<>")
     |> String.replace(
       ~r/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/,
@@ -114,6 +116,13 @@ defmodule Sanbase.Sentry.Throttle do
   end
 
   def normalize(other), do: normalize(inspect(other))
+
+  defp normalized_digest(text) do
+    case normalize(text) do
+      nil -> nil
+      normalized -> :crypto.hash(:sha256, normalized)
+    end
+  end
 
   @doc false
   def sweep(now) do
@@ -169,13 +178,13 @@ defmodule Sanbase.Sentry.Throttle do
 
   defp default_group_key(%Sentry.Event{exception: [exception | _]}) do
     case in_app_frames(exception) do
-      [] -> {:exception, exception.type, normalize(exception.value)}
+      [] -> {:exception, exception.type, normalized_digest(exception.value)}
       frames -> {:exception, exception.type, frames}
     end
   end
 
   defp default_group_key(%Sentry.Event{message: %Sentry.Interfaces.Message{} = message}) do
-    {:message, normalize(message.message || message.formatted)}
+    {:message, normalized_digest(message.message || message.formatted)}
   end
 
   defp default_group_key(%Sentry.Event{} = event), do: {:other, event.level, event.source}

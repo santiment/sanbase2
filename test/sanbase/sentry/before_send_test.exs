@@ -43,8 +43,11 @@ defmodule Sanbase.Sentry.BeforeSendTest do
       for _ <- 1..11, do: Throttle.check(:old, @hour_start)
       for _ <- 1..11, do: Throttle.check(:current, @hour_start + 3 * 3600)
 
+      assert throttle_rows(:old) != []
+
       Throttle.sweep(@hour_start + 3 * 3600)
 
+      assert throttle_rows(:old) == []
       assert Throttle.check(:old, @hour_start + 3 * 3600) == {:allow, 0}
       assert Throttle.check(:current, @hour_start + 3 * 3600) == :drop
     end
@@ -107,6 +110,16 @@ defmodule Sanbase.Sentry.BeforeSendTest do
         for %{in_app: true, module: module} <- hd(event.exception).stacktrace.frames, do: module
 
       assert Enum.sort(in_app) == [Sanbase.Sentry.Throttle, SanbaseWeb.Endpoint]
+    end
+
+    test "long messages that differ only at the end are different kinds" do
+      prefix = String.duplicate("a", 500)
+
+      assert Throttle.group_key(message_event(prefix <> " user 1")) ==
+               Throttle.group_key(message_event(prefix <> " user 2"))
+
+      refute Throttle.group_key(message_event(prefix <> " timeout")) ==
+               Throttle.group_key(message_event(prefix <> " refused"))
     end
 
     test "messages that differ only in ids and numbers are the same kind" do
@@ -204,6 +217,43 @@ defmodule Sanbase.Sentry.BeforeSendTest do
       assert extra.ids == [1234, 5678]
     end
 
+    test "other lists keep their shape and numbers" do
+      event = %Sentry.Event{message_event("x") | extra: %{"mixed" => ["someone@example.com", 65]}}
+
+      %Sentry.Event{extra: extra} = BeforeSend.before_send(event)
+
+      assert extra["mixed"] == ["[email]", 65]
+    end
+
+    test "map keys and percent-encoded emails are scrubbed" do
+      event = %Sentry.Event{
+        message_event("x")
+        | extra: %{"someone@example.com" => 1, "other@example.com" => 2, "ok" => 3},
+          request: %Sentry.Interfaces.Request{
+            url: "https://example.com/?email=someone%40example.com",
+            query_string: "email=Someone%40Example.com&x=1"
+          }
+      }
+
+      %Sentry.Event{extra: extra, request: request} = BeforeSend.before_send(event)
+
+      assert extra["ok"] == 3
+      assert Map.keys(extra) |> Enum.sort() == ["[email]", "ok"]
+      assert request.url == "https://example.com/?email=[email]"
+      assert request.query_string == "email=[email]&x=1"
+    end
+
+    test "the fingerprint is scrubbed and keeps {{ default }}" do
+      event = %Sentry.Event{
+        message_event("x")
+        | fingerprint: ["{{ default }}", "user someone@example.com", "fixed"]
+      }
+
+      %Sentry.Event{fingerprint: fingerprint} = BeforeSend.before_send(event)
+
+      assert fingerprint == ["{{ default }}", "user [email]", "fixed"]
+    end
+
     test "structs in extra are scrubbed" do
       event = %Sentry.Event{
         message_event("x")
@@ -256,6 +306,8 @@ defmodule Sanbase.Sentry.BeforeSendTest do
     refute inspect(user) =~ "someone@example.com"
     refute inspect(user) =~ "cus_1"
   end
+
+  defp throttle_rows(key), do: :ets.match_object(:sanbase_sentry_throttle, {{key, :_, :_}, :_})
 
   defp message_event(text) do
     %Sentry.Event{

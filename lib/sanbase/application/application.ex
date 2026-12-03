@@ -36,6 +36,9 @@ defmodule Sanbase.Application do
       |> Enum.uniq()
 
     :logger.add_handler(:sanbase_sentry_handler, Sentry.LoggerHandler, %{
+      # No handler-wide :rate_limiting: it counts every report before
+      # Sanbase.Sentry.BeforeSend, so one flooding issue would use it up and drop
+      # the reports of unrelated issues. The per-issue throttle there limits floods.
       config: %{metadata: [:file, :line]}
     })
 
@@ -276,6 +279,9 @@ defmodule Sanbase.Application do
 
     [
       Sanbase.Logger.ActivityTracesFilterWatchdog,
+
+      # Per-issue limits for the events sent to Sentry
+      Sanbase.Sentry.Throttle,
 
       # Telemetry metrics
       SanbaseWeb.Telemetry,

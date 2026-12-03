@@ -14,8 +14,8 @@ defmodule Sanbase.Sentry.BeforeSend do
      See `Sanbase.Sentry.Throttle`.
 
   Anything that is not a `Sentry.Event` (e.g. a transaction) is returned
-  unchanged. If processing the event raises, the scrubbed or the original
-  event is sent rather than lost.
+  unchanged. If scrubbing raises, the event is dropped (and a warning logged)
+  rather than sent unscrubbed. If throttling raises, the scrubbed event is sent.
   """
 
   require Logger
@@ -26,19 +26,17 @@ defmodule Sanbase.Sentry.BeforeSend do
   @stripe_customer_regex ~r/\bcus_[A-Za-z0-9]+\b/
 
   @spec before_send(Sentry.Event.t() | term()) :: Sentry.Event.t() | term() | false
-  def before_send(%Sentry.Event{} = event) do
-    event = safe_scrub(event)
+  def before_send(event), do: before_send(event, System.system_time(:second))
 
-    try do
-      throttle(event)
-    rescue
-      e ->
-        Logger.warning("[Sentry.BeforeSend] Throttling failed: #{Exception.message(e)}")
-        event
+  @doc false
+  def before_send(%Sentry.Event{} = event, now) do
+    case safe_scrub(event) do
+      %Sentry.Event{} = event -> safe_throttle(event, now)
+      false -> false
     end
   end
 
-  def before_send(other), do: other
+  def before_send(other, _now), do: other
 
   @doc false
   def scrub(%Sentry.Event{} = event) do
@@ -65,16 +63,28 @@ defmodule Sanbase.Sentry.BeforeSend do
 
   def scrub_string(other), do: other
 
+  # Fail closed: an event that cannot be scrubbed may hold personal data.
   defp safe_scrub(event) do
     scrub(event)
   rescue
     e ->
-      Logger.warning("[Sentry.BeforeSend] Scrubbing failed: #{Exception.message(e)}")
+      Logger.warning(
+        "[Sentry.BeforeSend] Scrubbing failed, the event is dropped: #{Exception.message(e)}"
+      )
+
+      false
+  end
+
+  defp safe_throttle(event, now) do
+    throttle(event, now)
+  rescue
+    e ->
+      Logger.warning("[Sentry.BeforeSend] Throttling failed: #{Exception.message(e)}")
       event
   end
 
-  defp throttle(event) do
-    case Throttle.check(Throttle.group_key(event)) do
+  defp throttle(event, now) do
+    case Throttle.check(Throttle.group_key(event), now) do
       {:allow, 0} ->
         event
 
@@ -186,6 +196,11 @@ defmodule Sanbase.Sentry.BeforeSend do
 
   defp scrub_term(map) when is_map(map),
     do: Map.new(map, fn {key, value} -> {key, scrub_term(value)} end)
+
+  # Sentry sends a tuple inspected, so its elements must be scrubbed too.
+  # This also covers the values of keyword lists.
+  defp scrub_term(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> Enum.map(&scrub_term/1) |> List.to_tuple()
 
   defp scrub_term(other), do: other
 

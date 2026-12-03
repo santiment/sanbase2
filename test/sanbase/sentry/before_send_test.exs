@@ -52,11 +52,18 @@ defmodule Sanbase.Sentry.BeforeSendTest do
     test "before_send drops an event over the budget and marks the next one sent" do
       event = message_event("Cannot fetch data for slug bitcoin")
 
-      sent = for _ <- 1..12, do: BeforeSend.before_send(event)
+      sent = for _ <- 1..12, do: BeforeSend.before_send(event, @hour_start)
 
       assert Enum.count(sent, &(&1 == false)) == 2
       assert %Sentry.Event{tags: tags} = hd(sent)
       refute Map.has_key?(tags, :throttled)
+
+      # The first event of the next 5-minute slot carries the dropped count
+      assert %Sentry.Event{tags: tags, extra: extra} =
+               BeforeSend.before_send(event, @hour_start + 300)
+
+      assert tags.throttled == "true"
+      assert extra.suppressed_count == 2
     end
   end
 
@@ -210,6 +217,28 @@ defmodule Sanbase.Sentry.BeforeSendTest do
 
       refute inspect(extra) =~ "someone@example.com"
       assert extra["at"] == "2026-12-03T00:00:00Z"
+    end
+
+    test "tuples and keyword lists are scrubbed" do
+      event = %Sentry.Event{
+        message_event("x")
+        | extra: %{
+            "reason" => {:error, "no user someone@example.com"},
+            "opts" => [customer: "cus_Ab12", retries: 3]
+          }
+      }
+
+      %Sentry.Event{extra: extra} = BeforeSend.before_send(event)
+
+      assert extra["reason"] == {:error, "no user [email]"}
+      assert extra["opts"] == [customer: "cus_[filtered]", retries: 3]
+    end
+
+    test "an event that cannot be scrubbed is dropped" do
+      # Exceptions that are not a list make the scrubbing raise
+      event = %Sentry.Event{message_event("someone@example.com") | exception: :not_a_list}
+
+      assert BeforeSend.before_send(event) == false
     end
 
     test "anything that is not an event is returned unchanged" do

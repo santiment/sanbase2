@@ -194,6 +194,7 @@ config :logger, :console,
 # Error tracking
 config :sentry,
   json_library: Jason,
+  before_send: {Sanbase.Sentry.BeforeSend, :before_send},
   environment_name: Mix.env(),
   enable_source_code_context: true,
   root_source_code_path: File.cwd!(),

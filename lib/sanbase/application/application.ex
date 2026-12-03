@@ -36,7 +36,12 @@ defmodule Sanbase.Application do
       |> Enum.uniq()
 
     :logger.add_handler(:sanbase_sentry_handler, Sentry.LoggerHandler, %{
-      config: %{metadata: [:file, :line]}
+      config: %{
+        metadata: [:file, :line],
+        # A backstop for a flood of crash reports. Normal volume stays far below it;
+        # per-issue limits are applied in Sanbase.Sentry.BeforeSend.
+        rate_limiting: [max_events: 100, interval: :timer.minutes(1)]
+      }
     })
 
     # Redact Absinthe/Ecto log lines for users with NDA-protected activity.
@@ -276,6 +281,9 @@ defmodule Sanbase.Application do
 
     [
       Sanbase.Logger.ActivityTracesFilterWatchdog,
+
+      # Per-issue limits for the events sent to Sentry
+      Sanbase.Sentry.Throttle,
 
       # Telemetry metrics
       SanbaseWeb.Telemetry,

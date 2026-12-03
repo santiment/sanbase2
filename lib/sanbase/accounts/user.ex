@@ -39,6 +39,9 @@ defmodule Sanbase.Accounts.User do
 
   @derive {Inspect,
            except: [
+             :email,
+             :email_candidate,
+             :stripe_customer_id,
              :salt,
              :email_token,
              :email_token_generated_at,

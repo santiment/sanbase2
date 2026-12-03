@@ -78,28 +78,25 @@ defmodule Sanbase.Sentry.Throttle do
   @doc ~s"""
   Return the key that groups events of the same kind.
 
-  - An event with an explicit fingerprint is grouped by it.
-  - An exception is grouped by its type and the last two frames of our own code.
-    Without such frames, by its type and its message with ids and numbers removed.
+  - An exception is grouped by its type and the last two frames of our own code
+    (the modules in Sentry's `:in_app_module_allow_list`). Without such frames,
+    by its type and its message with ids and numbers removed.
   - Any other event is grouped by its message with ids and numbers removed.
+  - An event with an explicit fingerprint is grouped by it. If the fingerprint
+    also contains `"{{ default }}"`, as the Oban integration sets it
+    (`[worker, "{{ default }}"]`), the key above is added to it, so the
+    different errors of one worker keep separate budgets.
   """
   @spec group_key(Sentry.Event.t()) :: term()
-  def group_key(%Sentry.Event{fingerprint: fingerprint})
-      when is_list(fingerprint) and fingerprint not in [[], ["{{ default }}"]],
-      do: {:fingerprint, fingerprint}
-
-  def group_key(%Sentry.Event{exception: [exception | _]}) do
-    case in_app_frames(exception) do
-      [] -> {:exception, exception.type, normalize(exception.value)}
-      frames -> {:exception, exception.type, frames}
+  def group_key(%Sentry.Event{fingerprint: [_ | _] = fingerprint} = event) do
+    case Enum.reject(fingerprint, &(&1 == "{{ default }}")) do
+      ^fingerprint -> {:fingerprint, fingerprint}
+      [] -> default_group_key(event)
+      custom -> {:fingerprint, custom, default_group_key(event)}
     end
   end
 
-  def group_key(%Sentry.Event{message: %Sentry.Interfaces.Message{} = message}) do
-    {:message, normalize(message.message || message.formatted)}
-  end
-
-  def group_key(%Sentry.Event{} = event), do: {:other, event.level, event.source}
+  def group_key(%Sentry.Event{} = event), do: default_group_key(event)
 
   @doc false
   def normalize(nil), do: nil
@@ -169,6 +166,19 @@ defmodule Sanbase.Sentry.Throttle do
     |> Enum.flat_map(&:ets.take(@table, {key, :suppressed, &1}))
     |> Enum.reduce(0, fn {_row_key, count}, acc -> acc + count end)
   end
+
+  defp default_group_key(%Sentry.Event{exception: [exception | _]}) do
+    case in_app_frames(exception) do
+      [] -> {:exception, exception.type, normalize(exception.value)}
+      frames -> {:exception, exception.type, frames}
+    end
+  end
+
+  defp default_group_key(%Sentry.Event{message: %Sentry.Interfaces.Message{} = message}) do
+    {:message, normalize(message.message || message.formatted)}
+  end
+
+  defp default_group_key(%Sentry.Event{} = event), do: {:other, event.level, event.source}
 
   defp in_app_frames(%Sentry.Interfaces.Exception{
          stacktrace: %Sentry.Interfaces.Stacktrace{frames: frames}

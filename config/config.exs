@@ -198,6 +198,8 @@ config :sentry,
   environment_name: Mix.env(),
   enable_source_code_context: true,
   root_source_code_path: File.cwd!(),
+  # Mark our own frames as "in app". Sanbase.Sentry.Throttle groups exceptions by them.
+  in_app_module_allow_list: [Sanbase, SanbaseWeb],
   integrations: [
     oban: [
       # Capture errors:

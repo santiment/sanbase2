@@ -67,6 +67,41 @@ defmodule Sanbase.Sentry.BeforeSendTest do
       assert Throttle.group_key(event) == {:fingerprint, ["metricshub", "unexpected"]}
     end
 
+    test "a fingerprint with {{ default }} keeps the errors of one worker apart" do
+      a = exception_event("MatchError", "x", "lib/a.ex", 10)
+      b = exception_event("RuntimeError", "y", "lib/b.ex", 20)
+
+      oban = fn %Sentry.Event{} = event ->
+        %Sentry.Event{event | fingerprint: ["MyWorker", "{{ default }}"]}
+      end
+
+      assert Throttle.group_key(oban.(a)) == Throttle.group_key(oban.(a))
+      refute Throttle.group_key(oban.(a)) == Throttle.group_key(oban.(b))
+      # The worker stays in the key, so the same error of another worker is apart
+      refute Throttle.group_key(oban.(a)) == Throttle.group_key(a)
+
+      assert Throttle.group_key(%Sentry.Event{a | fingerprint: ["{{ default }}"]}) ==
+               Throttle.group_key(a)
+    end
+
+    test "Sentry marks frames of our modules as in app" do
+      event =
+        Sentry.Event.create_event(
+          exception: %RuntimeError{message: "boom"},
+          stacktrace: [
+            {Enum, :map, 2, [file: ~c"lib/enum.ex", line: 1]},
+            {Sanbase.Sentry.Throttle, :check, 2,
+             [file: ~c"lib/sanbase/sentry/throttle.ex", line: 1]},
+            {SanbaseWeb.Endpoint, :call, 2, [file: ~c"lib/sanbase_web/endpoint.ex", line: 1]}
+          ]
+        )
+
+      in_app =
+        for %{in_app: true, module: module} <- hd(event.exception).stacktrace.frames, do: module
+
+      assert Enum.sort(in_app) == [Sanbase.Sentry.Throttle, SanbaseWeb.Endpoint]
+    end
+
     test "messages that differ only in ids and numbers are the same kind" do
       a = message_event("Task #PID<0.123.0> failed for user 42 in 1500ms")
       b = message_event("Task #PID<0.999.0> failed for user 7 in 20ms")
@@ -109,6 +144,72 @@ defmodule Sanbase.Sentry.BeforeSendTest do
         refute value =~ "cus_Ab12"
         assert value =~ "[email]"
       end
+    end
+
+    test "frame vars, threads, request, user, tags, contexts and breadcrumbs are scrubbed" do
+      text = ~s(%{email: "someone@example.com", customer: "cus_Ab12"})
+
+      frames = [%Stacktrace.Frame{module: A, function: "f/1", vars: %{"arg0" => text}}]
+
+      event = %Sentry.Event{
+        message_event("x")
+        | exception: [
+            %Exception{
+              type: "FunctionClauseError",
+              value: "no clause",
+              stacktrace: %Stacktrace{frames: frames}
+            }
+          ],
+          threads: [%Sentry.Interfaces.Thread{id: 1, stacktrace: %Stacktrace{frames: frames}}],
+          request: %Sentry.Interfaces.Request{
+            url: "https://example.com/?email=someone@example.com",
+            query_string: "email=someone@example.com",
+            data: %{"params" => text}
+          },
+          user: %{email: "someone@example.com"},
+          tags: %{customer: "cus_Ab12"},
+          contexts: %{os: %{name: text}},
+          breadcrumbs: [%Sentry.Interfaces.Breadcrumb{message: "m", data: %{"q" => text}}]
+      }
+
+      %Sentry.Event{} = scrubbed = BeforeSend.before_send(event)
+
+      rendered = scrubbed |> Sentry.Client.render_event() |> Jason.encode!()
+
+      refute rendered =~ "someone@example.com"
+      refute rendered =~ "cus_Ab12"
+      assert rendered =~ "[email]"
+    end
+
+    test "inspected GenServer state given as chardata is scrubbed" do
+      # Sentry.LoggerHandler puts the inspected state into extra as chardata,
+      # with the email split between its pieces
+      state = ["%{", [["email: ", ~c"\"someone@", "example.com\""]], "}"]
+
+      event = %Sentry.Event{
+        message_event("x")
+        | extra: %{genserver_state: state, ids: [1234, 5678]}
+      }
+
+      %Sentry.Event{extra: extra} = BeforeSend.before_send(event)
+
+      assert extra.genserver_state == ~s(%{email: "[email]"})
+      assert extra.ids == [1234, 5678]
+    end
+
+    test "structs in extra are scrubbed" do
+      event = %Sentry.Event{
+        message_event("x")
+        | extra: %{
+            "error" => %RuntimeError{message: "failed for someone@example.com"},
+            "at" => ~U[2026-12-03 00:00:00Z]
+          }
+      }
+
+      %Sentry.Event{extra: extra} = BeforeSend.before_send(event)
+
+      refute inspect(extra) =~ "someone@example.com"
+      assert extra["at"] == "2026-12-03T00:00:00Z"
     end
 
     test "anything that is not an event is returned unchanged" do

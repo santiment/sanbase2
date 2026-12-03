@@ -395,12 +395,12 @@ defmodule Sanbase.Email.MailjetApi do
         Logger.info("Email #{action} to Mailjet: #{body_json}")
         :ok
 
-      {:ok, %HTTPoison.Response{} = response} ->
+      {:ok, %HTTPoison.Response{status_code: status, body: body}} ->
         Logger.error(
-          "Error #{action} email to Mailjet: #{inspect(body_json)}}. Response: #{inspect(response)}"
+          "Error #{action} email to Mailjet: #{inspect(body_json)}}. Status: #{status}. Body: #{inspect(body)}"
         )
 
-        {:error, response.body}
+        {:error, body}
 
       {:error, reason} ->
         Logger.error(

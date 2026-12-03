@@ -89,6 +89,34 @@ defmodule Sanbase.Clickhouse.ErrorReportTest do
     assert opts[:extra] == %{function: "query_transform/3"}
   end
 
+  test "the same error for different values and an echoed query is one group" do
+    bitcoin =
+      "(UNKNOWN_IDENTIFIER) Missing columns: 'value' while processing query: " <>
+        "'SELECT value FROM t WHERE slug = 'bitcoin''"
+
+    ethereum = "(UNKNOWN_IDENTIFIER) Missing columns: 'value' in query: SELECT 1"
+    other = "(UNKNOWN_IDENTIFIER) Unknown function sumz"
+
+    assert ErrorReport.group_message(bitcoin) == ErrorReport.group_message(ethereum)
+    refute ErrorReport.group_message(bitcoin) == ErrorReport.group_message(other)
+    refute ErrorReport.group_message(bitcoin) =~ "bitcoin"
+  end
+
+  test "for users whose activity traces are hidden an exception is sent without its data" do
+    exception = %MatchError{term: {:error, "secret value"}}
+    stacktrace = [{Mod, :fun, [:secret_arg], [file: ~c"lib/mod.ex", line: 1]}]
+
+    ErrorReport.report_exception(exception, Exception.message(exception), stacktrace, "f/3",
+      activity_traces_hidden: true
+    )
+
+    refute MimicHelpers.called?(Sentry, :capture_exception, [:_, :_])
+    assert [[title, opts]] = MimicHelpers.calls(Sentry, :capture_message, 2)
+    assert title =~ "MatchError"
+    refute inspect({title, opts}) =~ "secret"
+    assert opts[:stacktrace] == [{Mod, :fun, 1, [file: ~c"lib/mod.ex", line: 1]}]
+  end
+
   defp run_with_query_error(error, fun) do
     Sanbase.Mock.prepare_mock2(&ClickhouseRepo.query/3, {:error, error})
     |> Sanbase.Mock.run_with_mocks(fn -> capture_log(fun) end)

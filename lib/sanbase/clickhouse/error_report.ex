@@ -18,8 +18,10 @@ defmodule Sanbase.Clickhouse.ErrorReport do
     by users (`Sanbase.Queries.Executor`), whose errors are their own;
   - timeouts, memory-limit, quota and every other code not in the list.
 
-  Errors are grouped by their code and their message, with ids and numbers
-  removed. For users whose activity traces are hidden the message is left out.
+  Errors are grouped by their code and their message, without the echoed query,
+  quoted values, ids and numbers. For users whose activity traces are hidden the
+  message is left out, and an exception is sent only by its type, see
+  `Sanbase.Sentry.HiddenException`.
   """
 
   alias Sanbase.Sentry.Throttle
@@ -105,13 +107,18 @@ defmodule Sanbase.Clickhouse.ErrorReport do
           Sanbase.ClickhouseRepo.timeout_error?(error_message) ->
         :ok
 
-      true ->
-        hidden? = Keyword.get(opts, :activity_traces_hidden, false)
+      Keyword.get(opts, :activity_traces_hidden, false) ->
+        Sanbase.Sentry.HiddenException.capture(exception, stacktrace,
+          title: "Exception in ClickHouse #{function_executed}",
+          tags: %{clickhouse_error_code: "exception"},
+          extra: %{function: function_executed}
+        )
 
+      true ->
         Sentry.capture_exception(exception,
           stacktrace: stacktrace,
           tags: %{clickhouse_error_code: "exception"},
-          extra: extra(function_executed, nil, hidden?)
+          extra: %{function: function_executed}
         )
 
         :ok
@@ -129,7 +136,20 @@ defmodule Sanbase.Clickhouse.ErrorReport do
   end
 
   defp message_key(_reason, true = _hidden?), do: []
-  defp message_key(reason, false), do: [Throttle.normalize(reason)]
+  defp message_key(reason, false), do: [group_message(reason)]
+
+  @query_echo_regex ~r/\s*(while processing query|in query):.*/is
+
+  # The same broken query run for different assets must be one issue. Drop the
+  # echoed query and quoted values such as slugs, then ids and numbers.
+  @doc false
+  def group_message(reason) do
+    reason
+    |> String.replace(@query_echo_regex, "")
+    |> String.replace(~r/'[^']*'|"[^"]*"|`[^`]*`/, "?")
+    |> Throttle.normalize()
+    |> String.slice(0, 200)
+  end
 
   # "[log id] (CODE) message" becomes "message"
   defp strip_code(error_message) do

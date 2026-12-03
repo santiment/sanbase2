@@ -268,12 +268,22 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
       #{Exception.format_stacktrace(__STACKTRACE__)}
       """)
 
-      Sentry.capture_exception(e,
-        stacktrace: __STACKTRACE__,
-        tags: %{area: "graphql_cache"}
-      )
+      report_exception(e, __STACKTRACE__)
 
       {:error, Exception.message(e)}
+  end
+
+  defp report_exception(exception, stacktrace) do
+    ctx = Sanbase.RequestContext.current()
+
+    if Sanbase.Accounts.ActivityTracesConfig.hidden?(:hide_logger, ctx) do
+      Sanbase.Sentry.HiddenException.capture(exception, stacktrace,
+        title: "Exception in a cached resolver",
+        tags: %{area: "graphql_cache"}
+      )
+    else
+      Sentry.capture_exception(exception, stacktrace: stacktrace, tags: %{area: "graphql_cache"})
+    end
   end
 
   defp put_compressed(cache, true_key, value, put_opts) do

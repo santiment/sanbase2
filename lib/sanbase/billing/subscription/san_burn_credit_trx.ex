@@ -87,7 +87,8 @@ defmodule Sanbase.Billing.Subscription.SanBurnCreditTransaction do
     credit_amount = round(burn_trx.san_amount * san_price * @san_burn_coeff)
 
     with {:ok, user} <- fetch_user_by_address(burn_trx.address),
-         {:stripe, {:ok, _}} <- {:stripe, add_credit_to_stripe(user, credit_amount, burn_trx)} do
+         {:stripe, _user, {:ok, _}} <-
+           {:stripe, user, add_credit_to_stripe(user, credit_amount, burn_trx)} do
       params =
         %{
           user_id: user.id,
@@ -112,9 +113,9 @@ defmodule Sanbase.Billing.Subscription.SanBurnCreditTransaction do
           error
       end
     else
-      {:stripe, error} ->
+      {:stripe, user, error} ->
         Logger.error("Save burn transaction error: #{inspect(error)}")
-        report_failure("stripe_credit_failed", burn_trx, nil, error: inspect(error))
+        report_failure("stripe_credit_failed", burn_trx, user, error: inspect(error))
 
       # Burns from addresses with no Sanbase user are expected
       error ->

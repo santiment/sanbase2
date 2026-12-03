@@ -30,7 +30,7 @@ defmodule Sanbase.MetricRegistryHelpers do
     {Plug.Test.init_test_session(Phoenix.ConnTest.build_conn(), jwt_tokens), user}
   end
 
-  # The roles are committed once before the tests run (Sanbase.Factory.all_roles/0)
+  # The roles are committed once before the tests run (Sanbase.Accounts.Role.all/0)
   defp ensure_role(role_factory), do: Sanbase.Factory.role(role_factory)
 
   @doc """

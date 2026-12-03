@@ -1,5 +1,6 @@
 defmodule Sanbase.DiscordBot.AiServerTest do
-  use Sanbase.DataCase, async: true
+  # Mutates the process-global AI_SERVER_URL env var in setup
+  use Sanbase.DataCase, async: false
 
   import Ecto.Query
 

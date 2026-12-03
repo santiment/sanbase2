@@ -1,5 +1,6 @@
 defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
-  use Sanbase.DataCase, async: true
+  # Runs ALTER SEQUENCE plans_id_seq and seeds fixed bundle_prices/snapshot rows
+  use Sanbase.DataCase, async: false
 
   import Ecto.Query
   import Sanbase.Factory

@@ -37,7 +37,7 @@ defmodule Sanbase.ClickhouseFake do
 
   @server __MODULE__.Server
   @key :clickhouse
-  # Owners with at least one handler block running. When it is empty (most of the
+  # Active handler frames (`{frame_ref, owner}`). When it is empty (most of the
   # time), dispatch/4 skips the NimbleOwnership calls, which go through a single
   # GenServer shared by all async tests.
   @active __MODULE__.Active
@@ -94,14 +94,13 @@ defmodule Sanbase.ClickhouseFake do
       %{meta | stack: [{frame_ref, Enum.reverse(handlers)} | meta.stack], calls: calls}
     end)
 
-    :ets.update_counter(@active, owner, 1, {owner, 0})
+    :ets.insert(@active, {frame_ref, owner})
 
     try do
       fun.()
     after
       update!(owner, fn meta -> %{meta | stack: List.keydelete(meta.stack, frame_ref, 0)} end)
-
-      if :ets.update_counter(@active, owner, -1) <= 0, do: :ets.delete(@active, owner)
+      :ets.delete(@active, frame_ref)
     end
   end
 
@@ -122,12 +121,10 @@ defmodule Sanbase.ClickhouseFake do
 
     # At the bottom of the stack, so blocks pushed later answer first
     update!(owner, fn meta -> %{meta | stack: meta.stack ++ [{frame_ref, [handler]}]} end)
-    :ets.update_counter(@active, owner, 1, {owner, 0})
+    :ets.insert(@active, {frame_ref, owner})
 
-    # The owner's answers go away with it; only the active count is left to undo
-    ExUnit.Callbacks.on_exit(fn ->
-      if :ets.update_counter(@active, owner, -1) <= 0, do: :ets.delete(@active, owner)
-    end)
+    # The owner's answers go away with it; only the active entry is left to undo
+    ExUnit.Callbacks.on_exit(fn -> :ets.delete(@active, frame_ref) end)
 
     :ok
   end

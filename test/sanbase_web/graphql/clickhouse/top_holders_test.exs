@@ -2,7 +2,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.TopHoldersTest do
   use SanbaseWeb.ConnCase, async: false
 
   import SanbaseWeb.Graphql.TestHelpers
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import ExUnit.CaptureLog
   import Sanbase.Factory
 
@@ -29,101 +29,91 @@ defmodule SanbaseWeb.Graphql.Clickhouse.TopHoldersTest do
   end
 
   test "returns data from TopHolders calculation", context do
-    with_mock TopHolders,
-      percent_of_total_supply: fn _, _, _, _, _ ->
-        {:ok,
-         [
-           %{
-             in_exchanges: 7.6,
-             outside_exchanges: 5.2,
-             in_top_holders_total: 12.8,
-             datetime: ~U[2019-01-01 00:00:00Z]
-           },
-           %{
-             in_exchanges: 7.1,
-             outside_exchanges: 5.1,
-             in_top_holders_total: 12.2,
-             datetime: ~U[2019-01-02 00:00:00Z]
-           }
-         ]}
-      end do
-      response = execute_query(context)
-      holders = parse_response(response)
+    Mimic.stub(TopHolders, :percent_of_total_supply, fn _, _, _, _, _ ->
+      {:ok,
+       [
+         %{
+           in_exchanges: 7.6,
+           outside_exchanges: 5.2,
+           in_top_holders_total: 12.8,
+           datetime: ~U[2019-01-01 00:00:00Z]
+         },
+         %{
+           in_exchanges: 7.1,
+           outside_exchanges: 5.1,
+           in_top_holders_total: 12.2,
+           datetime: ~U[2019-01-02 00:00:00Z]
+         }
+       ]}
+    end)
 
-      assert_called(
-        TopHolders.percent_of_total_supply(
-          context.slug,
-          context.number_of_holders,
-          context.from,
-          context.to,
-          context.interval
-        )
-      )
+    response = execute_query(context)
+    holders = parse_response(response)
 
-      assert holders == [
-               %{
-                 "in_exchanges" => 7.6,
-                 "outside_exchanges" => 5.2,
-                 "in_top_holders_total" => 12.8,
-                 "datetime" => "2019-01-01T00:00:00Z"
-               },
-               %{
-                 "in_exchanges" => 7.1,
-                 "outside_exchanges" => 5.1,
-                 "in_top_holders_total" => 12.2,
-                 "datetime" => "2019-01-02T00:00:00Z"
-               }
-             ]
-    end
+    assert called?(TopHolders, :percent_of_total_supply, [
+             context.slug,
+             context.number_of_holders,
+             context.from,
+             context.to,
+             context.interval
+           ])
+
+    assert holders == [
+             %{
+               "in_exchanges" => 7.6,
+               "outside_exchanges" => 5.2,
+               "in_top_holders_total" => 12.8,
+               "datetime" => "2019-01-01T00:00:00Z"
+             },
+             %{
+               "in_exchanges" => 7.1,
+               "outside_exchanges" => 5.1,
+               "in_top_holders_total" => 12.2,
+               "datetime" => "2019-01-02T00:00:00Z"
+             }
+           ]
   end
 
   test "returns empty array when there is no data", context do
-    with_mock TopHolders, percent_of_total_supply: fn _, _, _, _, _ -> {:ok, []} end do
-      response = execute_query(context)
-      holders = parse_response(response)
+    Mimic.stub(TopHolders, :percent_of_total_supply, fn _, _, _, _, _ -> {:ok, []} end)
 
-      assert_called(
-        TopHolders.percent_of_total_supply(
-          context.slug,
-          context.number_of_holders,
-          context.from,
-          context.to,
-          context.interval
-        )
-      )
+    response = execute_query(context)
+    holders = parse_response(response)
 
-      assert holders == []
-    end
+    assert called?(TopHolders, :percent_of_total_supply, [
+             context.slug,
+             context.number_of_holders,
+             context.from,
+             context.to,
+             context.interval
+           ])
+
+    assert holders == []
   end
 
   test "logs warning when calculation errors", context do
     error = "Some error description here"
 
-    with_mock TopHolders,
-      percent_of_total_supply: fn _, _, _, _, _ -> {:error, error} end do
-      assert capture_log(fn ->
-               response = execute_query(context)
-               holders = parse_response(response)
-               assert holders == nil
-             end) =~
-               graphql_error_msg("Top Holders - percent of total supply", context.slug, error)
-    end
+    Mimic.stub(TopHolders, :percent_of_total_supply, fn _, _, _, _, _ -> {:error, error} end)
+
+    assert capture_log(fn ->
+             response = execute_query(context)
+             holders = parse_response(response)
+             assert holders == nil
+           end) =~
+             graphql_error_msg("Top Holders - percent of total supply", context.slug, error)
   end
 
   test "returns error to the user when calculation errors", context do
     error = "Some error description here"
 
-    with_mock TopHolders,
-              [:passthrough],
-              percent_of_total_supply: fn _, _, _, _, _ ->
-                {:error, error}
-              end do
-      response = execute_query(context)
-      [first_error | _] = json_response(response, 200)["errors"]
+    Mimic.stub(TopHolders, :percent_of_total_supply, fn _, _, _, _, _ -> {:error, error} end)
 
-      assert first_error["message"] =~
-               graphql_error_msg("Top Holders - percent of total supply", context.slug, error)
-    end
+    response = execute_query(context)
+    [first_error | _] = json_response(response, 200)["errors"]
+
+    assert first_error["message"] =~
+             graphql_error_msg("Top Holders - percent of total supply", context.slug, error)
   end
 
   defp parse_response(response) do

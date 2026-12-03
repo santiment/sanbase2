@@ -332,7 +332,7 @@ defmodule SanbaseWeb.MetricDisplayOrderLive do
       <td>{@metric.unit}</td>
       <td>
         <.form
-          id="metric-display-order-change-status-form"
+          id={"metric-display-order-change-status-form-#{@metric.id}"}
           for={@status_form}
           phx-change="change_status"
         >

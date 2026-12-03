@@ -39,7 +39,8 @@ defmodule SanbaseWeb.StripeWebhookTest do
        [
          send_notification: fn _, _, _ -> :ok end,
          encode!: fn _, _ -> "{}" end
-       ]}
+       ]},
+      {Sentry, [], [capture_message: fn _, _ -> {:ok, ""} end]}
     ])
 
     clean_task_supervisor_children()
@@ -169,6 +170,24 @@ defmodule SanbaseWeb.StripeWebhookTest do
         refute response.status == 200
         assert response.resp_body =~ "Request signature not verified"
       end)
+
+      assert [["Stripe webhook signature is not valid", opts]] =
+               Sanbase.MimicHelpers.calls(Sentry, :capture_message, 2)
+
+      assert opts[:fingerprint] == ["stripe_webhook", "signature_invalid"]
+    end
+
+    test "a request without a signature is rejected and not reported" do
+      capture_log(fn ->
+        response =
+          build_conn()
+          |> put_req_header("content-type", "application/json")
+          |> post("/stripe_webhook", payment_succeded_json())
+
+        assert response.status == 400
+      end)
+
+      refute Sanbase.MimicHelpers.called?(Sentry, :capture_message, [:_, :_])
     end
 
     test "return 200 and leave unprocessed when event is persisted in db, but error occurs while processing" do
@@ -247,6 +266,15 @@ defmodule SanbaseWeb.StripeWebhookTest do
       assert from(s in Subscription, where: s.user_id == ^user.id)
              |> Repo.all()
              |> length() == 0
+
+      assert [["Stripe webhook event not processed: customer_missing", opts]] =
+               Sanbase.MimicHelpers.calls(Sentry, :capture_message, 2)
+
+      assert opts[:fingerprint] == [
+               "stripe_webhook_unprocessed",
+               "customer.subscription.created",
+               "customer_missing"
+             ]
     end
 
     test "when plan does not exist - subscription is not created" do

@@ -53,6 +53,18 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
       rescue
         e ->
           Logger.error("Raised #{Exception.message(e)} while handling #{event_type}")
+
+          # A raise here means the handler's work is lost: for example the API call
+          # limits no longer follow the subscription. Nothing retries it.
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            fingerprint: ["billing_event_handler_raised", to_string(type)],
+            tags: %{billing_event_type: to_string(event_type)},
+            extra: %{
+              user_id: Map.get(event.data, :user_id),
+              subscription_id: Map.get(event.data, :subscription_id)
+            }
+          )
       end
     end)
 

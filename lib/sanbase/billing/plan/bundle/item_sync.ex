@@ -225,6 +225,8 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
         reconciliation run.
         """)
 
+        report_quota_user_missing(user_id)
+
         :ok
     end
   end
@@ -538,6 +540,18 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
 
   # --- logging ---
 
+  @doc false
+  # Shared with `Bundle.Resolver`, so both report one issue
+  def report_quota_user_missing(user_id) do
+    Sentry.capture_message("Bundle quota not refreshed: the user could not be loaded",
+      level: :error,
+      fingerprint: ["bundle_quota_refresh_user_missing"],
+      tags: %{user_id: user_id}
+    )
+
+    :ok
+  end
+
   defp warn_unknown_price(subscription, %{price_id: price_id, stripe_item_id: stripe_item_id}) do
     Logger.error("""
     [BundleItemSync] Stripe subscription #{subscription.stripe_id} has item \
@@ -546,6 +560,13 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
     would either grant or revoke access the customer did not ask for. Add the price to \
     bundle_prices - never to plans - if it is meant to be sellable.
     """)
+
+    # The customer pays for an item that grants nothing until the price is added
+    Sentry.capture_message("Stripe subscription item has a price not in the bundle catalog",
+      level: :error,
+      fingerprint: ["bundle_unknown_stripe_price", to_string(price_id)],
+      tags: %{stripe_subscription_id: subscription.stripe_id, stripe_price_id: price_id}
+    )
   end
 
   defp warn_empty_local_items(_subscription, []), do: :ok

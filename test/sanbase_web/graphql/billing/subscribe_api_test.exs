@@ -111,6 +111,35 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     assert coupon["isValid"]
   end
 
+  test "a coupon missing in Stripe is reported, with the code as a tag", context do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         retrieve_coupon: fn coupon ->
+           {:error,
+            %Stripe.Error{
+              source: :stripe,
+              code: :invalid_request_error,
+              message: "No such coupon: '#{coupon}'",
+              extra: %{card_code: :resource_missing, http_status: 404}
+            }}
+         end
+       ]},
+      {Sentry, [], [capture_message: fn _, _ -> {:ok, ""} end]}
+    ])
+
+    capture_log(fn ->
+      error_msg = execute_mutation_with_error(context.conn, check_coupon("spring26"))
+      assert error_msg =~ "No such coupon"
+    end)
+
+    assert [["Coupon code not found in Stripe", opts]] =
+             Sanbase.MimicHelpers.calls(Sentry, :capture_message, 2)
+
+    assert opts[:fingerprint] == ["stripe_coupon_missing"]
+    assert opts[:tags] == %{coupon: "SPRING26"}
+  end
+
   test "check coupon returns error on too many attempts", context do
     with_mocks([
       {Sanbase.Accounts.CouponAttempt, [],

@@ -214,8 +214,25 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
   def refresh_quota(%Subscription{user_id: user_id}) do
     case User.by_id(user_id) do
       {:ok, user} ->
-        Sanbase.ApiCallLimit.update_user_plan(user)
-        :ok
+        case Sanbase.ApiCallLimit.update_user_plan(user) do
+          {:ok, _} ->
+            :ok
+
+          error ->
+            Logger.error("""
+            [BundleItemSync] A bundle subscription for user id #{user_id} was canceled \
+            but their api_call_limits row could not be refreshed: #{inspect(error)}
+            """)
+
+            Sentry.capture_message("Bundle quota not refreshed after cancellation",
+              level: :error,
+              fingerprint: ["bundle_quota_refresh_failed"],
+              tags: %{user_id: user_id},
+              extra: %{error: inspect(error)}
+            )
+
+            :ok
+        end
 
       {:error, _reason} ->
         Logger.error("""

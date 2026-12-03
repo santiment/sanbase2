@@ -100,7 +100,11 @@ defmodule Sanbase.Contract.MetricAdapter do
       when is_binary(contract_address) do
     query_struct = last_datetime_computed_at_query(contract_address)
 
-    ClickhouseRepo.query_transform(query_struct, fn [unix] -> DateTime.from_unix!(unix) end)
+    # A contract with no receipts has no data, not the epoch
+    ClickhouseRepo.query_transform(query_struct, fn
+      [nil] -> nil
+      [unix] -> DateTime.from_unix!(unix)
+    end)
     |> maybe_unwrap_ok_value()
   end
 

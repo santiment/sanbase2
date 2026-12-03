@@ -146,7 +146,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
 
   def last_datetime_computed_at("age_distribution", selector, _opts) do
     sql = """
-    SELECT toUnixTimestamp(max(dt))
+    SELECT toUnixTimestamp(maxOrNull(dt))
     FROM distribution_deltas_5min
     WHERE #{asset_id_filter(selector, argument_name: "selector")}
     """
@@ -155,8 +155,12 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
       selector: asset_filter_value(selector)
     }
 
+    # maxOrNull: with no rows max(dt) is the epoch, not no data
     Sanbase.Clickhouse.Query.new(sql, params)
-    |> ClickhouseRepo.query_transform(fn [timestamp] -> DateTime.from_unix!(timestamp) end)
+    |> ClickhouseRepo.query_transform(fn
+      [nil] -> nil
+      [timestamp] -> DateTime.from_unix!(timestamp)
+    end)
     |> maybe_unwrap_ok_value()
   end
 
@@ -170,7 +174,10 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
              %{slug: slug},
              opts
            ) do
-      {:ok, Enum.min([dt1, dt2], DateTime)}
+      # Without data for either metric the histogram has no data
+      if is_nil(dt1) or is_nil(dt2),
+        do: {:ok, nil},
+        else: {:ok, Enum.min([dt1, dt2], DateTime)}
     end
   end
 

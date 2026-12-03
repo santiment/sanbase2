@@ -295,6 +295,14 @@ defmodule Sanbase.ClickhouseRepo do
       """)
     end
 
+    Sanbase.Clickhouse.ErrorReport.report_exception(
+      exception,
+      error_message,
+      stacktrace,
+      function_executed,
+      report_opts(opts)
+    )
+
     {:error, "[#{log_id}] #{user_facing_error_message(error_message, propagate_error)}"}
   end
 
@@ -314,7 +322,20 @@ defmodule Sanbase.ClickhouseRepo do
       )
     end
 
+    Sanbase.Clickhouse.ErrorReport.report_error(
+      error_message,
+      function_executed,
+      report_opts(opts)
+    )
+
     {:error, "[#{log_id}] #{user_facing_error_message(error_message, propagate_error)}"}
+  end
+
+  defp report_opts(opts) do
+    [
+      propagate_error: Keyword.get(opts, :propagate_error, false),
+      activity_traces_hidden: activity_traces_hidden?(opts)
+    ]
   end
 
   defp user_facing_error_message(error_message, propagate_error) do

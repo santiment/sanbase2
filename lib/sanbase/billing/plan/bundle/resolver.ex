@@ -180,7 +180,7 @@ defmodule Sanbase.Billing.Plan.Bundle.Resolver do
         until the next plan change or reconciliation run.
         """)
 
-        :ok
+        Sanbase.Billing.Plan.Bundle.ItemSync.report_quota_user_missing(user_id)
     end
   end
 

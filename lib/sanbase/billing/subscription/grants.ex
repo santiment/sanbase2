@@ -233,12 +233,25 @@ defmodule Sanbase.Billing.Subscription.Grants do
                 "Re-apply the grant to retry - nothing else will."
             )
 
+            Sentry.capture_message("Grant written but API call limits not refreshed",
+              level: :error,
+              fingerprint: ["grant_quota_refresh_failed"],
+              tags: %{subscription_id: subscription.id, user_id: user.id},
+              extra: %{error: inspect(error)}
+            )
+
             {:ok, subscription, :api_call_limits_not_refreshed}
         end
 
       _ ->
         Logger.error(
           "[Grants] Subscription #{subscription.id} has no user; API call limits not refreshed."
+        )
+
+        Sentry.capture_message("Subscription has no user while applying a grant",
+          level: :error,
+          fingerprint: ["subscription_without_user"],
+          tags: %{subscription_id: subscription.id}
         )
 
         {:ok, subscription, :api_call_limits_not_refreshed}

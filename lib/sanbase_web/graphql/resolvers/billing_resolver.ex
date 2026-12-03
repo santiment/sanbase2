@@ -294,6 +294,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
       {:error, :too_many_attempts} ->
         {:error, "Too many coupon attempts. Please try again later."}
 
+      {:error, %Stripe.Error{message: message, extra: %{card_code: :resource_missing}} = reason} ->
+        Logger.error("Error checking coupon. Reason: #{inspect(reason)}")
+        report_missing_coupon(coupon)
+        {:error, message}
+
       {:error, %Stripe.Error{message: message} = reason} ->
         log_error("Error checking coupon", reason)
         {:error, message}
@@ -524,10 +529,12 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
         # fields and validation internals, which is of no use to the caller and
         # not ours to publish.
         log_error(log_message, inspect(changeset.errors))
+        report_unexpected_error(log_message, "changeset", inspect(changeset.errors))
         {:error, Subscription.generic_error_message()}
 
       {:error, reason} ->
         log_error(log_message, reason)
+        report_unexpected_error(log_message, "unexpected", inspect(reason))
         {:error, Subscription.generic_error_message()}
     end
   end
@@ -591,5 +598,57 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
 
   defp log_error(log_message, reason) do
     Logger.error("#{log_message}. Reason: #{inspect(reason)}")
+    maybe_report_stripe_error(log_message, reason)
+  end
+
+  # Card declines and network failures are not ours to fix. Other Stripe errors
+  # mean a wrong request, key or permission, or a Stripe outage.
+  @expected_stripe_error_codes [:card_error, :rate_limit_error]
+  # Stripe answers so when a canceled subscription has no next invoice
+  @expected_stripe_card_codes [:invoice_upcoming_none]
+
+  defp maybe_report_stripe_error(log_message, %Stripe.Error{source: :stripe} = error) do
+    card_code = Map.get(error.extra || %{}, :card_code)
+
+    if error.code not in @expected_stripe_error_codes and
+         card_code not in @expected_stripe_card_codes do
+      operation = operation_name(log_message)
+
+      Sentry.capture_message("Stripe call failed: #{operation}",
+        level: :error,
+        fingerprint: ["billing_stripe_error", operation, to_string(error.code)],
+        tags: %{stripe_error_code: to_string(error.code), stripe_request_id: error.request_id},
+        extra: %{message: error.message, card_code: card_code && to_string(card_code)}
+      )
+    end
+
+    :ok
+  end
+
+  defp maybe_report_stripe_error(_log_message, _reason), do: :ok
+
+  defp report_unexpected_error(log_message, kind, reason) do
+    operation = operation_name(log_message)
+
+    Sentry.capture_message("Subscription mutation failed unexpectedly: #{operation}",
+      level: :error,
+      fingerprint: ["billing_mutation_error", operation, kind],
+      extra: %{reason: String.slice(reason, 0, 1000)}
+    )
+  end
+
+  # Some log messages carry the user after a colon: keep only the operation
+  defp operation_name(log_message) do
+    log_message |> String.split(":", parts: 2) |> hd() |> String.trim()
+  end
+
+  # One issue for all missing codes. The `coupon` tag shows which codes were tried
+  # and how often, such as a campaign code that was never created in Stripe.
+  defp report_missing_coupon(coupon) do
+    Sentry.capture_message("Coupon code not found in Stripe",
+      level: :warning,
+      fingerprint: ["stripe_coupon_missing"],
+      tags: %{coupon: coupon |> to_string() |> String.upcase() |> String.slice(0, 40)}
+    )
   end
 end

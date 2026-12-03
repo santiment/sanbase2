@@ -169,6 +169,7 @@ defmodule Sanbase.Billing.StripeEvent do
 
       {:error, reason} ->
         Logger.error("Error handling #{type} event. Reason: #{inspect(reason)}")
+        report_unprocessed(id, type, subscription_id, "retrieve_failed", reason)
         {:error, reason}
     end
   end
@@ -183,15 +184,18 @@ defmodule Sanbase.Billing.StripeEvent do
       {:user?, _} ->
         error_msg = "Customer for subscription_id #{subscription_id} does not exist"
         Logger.error(error_msg)
+        report_unprocessed(id, type, subscription_id, "customer_missing", error_msg)
         {:error, error_msg}
 
       {:plan?, _} ->
         error_msg = "Plan for subscription_id #{subscription_id} does not exist"
         Logger.error(error_msg)
+        report_unprocessed(id, type, subscription_id, "plan_missing", error_msg)
         {:error, error_msg}
 
       {:error, reason} ->
         Logger.error("Error handling #{type} event. Reason: #{inspect(reason)}")
+        report_unprocessed(id, type, subscription_id, "store_failed", reason)
         {:error, reason}
     end
   end
@@ -208,10 +212,12 @@ defmodule Sanbase.Billing.StripeEvent do
       {:error, :customer_not_found} ->
         error_msg = "Customer for subscription_id #{subscription_id} does not exist"
         Logger.error(error_msg)
+        report_unprocessed(id, type, subscription_id, "customer_missing", error_msg)
         {:error, error_msg}
 
       {:error, reason} ->
         Logger.error("Error handling #{type} event. Reason: #{inspect(reason)}")
+        report_unprocessed(id, type, subscription_id, "bundle_sync_failed", reason)
         {:error, reason}
     end
   end
@@ -228,13 +234,35 @@ defmodule Sanbase.Billing.StripeEvent do
         error_msg = "Subscription with stripe_id: #{subscription_id} does not exist"
 
         Logger.error(error_msg)
+        report_unprocessed(id, type, subscription_id, "subscription_missing", error_msg)
         {:error, error_msg}
 
       {:error, reason} ->
         Logger.error("Error handling #{type} event. Reason: #{inspect(reason)}")
+        report_unprocessed(id, type, subscription_id, "sync_failed", reason)
         {:error, reason}
     end
   end
+
+  # The event stays `is_processed: false`. Each of these means our billing data and
+  # Stripe disagree, so it is reported. One issue per event type and cause.
+  defp report_unprocessed(event_id, type, subscription_id, cause, reason) do
+    Sentry.capture_message("Stripe webhook event not processed: #{cause}",
+      level: :error,
+      fingerprint: ["stripe_webhook_unprocessed", type, cause],
+      tags: %{stripe_event_type: type, stripe_subscription_id: subscription_id},
+      extra: %{stripe_event_id: event_id, reason: error_reason(reason)}
+    )
+  end
+
+  defp error_reason(%Ecto.Changeset{} = changeset),
+    do: inspect(Sanbase.Utils.ErrorHandling.changeset_errors(changeset))
+
+  defp error_reason(%Stripe.Error{} = error),
+    do: "#{error.source} #{error.code}: #{error.message}"
+
+  defp error_reason(reason) when is_binary(reason), do: reason
+  defp error_reason(reason), do: inspect(reason, limit: 20, printable_limit: 500)
 
   # Everything the status sync cannot do itself, for the two event types needing it.
   # `invoice.payment_succeeded`/`payment_failed` also reach `handle_event_common/3` and are

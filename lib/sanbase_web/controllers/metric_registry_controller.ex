@@ -22,6 +22,14 @@ defmodule SanbaseWeb.MetricRegistryController do
               |> send_resp()
 
             {:error, error} ->
+              Logger.error("Metric registry sync failed: #{inspect(error)}")
+
+              Sentry.capture_message("Metric registry sync failed",
+                level: :error,
+                fingerprint: ["metric_registry_sync", "error"],
+                extra: %{sync_uuid: params["sync_uuid"], error: inspect(error)}
+              )
+
               conn
               |> resp(500, "Error Syncing: #{inspect(error)}")
               |> send_resp()
@@ -29,10 +37,16 @@ defmodule SanbaseWeb.MetricRegistryController do
         rescue
           e ->
             Logger.error("""
-            Exception trying to sync metric registry.
+            Exception trying to sync metric registry: #{Exception.message(e)}
 
             #{Exception.format_stacktrace(__STACKTRACE__)}
             """)
+
+            Sentry.capture_exception(e,
+              stacktrace: __STACKTRACE__,
+              fingerprint: ["metric_registry_sync", "exception"],
+              extra: %{sync_uuid: params["sync_uuid"]}
+            )
 
             conn
             |> resp(500, "Error syncing: #{Exception.message(e)}")

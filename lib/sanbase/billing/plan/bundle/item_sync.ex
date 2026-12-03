@@ -214,8 +214,25 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
   def refresh_quota(%Subscription{user_id: user_id}) do
     case User.by_id(user_id) do
       {:ok, user} ->
-        Sanbase.ApiCallLimit.update_user_plan(user)
-        :ok
+        case Sanbase.ApiCallLimit.update_user_plan(user) do
+          {:ok, _} ->
+            :ok
+
+          error ->
+            Logger.error("""
+            [BundleItemSync] A bundle subscription for user id #{user_id} was canceled \
+            but their api_call_limits row could not be refreshed: #{inspect(error)}
+            """)
+
+            Sentry.capture_message("Bundle quota not refreshed after cancellation",
+              level: :error,
+              fingerprint: ["bundle_quota_refresh_failed"],
+              tags: %{user_id: user_id},
+              extra: %{error: inspect(error)}
+            )
+
+            :ok
+        end
 
       {:error, _reason} ->
         Logger.error("""
@@ -224,6 +241,8 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
         Their call quota keeps the bundle's numbers until the next plan change or \
         reconciliation run.
         """)
+
+        report_quota_user_missing(user_id)
 
         :ok
     end
@@ -538,6 +557,18 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
 
   # --- logging ---
 
+  @doc false
+  # Shared with `Bundle.Resolver`, so both report one issue
+  def report_quota_user_missing(user_id) do
+    Sentry.capture_message("Bundle quota not refreshed: the user could not be loaded",
+      level: :error,
+      fingerprint: ["bundle_quota_refresh_user_missing"],
+      tags: %{user_id: user_id}
+    )
+
+    :ok
+  end
+
   defp warn_unknown_price(subscription, %{price_id: price_id, stripe_item_id: stripe_item_id}) do
     Logger.error("""
     [BundleItemSync] Stripe subscription #{subscription.stripe_id} has item \
@@ -546,6 +577,13 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemSync do
     would either grant or revoke access the customer did not ask for. Add the price to \
     bundle_prices - never to plans - if it is meant to be sellable.
     """)
+
+    # The customer pays for an item that grants nothing until the price is added
+    Sentry.capture_message("Stripe subscription item has a price not in the bundle catalog",
+      level: :error,
+      fingerprint: ["bundle_unknown_stripe_price", to_string(price_id)],
+      tags: %{stripe_subscription_id: subscription.stripe_id, stripe_price_id: price_id}
+    )
   end
 
   defp warn_empty_local_items(_subscription, []), do: :ok

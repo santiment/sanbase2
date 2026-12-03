@@ -104,6 +104,11 @@ defmodule Sanbase.Metric.Tag.Cache do
         "[#{inspect(__MODULE__)}] Failed to compute tag_to_metrics_map: #{Exception.message(e)}"
       )
 
+      Sentry.capture_exception(e,
+        stacktrace: __STACKTRACE__,
+        fingerprint: ["metric_tag_cache_compute_failed"]
+      )
+
       %{}
   end
 

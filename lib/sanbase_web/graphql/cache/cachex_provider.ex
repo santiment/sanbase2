@@ -252,11 +252,38 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
 
   # Match Cachex.fetch's behavior: a raise in the fallback fn becomes an
   # `{:error, message}` tuple so concurrent callers don't all crash. The
-  # resolver layer treats errors as uncached.
+  # resolver layer treats errors as uncached. The exception is a bug in the
+  # resolver, so it is reported. A CatchableError is an expected error with a
+  # message for the user.
   defp safe_invoke(func) do
     func.()
   rescue
-    e -> {:error, Exception.message(e)}
+    e in [Sanbase.Metric.CatchableError] ->
+      {:error, Exception.message(e)}
+
+    e ->
+      Logger.error("""
+      [CachexProvider] Exception in a cached resolver: #{Exception.message(e)}
+
+      #{Exception.format_stacktrace(__STACKTRACE__)}
+      """)
+
+      report_exception(e, __STACKTRACE__)
+
+      {:error, Exception.message(e)}
+  end
+
+  defp report_exception(exception, stacktrace) do
+    ctx = Sanbase.RequestContext.current()
+
+    if Sanbase.Accounts.ActivityTracesConfig.hidden?(:hide_logger, ctx) do
+      Sanbase.Sentry.HiddenException.capture(exception, stacktrace,
+        title: "Exception in a cached resolver",
+        tags: %{area: "graphql_cache"}
+      )
+    else
+      Sentry.capture_exception(exception, stacktrace: stacktrace, tags: %{area: "graphql_cache"})
+    end
   end
 
   defp put_compressed(cache, true_key, value, put_opts) do

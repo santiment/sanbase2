@@ -27,7 +27,13 @@ defmodule SanbaseWeb.UploadImageLive do
   def render(assigns) do
     ~H"""
     <div class="card bg-base-100 border border-base-300 shadow mx-auto max-w-2xl p-6 min-h-96">
-      <.form for={@form} phx-change="validate" phx-submit="save" class="mx-auto w-full">
+      <.form
+        id="upload-image-validate-form"
+        for={@form}
+        phx-change="validate"
+        phx-submit="save"
+        class="mx-auto w-full"
+      >
         <.input
           field={@form[:name]}
           placeholder="Name. Leave empty to use the name of the uploaded file"

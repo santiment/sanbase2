@@ -1,8 +1,9 @@
 defmodule Sanbase.ExternalServices.ProjectInfoTest do
-  use Sanbase.DataCase, async: true
+  use Sanbase.DataCase, async: false
+
+  import Sanbase.MimicHelpers, only: [called?: 3]
 
   import ExUnit.CaptureLog
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.ExternalServices.ProjectInfo
@@ -169,14 +170,18 @@ defmodule Sanbase.ExternalServices.ProjectInfoTest do
       infrastructure_code: "ETH"
     }
 
-    Sanbase.Mock.prepare_mock2(&Ethauth.total_supply/1, {:ok, 83_000_000})
-    |> Sanbase.Mock.prepare_mock2(&Ethauth.token_decimals/1, {:ok, 18})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      project_info = ProjectInfo.fetch_from_ethereum_node(project_info)
-
-      assert project_info.total_supply == 83_000_000
-      assert project_info.token_decimals == 18
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
     end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    project_info = ProjectInfo.fetch_from_ethereum_node(project_info)
+
+    assert project_info.total_supply == 83_000_000
+    assert project_info.token_decimals == 18
   end
 
   test "fetch_from_ethereum_node fetches data when the infrastructure is not set" do
@@ -186,14 +191,18 @@ defmodule Sanbase.ExternalServices.ProjectInfoTest do
       infrastructure_code: nil
     }
 
-    Sanbase.Mock.prepare_mock2(&Ethauth.total_supply/1, {:ok, 83_000_000})
-    |> Sanbase.Mock.prepare_mock2(&Ethauth.token_decimals/1, {:ok, 18})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      project_info = ProjectInfo.fetch_from_ethereum_node(project_info)
-
-      assert project_info.total_supply == 83_000_000
-      assert project_info.token_decimals == 18
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
     end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    project_info = ProjectInfo.fetch_from_ethereum_node(project_info)
+
+    assert project_info.total_supply == 83_000_000
+    assert project_info.token_decimals == 18
   end
 
   test "fetch_from_ethereum_node skips contracts that are not ethereum addresses" do
@@ -203,18 +212,22 @@ defmodule Sanbase.ExternalServices.ProjectInfoTest do
       infrastructure_code: nil
     }
 
-    Sanbase.Mock.prepare_mock2(&Ethauth.total_supply/1, {:ok, 83_000_000})
-    |> Sanbase.Mock.prepare_mock2(&Ethauth.token_decimals/1, {:ok, 18})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      log =
-        capture_log(fn ->
-          assert ProjectInfo.fetch_from_ethereum_node(project_info) == project_info
-        end)
-
-      assert log =~ "Skip fetching on-chain data for some-solana-project"
-      assert_not_called(Ethauth.total_supply(:_))
-      assert_not_called(Ethauth.token_decimals(:_))
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
     end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    log =
+      capture_log(fn ->
+        assert ProjectInfo.fetch_from_ethereum_node(project_info) == project_info
+      end)
+
+    assert log =~ "Skip fetching on-chain data for some-solana-project"
+    refute called?(Ethauth, :total_supply, [:_])
+    refute called?(Ethauth, :token_decimals, [:_])
   end
 
   test "fetch_from_ethereum_node skips contracts on non-ethereum infrastructure" do
@@ -224,18 +237,22 @@ defmodule Sanbase.ExternalServices.ProjectInfoTest do
       infrastructure_code: "BNB"
     }
 
-    Sanbase.Mock.prepare_mock2(&Ethauth.total_supply/1, {:ok, 83_000_000})
-    |> Sanbase.Mock.prepare_mock2(&Ethauth.token_decimals/1, {:ok, 18})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      log =
-        capture_log(fn ->
-          assert ProjectInfo.fetch_from_ethereum_node(project_info) == project_info
-        end)
-
-      assert log =~ "Skip fetching on-chain data for some-bnb-project"
-      assert_not_called(Ethauth.total_supply(:_))
-      assert_not_called(Ethauth.token_decimals(:_))
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
     end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    log =
+      capture_log(fn ->
+        assert ProjectInfo.fetch_from_ethereum_node(project_info) == project_info
+      end)
+
+    assert log =~ "Skip fetching on-chain data for some-bnb-project"
+    refute called?(Ethauth, :total_supply, [:_])
+    refute called?(Ethauth, :token_decimals, [:_])
   end
 
   test "updating the project info of a project with a contract address" do

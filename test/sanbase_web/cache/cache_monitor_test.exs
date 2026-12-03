@@ -8,8 +8,9 @@ defmodule SanbaseWeb.Graphql.CacheMonitorTest do
 
   setup do
     cache = :"cache_monitor_test_#{System.unique_integer([:positive])}"
-    {:ok, pid} = CachexProvider.start_link(name: cache, id: cache)
-    on_exit(fn -> Process.exit(pid, :kill) end)
+    # Supervised, so the cache is shut down cleanly after the test (killing it
+    # made its linked processes log "terminating ... killed")
+    start_supervised!(CachexProvider.child_spec(name: cache, id: cache))
 
     %{cache: cache}
   end

@@ -17,20 +17,15 @@ defmodule Sanbase.Billing.Subscription.SanbaseNFTTest do
 
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(Utils, :call_contract_batch, fn _contract,
-                                                              _abi,
-                                                              args,
-                                                              _ret,
-                                                              _opts ->
+    Mimic.stub(Utils, :call_contract_batch, fn _contract, _abi, args, _ret, _opts ->
       send(test_pid, {:balance_of_args, args})
       Enum.map(args, fn _ -> [0] end)
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert :ok = SanbaseNFT.maybe_create()
 
-      assert_received {:balance_of_args, [[address]]}
-      assert Utils.encode_address(address) == @valid_address
-    end)
+    assert :ok = SanbaseNFT.maybe_create()
+
+    assert_received {:balance_of_args, [[address]]}
+    assert Utils.encode_address(address) == @valid_address
   end
 
   describe "a user with a valid NFT and an invalid stored address" do
@@ -42,15 +37,14 @@ defmodule Sanbase.Billing.Subscription.SanbaseNFTTest do
     end
 
     test "maybe_create/0 creates the subscription", %{user: user} do
-      nft_contract_mocks()
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert :ok = SanbaseNFT.maybe_create()
+      stub_nft_contracts()
 
-        assert [%Subscription{user_id: user_id}] =
-                 Subscription.NFTSubscription.list_nft_subscriptions(:burning_nft)
+      assert :ok = SanbaseNFT.maybe_create()
 
-        assert user_id == user.id
-      end)
+      assert [%Subscription{user_id: user_id}] =
+               Subscription.NFTSubscription.list_nft_subscriptions(:burning_nft)
+
+      assert user_id == user.id
     end
 
     test "maybe_remove/0 keeps the subscription", %{user: user} do
@@ -60,33 +54,31 @@ defmodule Sanbase.Billing.Subscription.SanbaseNFTTest do
         Timex.shift(Timex.now(), days: 30)
       )
 
-      nft_contract_mocks()
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert :ok = SanbaseNFT.maybe_remove()
+      stub_nft_contracts()
 
-        assert [%Subscription{user_id: user_id}] =
-                 Subscription.NFTSubscription.list_nft_subscriptions(:burning_nft)
+      assert :ok = SanbaseNFT.maybe_remove()
 
-        assert user_id == user.id
-      end)
+      assert [%Subscription{user_id: user_id}] =
+               Subscription.NFTSubscription.list_nft_subscriptions(:burning_nft)
+
+      assert user_id == user.id
     end
   end
 
   # One valid NFT token for every address
-  defp nft_contract_mocks() do
-    Sanbase.Mock.prepare_mock(Utils, :call_contract_batch, fn _contract,
-                                                              _abi,
-                                                              args,
-                                                              _ret,
-                                                              _opts ->
+  defp stub_nft_contracts() do
+    Mimic.stub(Utils, :call_contract_batch, fn _contract, _abi, args, _ret, _opts ->
       Enum.map(args, fn _ -> [1] end)
     end)
-    |> Sanbase.Mock.prepare_mock(Utils, :call_contract, fn _contract, abi, _args, _ret ->
+
+    Mimic.stub(Utils, :call_contract, fn _contract, abi, _args, _ret ->
       case abi.function do
         "balanceOf" -> [1]
         "tokenOfOwnerByIndex" -> [1]
         "isValid" -> [true]
       end
     end)
+
+    :ok
   end
 end

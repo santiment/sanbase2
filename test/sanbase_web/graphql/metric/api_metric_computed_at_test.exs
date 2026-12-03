@@ -18,13 +18,13 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
     datetime = ~U[2020-01-01 12:45:40Z]
     clickhouse_response = {:ok, %{rows: [[datetime |> DateTime.to_unix()]]}}
 
+    Mimic.stub(Sanbase.Twitter.MetricAdapter, :last_datetime_computed_at, fn _, _, _ ->
+      {:ok, datetime}
+    end)
+
     Sanbase.Mock.prepare_mock2(
       &Sanbase.ClickhouseRepo.query/3,
       clickhouse_response
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Twitter.MetricAdapter.last_datetime_computed_at/3,
-      {:ok, datetime}
     )
     |> Sanbase.Mock.run_with_mocks(fn ->
       for metric <- metrics do
@@ -44,29 +44,26 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
     conn = setup_jwt_auth(build_conn(), user)
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :last_datetime_computed_at,
-      fn _metric, _selector, opts ->
-        send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
-        {:ok, ~U[2020-01-01 12:45:40Z]}
-      end
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for {version, expected} <- [{nil, "1.0"}, {"2.1", "2.1"}] do
-        SanbaseWeb.Graphql.Cache.clear_all()
-
-        assert %{"data" => %{"getMetric" => %{"lastDatetimeComputedAt" => _}}} =
-                 get_last_datetime_computed_at(
-                   conn,
-                   "daily_active_addresses",
-                   %{slug: project.slug},
-                   version
-                 )
-
-        assert_receive {:adapter_version, ^expected}
-      end
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :last_datetime_computed_at, fn _metric,
+                                                                                _selector,
+                                                                                opts ->
+      send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
+      {:ok, ~U[2020-01-01 12:45:40Z]}
     end)
+
+    for {version, expected} <- [{nil, "1.0"}, {"2.1", "2.1"}] do
+      SanbaseWeb.Graphql.Cache.clear_all()
+
+      assert %{"data" => %{"getMetric" => %{"lastDatetimeComputedAt" => _}}} =
+               get_last_datetime_computed_at(
+                 conn,
+                 "daily_active_addresses",
+                 %{slug: project.slug},
+                 version
+               )
+
+      assert_receive {:adapter_version, ^expected}
+    end
   end
 
   test "returns error for unavailable metric", context do

@@ -154,22 +154,22 @@ defmodule Sanbase.MetricRegistryDriftTest do
   end
 
   test "refuses to run on prod, where it would compare prod against itself" do
-    Sanbase.Mock.prepare_mock(Sanbase.Utils.Config, :module_get, fn
+    Mimic.stub(Sanbase.Utils.Config, :module_get, fn
       Sanbase, :deployment_env -> "prod"
-      module, key -> :meck.passthrough([module, key])
+      module, key -> Mimic.call_original(Sanbase.Utils.Config, :module_get, [module, key])
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:error, error} = Drift.compute()
-      assert error =~ "cannot be run on prod itself"
-    end)
+
+    assert {:error, error} = Drift.compute()
+    assert error =~ "cannot be run on prod itself"
   end
 
   test "error when the export cannot be fetched" do
-    Sanbase.Mock.prepare_mock2(&Req.get/2, {:ok, %Req.Response{status: 500, body: "error"}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert {:error, error} = Drift.compute()
-      assert error =~ "Status code: 500"
+    Mimic.stub(Req, :get, fn _, _ ->
+      {:ok, %Req.Response{status: 500, body: "error"}}
     end)
+
+    assert {:error, error} = Drift.compute()
+    assert error =~ "Status code: 500"
   end
 
   # Helpers
@@ -185,7 +185,10 @@ defmodule Sanbase.MetricRegistryDriftTest do
   end
 
   defp mock_remote_export(body, fun) do
-    Sanbase.Mock.prepare_mock2(&Req.get/2, {:ok, %Req.Response{status: 200, body: body}})
-    |> Sanbase.Mock.run_with_mocks(fun)
+    Mimic.stub(Req, :get, fn _, _ ->
+      {:ok, %Req.Response{status: 200, body: body}}
+    end)
+
+    fun.()
   end
 end

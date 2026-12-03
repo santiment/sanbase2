@@ -46,7 +46,8 @@ defmodule Sanbase.Cache do
   end
 
   def clear(cache \\ @cache_name, key) do
-    ConCache.delete(cache, key)
+    # Same key resolution as get/store: a `{key, ttl}` entry is stored under `key`.
+    ConCache.delete(cache, true_key(cache, key))
   end
 
   @impl Sanbase.Cache.Behaviour
@@ -54,16 +55,15 @@ defmodule Sanbase.Cache do
 
   def clear_all(cache) do
     cache
-    |> ConCache.ets()
-    |> :ets.tab2list()
-    |> Enum.each(fn {key, _} -> ConCache.delete(cache, key) end)
+    |> keys_to_clear()
+    |> Enum.each(&ConCache.delete(cache, &1))
   end
 
   @impl Sanbase.Cache.Behaviour
   def get(cache \\ @cache_name, key)
 
   def get(cache, key) do
-    case ConCache.get(cache, true_key(key)) do
+    case ConCache.get(cache, true_key(cache, key)) do
       {:stored, value} -> value
       nil -> nil
     end
@@ -113,7 +113,7 @@ defmodule Sanbase.Cache do
   def get_or_store(cache \\ @cache_name, key, func, opts \\ [])
 
   def get_or_store(cache, key, func, opts) do
-    true_key = true_key(key)
+    true_key = true_key(cache, key)
 
     case ConCache.get(cache, true_key) do
       {:stored, value} ->
@@ -155,14 +155,44 @@ defmodule Sanbase.Cache do
     end
   end
 
-  defp cache_item(cache, {key, ttl}, value) when is_integer(ttl) and ttl <= @max_cache_ttl do
-    ConCache.put(cache, key, %ConCache.Item{value: value, ttl: :timer.seconds(ttl)})
+  defp cache_item(cache, {_key, ttl} = key, value)
+       when is_integer(ttl) and ttl <= @max_cache_ttl do
+    ConCache.put(cache, true_key(cache, key), %ConCache.Item{
+      value: value,
+      ttl: :timer.seconds(ttl)
+    })
   end
 
   defp cache_item(cache, key, value) do
-    ConCache.put(cache, key, value)
+    ConCache.put(cache, true_key(cache, key), value)
   end
 
-  defp true_key({key, ttl}) when is_integer(ttl) and ttl <= @max_cache_ttl, do: key
-  defp true_key(key), do: key
+  defp true_key(cache, {key, ttl}) when is_integer(ttl) and ttl <= @max_cache_ttl,
+    do: scoped_key(cache, key)
+
+  defp true_key(cache, key), do: scoped_key(cache, key)
+
+  # In the test build the app-wide caches are namespaced per async test, so
+  # concurrent tests cannot read or clear each other's entries. See
+  # Sanbase.TestCacheScope (test/support). Other builds use the key as is.
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp scoped_key(cache, key), do: Sanbase.TestCacheScope.scoped_key(cache, key)
+
+    defp keys_to_clear(cache) do
+      if Sanbase.TestCacheScope.scoped?(cache),
+        do: Sanbase.TestCacheScope.scoped_keys(cache, :con_cache),
+        else: all_keys(cache)
+    end
+  else
+    @compile {:inline, scoped_key: 2, keys_to_clear: 1}
+    defp scoped_key(_cache, key), do: key
+    defp keys_to_clear(cache), do: all_keys(cache)
+  end
+
+  defp all_keys(cache) do
+    cache
+    |> ConCache.ets()
+    |> :ets.tab2list()
+    |> Enum.map(fn {key, _} -> key end)
+  end
 end

@@ -2,8 +2,6 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
   # A slow or failing fan-out fails its whole field, never part of it, without exiting the batch
   use Sanbase.DataCase, async: false
 
-  import Mock
-
   alias SanbaseWeb.Graphql.ClickhouseDataloader
   alias SanbaseWeb.Graphql.LabelsDataloader
   alias SanbaseWeb.Graphql.PriceDataloader
@@ -22,19 +20,17 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
       %{selector: slow_selector, slug: "ethereum", metric: "slow_metric", opts: opts}
     ]
 
-    with_mocks [
-      {Sanbase.Parallel, [:passthrough], dataloader_timeout: fn -> 300 end},
-      {Sanbase.Metric, [:passthrough],
-       aggregated_timeseries_data: fn
-         "slow_metric", _selector, _from, _to, _opts -> Process.sleep(:infinity)
-         _metric, %{slug: slugs}, _from, _to, _opts -> {:ok, Map.new(slugs, &{&1, 10.0})}
-       end}
-    ] do
-      result = ClickhouseDataloader.query(:aggregated_metric, args, nil)
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn
+      "slow_metric", _selector, _from, _to, _opts -> Process.sleep(:infinity)
+      _metric, %{slug: slugs}, _from, _to, _opts -> {:ok, Map.new(slugs, &{&1, 10.0})}
+    end)
 
-      assert Map.get(result, fast_selector) == %{"bitcoin" => 10.0}
-      refute Map.has_key?(result, slow_selector)
-    end
+    Mimic.stub(Sanbase.Parallel, :dataloader_timeout, fn -> 300 end)
+
+    result = ClickhouseDataloader.query(:aggregated_metric, args, nil)
+
+    assert Map.get(result, fast_selector) == %{"bitcoin" => 10.0}
+    refute Map.has_key?(result, slow_selector)
   end
 
   describe "PriceDataloader.query(:volume_change_24h, ..)" do
@@ -44,14 +40,12 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
     end
 
     test "returns the change for every slug", ctx do
-      with_mock Sanbase.Metric,
-                [:passthrough],
-                volume_mock(fn slugs -> {:ok, volumes(slugs)} end) do
-        result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+      stub_volume(fn slugs -> {:ok, volumes(slugs)} end)
 
-        assert map_size(result) == 101
-        assert Map.get(result, "slug-101") == 0.0
-      end
+      result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+
+      assert map_size(result) == 101
+      assert Map.get(result, "slug-101") == 0.0
     end
 
     @tag capture_log: true
@@ -60,20 +54,18 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
         if "slug-101" in slugs, do: {:error, "boom"}, else: {:ok, volumes(slugs)}
       end
 
-      with_mock Sanbase.Metric, [:passthrough], volume_mock(volume_fn) do
-        result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+      stub_volume(volume_fn)
 
-        assert map_size(result) == 101
-        assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
-      end
+      result = PriceDataloader.query(:volume_change_24h, ctx.args, nil)
+
+      assert map_size(result) == 101
+      assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
     end
 
-    defp volume_mock(volume_fn) do
-      [
-        aggregated_timeseries_data: fn "volume_usd", %{slug: slugs}, _from, _to ->
-          volume_fn.(slugs)
-        end
-      ]
+    defp stub_volume(volume_fn) do
+      Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn
+        "volume_usd", %{slug: slugs}, _from, _to -> volume_fn.(slugs)
+      end)
     end
 
     defp volumes(slugs), do: Map.new(slugs, &{&1, 100.0})
@@ -84,16 +76,15 @@ defmodule SanbaseWeb.Graphql.DataloaderFanoutTimeoutTest do
     # 50 addresses fill the first chunk; the "bad" address lands alone in the second one
     addresses = Enum.map(1..50, &"0xaddress#{&1}") ++ ["0xbad"]
 
-    with_mock Sanbase.Clickhouse.Label, [:passthrough],
-      get_address_labels: fn nil, addresses ->
-        if "0xbad" in addresses,
-          do: {:error, "boom"},
-          else: {:ok, Map.new(addresses, &{&1, [%{name: "label"}]})}
-      end do
-      result = LabelsDataloader.query(:address_labels, addresses, nil)
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn nil, addresses ->
+      if "0xbad" in addresses,
+        do: {:error, "boom"},
+        else: {:ok, Map.new(addresses, &{&1, [%{name: "label"}]})}
+    end)
 
-      assert map_size(result) == 51
-      assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
-    end
+    result = LabelsDataloader.query(:address_labels, addresses, nil)
+
+    assert map_size(result) == 51
+    assert Enum.all?(Map.values(result), &match?({:error, _}, &1))
   end
 end

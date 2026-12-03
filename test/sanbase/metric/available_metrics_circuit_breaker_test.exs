@@ -1,5 +1,5 @@
 defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
-  # Mocks (meck) patch modules globally, so this file cannot run async. DataCase
+  # The adapter stubs are global (Mimic global mode), so this file cannot run async. DataCase
   # (not plain ExUnit.Case) because the experimental-metrics filter inside
   # available_metrics_for_selector/2 queries the metric registry in Postgres,
   # and its shared sandbox checkout also covers the parallel Task processes.
@@ -43,15 +43,12 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
   #   :garbage - malformed return (normalized to a hard error by the fan-out)
   #   :ok      - success
   defp with_adapter_mocks(agent, fun) do
+    # The metric adapters are copied by Mimic (see Sanbase.MimicHelpers)
     ok_modules = Helper.metric_modules() -- [@failing_module]
+    ok = fn _selector, _opts -> {:ok, ["mock_metric_ok"]} end
+    Enum.each(ok_modules, &Mimic.stub(&1, :available_metrics, ok))
 
-    ok_modules
-    |> Enum.reduce(Sanbase.Mock.init(), fn module, state ->
-      Sanbase.Mock.prepare_mock(state, module, :available_metrics, fn _selector, _opts ->
-        {:ok, ["mock_metric_ok"]}
-      end)
-    end)
-    |> Sanbase.Mock.prepare_mock(@failing_module, :available_metrics, fn _selector, _opts ->
+    Mimic.stub(@failing_module, :available_metrics, fn _selector, _opts ->
       Agent.get_and_update(agent, fn %{mode: mode, calls: calls} = state ->
         result =
           case mode do
@@ -64,7 +61,8 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
         {result, %{state | calls: calls + 1}}
       end)
     end)
-    |> Sanbase.Mock.run_with_mocks(fun)
+
+    fun.()
   end
 
   test "trips after 3 consecutive hard errors, skips while open, recovers via a half-open trial",

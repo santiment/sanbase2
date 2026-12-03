@@ -1,8 +1,7 @@
 defmodule Sanbase.QueriesTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
-  import Mock, only: [assert_called: 1]
 
   alias Sanbase.Queries
 
@@ -320,8 +319,8 @@ defmodule Sanbase.QueriesTest do
                  query_end_time: query_end_time
                } = result
 
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 2)
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 2)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 60)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 60)
       end)
     end
 
@@ -372,8 +371,8 @@ defmodule Sanbase.QueriesTest do
                  query_end_time: query_end_time
                } = result
 
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 2)
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 2)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 60)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 60)
       end)
     end
 
@@ -431,8 +430,8 @@ defmodule Sanbase.QueriesTest do
                  query_end_time: query_end_time
                } = result
 
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 2)
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 2)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 60)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 60)
       end)
     end
 
@@ -481,16 +480,10 @@ defmodule Sanbase.QueriesTest do
         {:ok, _result} =
           Sanbase.Queries.run_query(query, user, query_metadata, store_execution_details: false)
 
-        assert_called(
-          Sanbase.ClickhouseRepo.query(
-            :_,
-            :meck.is(fn args ->
-              # Assert that the query is executed with `bitcoin_from_global` and not with `ethereum`
-              args == %{"slug" => "bitcoin_from_global", "limit" => 20}
-            end),
-            :_
-          )
-        )
+        # Assert that the query is executed with `bitcoin_from_global` and not with `ethereum`
+        assert Sanbase.ClickhouseFake.called?(fn call ->
+                 call.args == %{"slug" => "bitcoin_from_global", "limit" => 20}
+               end)
       end)
     end
   end

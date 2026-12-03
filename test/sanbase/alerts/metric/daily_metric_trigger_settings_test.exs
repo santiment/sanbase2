@@ -52,19 +52,14 @@ defmodule Sanbase.Alert.DailyMetricTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      [triggered] =
-        DailyMetricTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
 
-      assert triggered.id == trigger.id
-    end)
+    [triggered] =
+      DailyMetricTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
+
+    assert triggered.id == trigger.id
   end
 
   test "signal with metric works - percent change operation", context do
@@ -93,19 +88,14 @@ defmodule Sanbase.Alert.DailyMetricTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      [triggered] =
-        DailyMetricTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
 
-      assert triggered.id == trigger.id
-    end)
+    [triggered] =
+      DailyMetricTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
+
+    assert triggered.id == trigger.id
   end
 
   test "can create triggers with all available metrics with min interval >= 1d",

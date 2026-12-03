@@ -11,7 +11,6 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
   use Sanbase.DataCase, async: false
 
   import ExUnit.CaptureLog
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.ApiCallLimit
@@ -71,10 +70,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "created binds the subscription to the plan behind item[0]", %{user: user} do
       stripe_sub = legacy_stripe_sub(customer: user.stripe_customer_id)
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.created", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.created", stripe_sub.id))
 
       assert %Subscription{} = sub = Subscription.by_stripe_id(stripe_sub.id)
       assert sub.user_id == user.id
@@ -88,10 +87,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       stripe_sub = legacy_stripe_sub(customer: user.stripe_customer_id)
       insert(:subscription_essential, user: user, stripe_id: stripe_sub.id)
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.created", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.created", stripe_sub.id))
 
       assert Repo.aggregate(from(s in Subscription, where: s.user_id == ^user.id), :count) == 1
     end
@@ -103,15 +102,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       |> Plan.changeset(%{stripe_id: "non_existing"})
       |> Repo.update!()
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.created", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "Plan for subscription_id #{stripe_sub.id} does not exist"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.created", stripe_sub.id))
+        end)
+
+      assert log =~ "Plan for subscription_id #{stripe_sub.id} does not exist"
 
       assert Subscription.by_stripe_id(stripe_sub.id) == nil
     end
@@ -119,15 +118,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "created without a matching customer leaves the event unprocessed" do
       stripe_sub = legacy_stripe_sub(customer: "cus_nobody_here")
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.created", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "Customer for subscription_id #{stripe_sub.id} does not exist"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.created", stripe_sub.id))
+        end)
+
+      assert log =~ "Customer for subscription_id #{stripe_sub.id} does not exist"
 
       assert Subscription.by_stripe_id(stripe_sub.id) == nil
     end
@@ -147,10 +146,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           status: "past_due"
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", stripe_sub.id))
 
       synced = Subscription.by_stripe_id(sub.stripe_id)
       assert synced.status == :past_due
@@ -175,10 +174,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           status: "canceled"
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.deleted", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.deleted", stripe_sub.id))
 
       assert Subscription.by_stripe_id(sub.stripe_id).status == :canceled
     end
@@ -186,15 +185,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "updated for an unknown stripe_id leaves the event unprocessed", %{user: user} do
       stripe_sub = legacy_stripe_sub(customer: user.stripe_customer_id)
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.updated", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "Subscription with stripe_id: #{stripe_sub.id} does not exist"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.updated", stripe_sub.id))
+        end)
+
+      assert log =~ "Subscription with stripe_id: #{stripe_sub.id} does not exist"
     end
   end
 
@@ -214,10 +213,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       # the webhook having run the resolver.
       assert sub.bundle_entitlement == nil
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.created", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.created", stripe_sub.id))
 
       assert Repo.aggregate(from(s in Subscription, where: s.user_id == ^user.id), :count) == 1
 
@@ -234,10 +233,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "adopts a subscription that has no local row", %{user: user} do
       stripe_sub = bundle_stripe_sub(customer: user.stripe_customer_id, skus: ["market"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.created", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.created", stripe_sub.id))
 
       assert %Subscription{} = sub = Subscription.by_stripe_id(stripe_sub.id)
       assert sub.user_id == user.id
@@ -259,10 +258,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           interval: "year"
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.created", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.created", stripe_sub.id))
 
       sub = Subscription.by_stripe_id(stripe_sub.id)
       assert sub.plan.name == "BUNDLE"
@@ -277,16 +276,16 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           extra_price_ids: ["price_mystery_thing"]
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.created", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "cannot be adopted"
-        assert log =~ "price_mystery_thing"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.created", stripe_sub.id))
+        end)
+
+      assert log =~ "cannot be adopted"
+      assert log =~ "price_mystery_thing"
 
       assert Subscription.by_stripe_id(stripe_sub.id) == nil
       assert Repo.aggregate(from(i in Item), :count) == 0
@@ -304,15 +303,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           price_ids: ["price_api_calls_500k_month"]
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.created", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "no package item"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.created", stripe_sub.id))
+        end)
+
+      assert log =~ "no package item"
 
       assert Subscription.by_stripe_id(stripe_sub.id) == nil
     end
@@ -321,15 +320,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       Repo.delete_all(PackageSnapshot)
       stripe_sub = bundle_stripe_sub(customer: user.stripe_customer_id, skus: ["market"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.created", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "No bundle package snapshot has been published"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.created", stripe_sub.id))
+        end)
+
+      assert log =~ "No bundle package snapshot has been published"
 
       assert Subscription.by_stripe_id(stripe_sub.id) == nil
     end
@@ -337,15 +336,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "refuses to adopt for an unknown Stripe customer" do
       stripe_sub = bundle_stripe_sub(customer: "cus_nobody_here", skus: ["market"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: false} =
-                     process(event("customer.subscription.created", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "Customer for subscription_id #{stripe_sub.id} does not exist"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: false} =
+                   process(event("customer.subscription.created", stripe_sub.id))
+        end)
+
+      assert log =~ "Customer for subscription_id #{stripe_sub.id} does not exist"
 
       assert Subscription.by_stripe_id(stripe_sub.id) == nil
     end
@@ -366,10 +365,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "adds an item that appeared in Stripe", %{user: user, sub: sub} do
       grown = stripe_snapshot(user, ["market", "social"])
 
-      with_mocks retrieve_mock(grown) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", grown.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(grown))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", grown.id))
 
       items = Item.by_subscription(sub.id)
       assert Enum.map(items, & &1.sku) |> Enum.sort() == ["market", "social"]
@@ -401,10 +400,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
 
       shrunk = stripe_snapshot(user, ["market"])
 
-      with_mocks retrieve_mock(shrunk) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", shrunk.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(shrunk))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", shrunk.id))
 
       assert Enum.map(Item.by_subscription(sub.id), & &1.sku) == ["market"]
 
@@ -423,10 +422,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       # Stripe has not heard of it yet.
       stripe_sub = stripe_snapshot(user, ["market"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", stripe_sub.id))
 
       assert %Item{stripe_item_id: nil} = Repo.reload!(claim)
 
@@ -442,10 +441,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
 
       stripe_sub = stripe_snapshot(user, ["market", "social"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", stripe_sub.id))
 
       assert Repo.reload!(claim).stripe_item_id == "si_price_social_month"
     end
@@ -460,10 +459,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           item_ids: %{"price_market_month" => "si_reissued_by_stripe"}
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", stripe_sub.id))
 
       assert [%Item{} = repaired] = Item.by_subscription(sub.id)
       assert repaired.id == market.id
@@ -486,10 +485,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       # ItemExpiry has not run yet, so Stripe still bills and reports the item.
       stripe_sub = stripe_snapshot(user, ["market", "social"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", stripe_sub.id))
 
       assert DateTime.compare(Repo.reload!(leaving).remove_at, remove_at) == :eq
     end
@@ -498,16 +497,16 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
       stripe_sub =
         stripe_snapshot(user, ["market"], extra_price_ids: ["price_mystery_thing"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: true} =
-                     process(event("customer.subscription.updated", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "not in the bundle catalog"
-        assert log =~ "price_mystery_thing"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: true} =
+                   process(event("customer.subscription.updated", stripe_sub.id))
+        end)
+
+      assert log =~ "not in the bundle catalog"
+      assert log =~ "price_mystery_thing"
 
       assert Enum.map(Item.by_subscription(sub.id), & &1.sku) == ["market"]
       assert Subscription.by_stripe_id(sub.stripe_id).bundle_entitlement.packages == ["market"]
@@ -516,27 +515,27 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
     test "the same event applied twice produces identical state", %{user: user, sub: sub} do
       grown = stripe_snapshot(user, ["market", "social"])
 
-      with_mocks retrieve_mock(grown) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", grown.id, "evt_first"))
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(grown))
 
-        first = item_state(sub.id)
-        first_entitlement = Subscription.by_stripe_id(sub.stripe_id).bundle_entitlement
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", grown.id, "evt_first"))
 
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", grown.id, "evt_second"))
+      first = item_state(sub.id)
+      first_entitlement = Subscription.by_stripe_id(sub.stripe_id).bundle_entitlement
 
-        second = item_state(sub.id)
-        second_entitlement = Subscription.by_stripe_id(sub.stripe_id).bundle_entitlement
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", grown.id, "evt_second"))
 
-        # Same rows - same ids, so nothing was deleted and re-inserted - and the
-        # same resolved entitlement.
-        assert length(second) == 2
-        assert first == second
-        assert first_entitlement.packages == second_entitlement.packages
-        assert first_entitlement.api_call_limits == second_entitlement.api_call_limits
-        assert first_entitlement.metric_access == second_entitlement.metric_access
-      end
+      second = item_state(sub.id)
+      second_entitlement = Subscription.by_stripe_id(sub.stripe_id).bundle_entitlement
+
+      # Same rows - same ids, so nothing was deleted and re-inserted - and the
+      # same resolved entitlement.
+      assert length(second) == 2
+      assert first == second
+      assert first_entitlement.packages == second_entitlement.packages
+      assert first_entitlement.api_call_limits == second_entitlement.api_call_limits
+      assert first_entitlement.metric_access == second_entitlement.metric_access
     end
 
     test "rolls the whole reconciliation back when an item cannot be written",
@@ -557,12 +556,12 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
 
       grown = stripe_snapshot(user, ["market", "social"])
 
-      with_mocks retrieve_mock(grown) do
-        capture_log(fn ->
-          assert %StripeEvent{is_processed: false} =
-                   process(event("customer.subscription.updated", grown.id))
-        end)
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(grown))
+
+      capture_log(fn ->
+        assert %StripeEvent{is_processed: false} =
+                 process(event("customer.subscription.updated", grown.id))
+      end)
 
       assert Enum.map(Item.by_subscription(sub.id), & &1.sku) == ["market"]
     end
@@ -574,15 +573,15 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
 
       stripe_sub = stripe_snapshot(user, ["market", "social"])
 
-      with_mocks retrieve_mock(stripe_sub) do
-        log =
-          capture_log(fn ->
-            assert %StripeEvent{is_processed: true} =
-                     process(event("customer.subscription.updated", stripe_sub.id))
-          end)
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
 
-        assert log =~ "has no local items while Stripe reports 2"
-      end
+      log =
+        capture_log(fn ->
+          assert %StripeEvent{is_processed: true} =
+                   process(event("customer.subscription.updated", stripe_sub.id))
+        end)
+
+      assert log =~ "has no local items while Stripe reports 2"
 
       assert Item.by_subscription(sub.id) == []
     end
@@ -596,10 +595,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
           quantities: %{"price_market_month" => 3, "price_api_calls_500k_month" => 2}
         )
 
-      with_mocks retrieve_mock(stripe_sub) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.updated", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(stripe_sub))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.updated", stripe_sub.id))
 
       items = Map.new(Item.by_subscription(sub.id), &{&1.sku, &1})
       assert items["market"].quantity == 1
@@ -626,10 +625,10 @@ defmodule Sanbase.Billing.StripeEventBundleSyncTest do
 
       canceled = %{stripe_sub | status: "canceled"}
 
-      with_mocks retrieve_mock(canceled) do
-        assert %StripeEvent{is_processed: true} =
-                 process(event("customer.subscription.deleted", stripe_sub.id))
-      end
+      Sanbase.MimicHelpers.stub_mocks(retrieve_mock(canceled))
+
+      assert %StripeEvent{is_processed: true} =
+               process(event("customer.subscription.deleted", stripe_sub.id))
 
       reloaded = Subscription.by_stripe_id(stripe_sub.id)
       assert reloaded.status == :canceled

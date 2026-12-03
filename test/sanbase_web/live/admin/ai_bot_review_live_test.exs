@@ -20,7 +20,7 @@ defmodule SanbaseWeb.Admin.AiBotReviewLiveTest do
 
   setup do
     user = insert(:user)
-    admin_role = insert(:role_admin_panel_viewer)
+    admin_role = role(:admin_panel_viewer)
     {:ok, _user_role} = Sanbase.Accounts.UserRole.create(user.id, admin_role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
     conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)
@@ -152,7 +152,7 @@ defmodule SanbaseWeb.Admin.AiBotReviewLiveTest do
 
   defp conn_with_role(role_factory) do
     user = insert(:user)
-    role = insert(role_factory)
+    role = role(role_factory)
     {:ok, _user_role} = Sanbase.Accounts.UserRole.create(user.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
     Plug.Test.init_test_session(build_conn(), jwt_tokens)

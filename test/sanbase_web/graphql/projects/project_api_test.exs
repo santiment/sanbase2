@@ -72,7 +72,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiTest do
 
   test "fetch market segments and tags for projects", context do
     ms1 = insert(:market_segment, name: "Ethereum", type: "Infrastructure")
-    ms2 = insert(:market_segment, name: "DeFi", type: "Financial")
+    ms2 = insert(:market_segment, name: unique_str("DeFi"), type: "Financial")
     p1 = insert(:random_project, market_segments: [ms1])
     p2 = insert(:random_project, market_segments: [ms1])
     p3 = insert(:random_project, market_segments: [ms2])
@@ -106,9 +106,9 @@ defmodule SanbaseWeb.Graphql.ProjectApiTest do
            } in result
 
     assert %{
-             "marketSegments" => ["DeFi"],
+             "marketSegments" => [ms2.name],
              "slug" => p3.slug,
-             "tags" => [%{"name" => "DeFi", "type" => "Financial"}]
+             "tags" => [%{"name" => ms2.name, "type" => "Financial"}]
            } in result
   end
 

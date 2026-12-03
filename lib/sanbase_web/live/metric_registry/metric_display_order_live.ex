@@ -126,7 +126,7 @@ defmodule SanbaseWeb.MetricDisplayOrderLive do
     ~H"""
     <div class="flex flex-row space-x-4 mb-4">
       <div class="w-1/4">
-        <.simple_form for={%{}} as={:filter} phx-change="filter">
+        <.simple_form id="metric-display-order-filter-form" for={%{}} as={:filter} phx-change="filter">
           <.input
             type="select"
             name="category"
@@ -138,7 +138,12 @@ defmodule SanbaseWeb.MetricDisplayOrderLive do
       </div>
 
       <div :if={@groups && length(@groups) > 0} class="w-1/4">
-        <.simple_form for={%{}} as={:filter} phx-change="filter">
+        <.simple_form
+          id="metric-display-order-filter-form-2"
+          for={%{}}
+          as={:filter}
+          phx-change="filter"
+        >
           <.input
             type="select"
             name="group"
@@ -172,7 +177,11 @@ defmodule SanbaseWeb.MetricDisplayOrderLive do
   def search_box(assigns) do
     ~H"""
     <div class="mb-4">
-      <form phx-change="global_search" class="join w-full">
+      <form
+        id="metric-display-order-global-search-form"
+        phx-change="global_search"
+        class="join w-full"
+      >
         <input
           type="text"
           name="search_query"
@@ -322,7 +331,11 @@ defmodule SanbaseWeb.MetricDisplayOrderLive do
       <td>{@metric.chart_style}</td>
       <td>{@metric.unit}</td>
       <td>
-        <.form for={@status_form} phx-change="change_status">
+        <.form
+          id="metric-display-order-change-status-form"
+          for={@status_form}
+          phx-change="change_status"
+        >
           <input
             type="hidden"
             name={@status_form[:metric_id].name}

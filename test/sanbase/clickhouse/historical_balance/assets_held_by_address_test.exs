@@ -27,51 +27,48 @@ defmodule Sanbase.Clickhouse.HistoricalBalance.AssetsHeldByAdderssTest do
   end
 
   test "clickhouse returns list of results", context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Balance.assets_held_by_address/2,
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
       {:ok,
        [
          %{balance: 1000.0, slug: context.eth_project.slug},
          %{balance: 100.0, slug: context.p1.slug},
          %{balance: 200.0, slug: context.p2.slug}
        ]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert HistoricalBalance.assets_held_by_address(%{
-               address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-               infrastructure: "ETH"
-             }) ==
-               {:ok,
-                [
-                  %{slug: context.eth_project.slug, balance: 1000.0},
-                  %{slug: context.p2.slug, balance: 200.0},
-                  %{slug: context.p1.slug, balance: 100.0}
-                ]}
     end)
+
+    assert HistoricalBalance.assets_held_by_address(%{
+             address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+             infrastructure: "ETH"
+           }) ==
+             {:ok,
+              [
+                %{slug: context.eth_project.slug, balance: 1000.0},
+                %{slug: context.p2.slug, balance: 200.0},
+                %{slug: context.p1.slug, balance: 100.0}
+              ]}
   end
 
   test "clickhouse returns no results", _context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Balance.assets_held_by_address/2, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert HistoricalBalance.assets_held_by_address(%{
-               address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-               infrastructure: "BTC"
-             }) ==
-               {:ok, []}
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
+      {:ok, []}
     end)
+
+    assert HistoricalBalance.assets_held_by_address(%{
+             address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+             infrastructure: "BTC"
+           }) ==
+             {:ok, []}
   end
 
   test "clickhouse returns error", _context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Balance.assets_held_by_address/2,
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
       {:error, "Something went wrong"}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert HistoricalBalance.assets_held_by_address(%{
-               address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-               infrastructure: "LTC"
-             }) ==
-               {:error, "Something went wrong"}
     end)
+
+    assert HistoricalBalance.assets_held_by_address(%{
+             address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+             infrastructure: "LTC"
+           }) ==
+             {:error, "Something went wrong"}
   end
 end

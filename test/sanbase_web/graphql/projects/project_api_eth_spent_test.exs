@@ -1,8 +1,7 @@
 defmodule SanbaseWeb.Graphql.ProjecApiEthSpentTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   setup do
@@ -10,7 +9,7 @@ defmodule SanbaseWeb.Graphql.ProjecApiEthSpentTest do
     datetime2 = Timex.shift(datetime1, days: -10)
     datetime3 = Timex.shift(datetime1, days: -15)
 
-    eth_infr = insert(:infrastructure, %{code: "ETH"})
+    eth_infr = committed_infrastructure("ETH")
 
     project = insert(:random_erc20_project, infrastructure: eth_infr)
 

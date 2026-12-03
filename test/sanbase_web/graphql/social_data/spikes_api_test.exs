@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.SocialDataSpikesApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -87,18 +87,18 @@ defmodule SanbaseWeb.Graphql.SocialDataSpikesApiTest do
   end
 
   test "get metric spike explanations metadata count", context do
-    insert(:project, slug: "bitcoin", ticker: "BTC", name: "Bitcoin")
+    %{slug: btc} = insert(:project, slug: unique_str("bitcoin"), ticker: "BTC", name: "Bitcoin")
 
     Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, fn query, _, _ ->
       if String.contains?(query, "DISTINCT get_metric_name(calculated_on_metric_id)") do
         # That's the internal name in the DB
         {:ok, %{rows: [["social_dominance_1h"]]}}
       else
-        {:ok, %{rows: [["bitcoin"]]}}
+        {:ok, %{rows: [[btc]]}}
       end
     end)
     |> Sanbase.Mock.run_with_mocks(fn ->
-      query = get_metric_spike_explanations_metadata_query()
+      query = get_metric_spike_explanations_metadata_query(btc)
 
       result =
         context.conn
@@ -109,9 +109,9 @@ defmodule SanbaseWeb.Graphql.SocialDataSpikesApiTest do
       assert result == [
                %{
                  "availableMetrics" => ["social_dominance_total_1h_moving_average"],
-                 "availableProjects" => [%{"slug" => "bitcoin"}],
+                 "availableProjects" => [%{"slug" => btc}],
                  "btcMetrics" => ["social_dominance_total_1h_moving_average"],
-                 "dominanceAssets" => [%{"slug" => "bitcoin"}]
+                 "dominanceAssets" => [%{"slug" => btc}]
                }
              ]
     end)
@@ -140,13 +140,13 @@ defmodule SanbaseWeb.Graphql.SocialDataSpikesApiTest do
     """
   end
 
-  defp get_metric_spike_explanations_metadata_query() do
+  defp get_metric_spike_explanations_metadata_query(slug) do
     """
     {
       getMetricSpikeExplanationsMetadata {
         availableProjects { slug }
         availableMetrics
-        btcMetrics: availableMetrics(slug: "bitcoin")
+        btcMetrics: availableMetrics(slug: "#{slug}")
         dominanceAssets: availableProjects(metric: "social_dominance_ai_total_1h_moving_average") {
           slug
         }

@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.UserOnboardingTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   alias Sanbase.Accounts.UserOnboarding
 

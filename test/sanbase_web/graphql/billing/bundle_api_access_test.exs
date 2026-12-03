@@ -27,7 +27,6 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   alias Sanbase.Accounts.Apikey
@@ -52,15 +51,18 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
     "onchain_labels" => "nvt"
   }
 
-  setup_all_with_mocks([
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]},
-    {Sanbase.SocialData.TrendingWords, [:passthrough],
-     [get_trending_words: fn _, _, _, _, _, _ -> trending_words_resp() end]}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.SocialData.TrendingWords, [:passthrough],
+       [get_trending_words: fn _, _, _, _, _, _ -> trending_words_resp() end]}
+    ])
+
     []
   end
 
   setup context do
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
     Repo.query!("ALTER SEQUENCE plans_id_seq RESTART WITH 9001")
 
     bundle_plan =
@@ -398,7 +400,8 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
       # the api_call_limits row.
       %{bundle_plan: plan, project: project} = context
 
-      %{conn: conn} = subscribe(plan, ["social"], email: "bundle-customer@example.com")
+      %{conn: conn} =
+        subscribe(plan, ["social"], email: unique_str("bundle-customer") <> "@example.com")
 
       result = get_metric(conn, @packaged_metrics["social"], project.slug)
 
@@ -409,7 +412,8 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
     test "reports the resolved monthly allowance, not a standard tier's", context do
       %{bundle_plan: plan} = context
 
-      %{user: user} = subscribe(plan, ["social"], email: "bundle-quota@example.com")
+      %{user: user} =
+        subscribe(plan, ["social"], email: unique_str("bundle-quota") <> "@example.com")
 
       {:ok, %{api_calls_limits: limits}} = Sanbase.ApiCallLimit.usage_and_limits(:user, user)
 
@@ -421,7 +425,7 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
       %{bundle_plan: plan} = context
 
       %{subscription: subscription, user: user} =
-        subscribe(plan, ["social"], email: "bundle-addon@example.com")
+        subscribe(plan, ["social"], email: unique_str("bundle-addon") <> "@example.com")
 
       {:ok, _} =
         Item.create(%{

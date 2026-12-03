@@ -23,7 +23,8 @@ defmodule Sanbase.Cache.RehydratingCache.Supervisor do
         :function_runtime_timeout,
         :unused_key_pause_ms,
         :unused_key_drop_ms,
-        :max_spawns_per_run
+        :max_spawns_per_run,
+        :clock
       ]) ++ [task_supervisor: task_supervisor_name]
 
     children = [

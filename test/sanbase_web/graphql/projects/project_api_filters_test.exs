@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ProjectApiFiltersTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -30,23 +30,21 @@ defmodule SanbaseWeb.Graphql.ProjectApiFiltersTest do
 
     %{p1: p1, p2: p2, p3: p3, p4: p4, p5: p5} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, [p1.slug, p2.slug]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      slugs =
-        filtered_projects(conn, [filter])
-        |> get_in(["data", "allProjects"])
-        |> Enum.map(& &1["slug"])
-
-      assert p1.slug in slugs
-      assert p2.slug in slugs
-
-      refute p3.slug in slugs
-      refute p4.slug in slugs
-      refute p5.slug in slugs
     end)
+
+    slugs =
+      filtered_projects(conn, [filter])
+      |> get_in(["data", "allProjects"])
+      |> Enum.map(& &1["slug"])
+
+    assert p1.slug in slugs
+    assert p2.slug in slugs
+
+    refute p3.slug in slugs
+    refute p4.slug in slugs
+    refute p5.slug in slugs
   end
 
   test "multiple filters", context do
@@ -72,27 +70,25 @@ defmodule SanbaseWeb.Graphql.ProjectApiFiltersTest do
 
     %{p1: p1, p2: p2, p3: p3, p4: p4, p5: p5} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
       {:ok, [p1.slug, p2.slug, p3.slug]}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Price.MetricAdapter.slugs_by_filter/6,
-      {:ok, [p2.slug, p3.slug, p4.slug, p5.slug]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      slugs =
-        filtered_projects(conn, [filter1, filter2])
-        |> get_in(["data", "allProjects"])
-        |> Enum.map(& &1["slug"])
-
-      assert p2.slug in slugs
-      assert p3.slug in slugs
-
-      refute p1.slug in slugs
-      refute p4.slug in slugs
-      refute p5.slug in slugs
     end)
+
+    Mimic.stub(Sanbase.Price.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
+      {:ok, [p2.slug, p3.slug, p4.slug, p5.slug]}
+    end)
+
+    slugs =
+      filtered_projects(conn, [filter1, filter2])
+      |> get_in(["data", "allProjects"])
+      |> Enum.map(& &1["slug"])
+
+    assert p2.slug in slugs
+    assert p3.slug in slugs
+
+    refute p1.slug in slugs
+    refute p4.slug in slugs
+    refute p5.slug in slugs
   end
 
   defp filtered_projects(conn, filters) do

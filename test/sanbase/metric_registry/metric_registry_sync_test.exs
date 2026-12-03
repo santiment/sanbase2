@@ -1,5 +1,7 @@
 defmodule Sanbase.MetricRegistrySyncTest do
   use SanbaseWeb.ConnCase
+
+  import Sanbase.TestHelpers, only: [eventually: 1]
   alias Sanbase.Metric.Registry
 
   @moduletag capture_log: true
@@ -42,7 +44,10 @@ defmodule Sanbase.MetricRegistrySyncTest do
                 }} =
                  Registry.Sync.sync([m.id], dry_run: true, started_by: "test@santiment.net")
 
-        Process.sleep(1000)
+        # The receiving side applies the sync and confirms it asynchronously
+        assert eventually(fn ->
+                 match?({:ok, %{status: "completed"}}, Registry.Sync.by_uuid(uuid, "outgoing"))
+               end)
 
         # Make sure both the outgoing and the incoming syncs are looking good
         # In test env we have both outgoing and incoming as the sync happens from and to

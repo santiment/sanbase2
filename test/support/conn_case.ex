@@ -31,12 +31,26 @@ defmodule SanbaseWeb.ConnCase do
   setup tags do
     require Sanbase.CaseHelpers
 
-    SanbaseWeb.Graphql.Cache.clear_all()
-    Sanbase.Cache.clear_all()
-    Sanbase.Metric.VersionAlias.clear_cache()
-    Sanbase.Price.Validator.clean_state()
+    # Async tests get their own namespace in the app-wide caches and the
+    # test-scoped :persistent_term caches (empty, so nothing to clear). Sync
+    # tests run alone, so they reset the shared state. The global resets must not
+    # run in async tests: they would wipe state other running tests use.
+    if tags[:async] do
+      Sanbase.TestCacheScope.start()
+    else
+      SanbaseWeb.Graphql.Cache.clear_all()
+      Sanbase.Cache.clear_all()
+      Sanbase.Metric.VersionAlias.clear_cache()
+      Sanbase.Price.Validator.clean_state()
+    end
 
     Sanbase.CaseHelpers.checkout_shared(tags)
+    Sanbase.ClickhouseFake.setup(tags)
+    # Mimic stubs (see test_helper.exs) belong to the test in async tests and are
+    # visible to every process in sync tests, like meck mocks.
+    Mimic.set_mimic_from_context(tags)
+    # Fail the test when a Mimic.expect/4 expectation is not met
+    Mimic.verify_on_exit!(tags)
 
     conn = Phoenix.ConnTest.build_conn()
 

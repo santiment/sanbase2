@@ -317,18 +317,19 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       for i <- 0..(iterations - 1) do
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _ ->
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrency: 10,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _ ->
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
@@ -389,18 +390,19 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         # send_after will fail
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _ ->
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrency: 10,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _ ->
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
@@ -463,21 +465,22 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         # send_after will fail
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _i ->
-              {:ok, _} =
-                Sanbase.Accounts.User.change_username(context.user, "username_#{UUID.uuid4()}")
-
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrency: 10,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _i ->
+            {:ok, _} =
+              Sanbase.Accounts.User.change_username(context.user, "username_#{UUID.uuid4()}")
+
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
@@ -599,50 +602,49 @@ defmodule SanbaseWeb.ApiCallLimitTest do
     alias Sanbase.StripeApiTestResponse, as: SATR
 
     test "subscribe while rate limited", context do
-      Sanbase.Mock.prepare_mocks2([
-        {&StripeApi.create_customer_with_card/2, SATR.create_or_update_customer_resp()},
-        {&StripeApi.create_subscription/1, SATR.create_subscription_resp()}
-      ])
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        # Exhaust the minute and hour limits of the sanapi_free plan. The amount
-        # should not exceed the minute limit of the sanapi_pro plan as it will get
-        # ratelimited for the minute
+      customer = SATR.create_or_update_customer_resp()
+      subscription = SATR.create_subscription_resp()
+      Mimic.stub(StripeApi, :create_customer_with_card, fn _, _ -> customer end)
+      Mimic.stub(StripeApi, :create_subscription, fn _ -> subscription end)
 
-        Sanbase.ApiCallLimit.update_usage(
-          :user,
-          :apikey,
-          context.user,
-          _api_calls_count = 550,
-          _result_size = 1000
-        )
+      # Exhaust the minute and hour limits of the sanapi_free plan. The amount
+      # should not exceed the minute limit of the sanapi_pro plan as it will get
+      # ratelimited for the minute
 
-        response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
+      Sanbase.ApiCallLimit.update_usage(
+        :user,
+        :apikey,
+        context.user,
+        _api_calls_count = 550,
+        _result_size = 1000
+      )
 
-        result =
-          response
-          |> json_response(429)
+      response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 
-        %{"errors" => %{"details" => error_msg}} = result
+      result =
+        response
+        |> json_response(429)
 
-        assert error_msg =~ "API Rate Limit Reached. Try again in"
+      %{"errors" => %{"details" => error_msg}} = result
 
-        Sanbase.Billing.Subscription.subscribe(
-          context.user,
-          context.plans.plan_pro
-        )
+      assert error_msg =~ "API Rate Limit Reached. Try again in"
 
-        response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
+      Sanbase.Billing.Subscription.subscribe(
+        context.user,
+        context.plans.plan_pro
+      )
 
-        result =
-          response
-          |> json_response(200)
+      response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 
-        assert result == %{
-                 "data" => %{
-                   "allProjects" => [%{"slug" => context.project.slug}]
-                 }
+      result =
+        response
+        |> json_response(200)
+
+      assert result == %{
+               "data" => %{
+                 "allProjects" => [%{"slug" => context.project.slug}]
                }
-      end)
+             }
     end
   end
 

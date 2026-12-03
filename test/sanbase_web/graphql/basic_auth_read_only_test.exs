@@ -98,11 +98,11 @@ defmodule SanbaseWeb.Graphql.BasicAuthReadOnlyTest do
     end
 
     test "can read public data", context do
-      insert(:project, slug: "santiment", name: "Santiment")
+      %{slug: slug} = insert(:project, slug: unique_str("santiment"), name: "Santiment")
 
-      query = "{ projectBySlug(slug: \"santiment\") { slug } }"
+      query = "{ projectBySlug(slug: \"#{slug}\") { slug } }"
 
-      assert %{"data" => %{"projectBySlug" => %{"slug" => "santiment"}}} =
+      assert %{"data" => %{"projectBySlug" => %{"slug" => ^slug}}} =
                execute_query(context.basic_conn, query)
     end
   end

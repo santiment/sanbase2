@@ -18,7 +18,6 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
 
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Billing.Plan
@@ -33,7 +32,7 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
   @namespace 8412
 
   setup context do
-    insert(:role_san_team)
+    role(:san_team)
 
     plan =
       insert(:plan_pro,
@@ -116,7 +115,7 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
     test "a second concurrent purchase creates no Stripe subscription at all", context do
       %{user: user, plan: plan} = context
 
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            update_customer_card: fn _, _ ->
@@ -126,19 +125,19 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
              {:ok, %Stripe.Subscription{id: "sub_should_not_happen"}}
            end
          ]}
-      ]) do
-        with_foreign_lock(user.id, fn ->
-          assert {:error, message} = Subscription.subscribe(user, plan, "card_token")
-          assert message == PurchaseLock.busy_message()
+      ])
 
-          # The whole point: the loser never reaches Stripe, so there is no second
-          # subscription to cancel and nothing to refund. `update_customer_card/2`
-          # is the first Stripe call the flow would make - asserting on it proves
-          # the refusal happens before *any* of them, not just before the charge.
-          assert_not_called(StripeApi.create_subscription(:_))
-          assert_not_called(StripeApi.update_customer_card(:_, :_))
-        end)
-      end
+      with_foreign_lock(user.id, fn ->
+        assert {:error, message} = Subscription.subscribe(user, plan, "card_token")
+        assert message == PurchaseLock.busy_message()
+
+        # The whole point: the loser never reaches Stripe, so there is no second
+        # subscription to cancel and nothing to refund. `update_customer_card/2`
+        # is the first Stripe call the flow would make - asserting on it proves
+        # the refusal happens before *any* of them, not just before the charge.
+        refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+        refute Sanbase.MimicHelpers.called?(StripeApi, :update_customer_card, [:_, :_])
+      end)
 
       assert institutional_subscriptions(user) == []
     end
@@ -151,8 +150,10 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
       # second call is the one that matters: by the time it runs the first has
       # committed, so `ensure_plan_is_for_sale/2` can finally see it and refuses -
       # which is exactly what the lock exists to guarantee it can do.
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
       winner_id =
-        with_mocks(stripe_mocks()) do
+        (
           assert {:ok, first} = Subscription.subscribe(user, plan, "card_token")
           assert first.status == :active
 
@@ -166,7 +167,7 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
           assert message == "You are already subscribed to Sanapi by Santiment / INSTITUTIONAL"
 
           first.id
-        end
+        )
 
       assert [%Subscription{id: ^winner_id}] = institutional_subscriptions(user)
     end
@@ -174,10 +175,10 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
     test "the lock does not stand in the way of a legitimate purchase", context do
       %{user: user, plan: plan} = context
 
-      with_mocks(stripe_mocks()) do
-        assert {:ok, subscription} = Subscription.subscribe(user, plan, "card_token")
-        assert subscription.plan.name == "INSTITUTIONAL"
-      end
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+      assert {:ok, subscription} = Subscription.subscribe(user, plan, "card_token")
+      assert subscription.plan.name == "INSTITUTIONAL"
 
       assert length(institutional_subscriptions(user)) == 1
     end
@@ -187,7 +188,7 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
     test "a second concurrent purchase creates no Stripe subscription at all", context do
       %{user: user, enterprise_plan: plan} = context
 
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            update_customer_card: fn _, _ ->
@@ -197,35 +198,35 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
              {:ok, %Stripe.Subscription{id: "sub_should_not_happen"}}
            end
          ]}
-      ]) do
-        with_foreign_lock(user.id, fn ->
-          assert {:error, message} = Subscription.subscribe(user, plan, "card_token")
-          assert message == PurchaseLock.busy_message()
+      ])
 
-          assert_not_called(StripeApi.create_subscription(:_))
-          assert_not_called(StripeApi.update_customer_card(:_, :_))
-        end)
-      end
+      with_foreign_lock(user.id, fn ->
+        assert {:error, message} = Subscription.subscribe(user, plan, "card_token")
+        assert message == PurchaseLock.busy_message()
+
+        refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+        refute Sanbase.MimicHelpers.called?(StripeApi, :update_customer_card, [:_, :_])
+      end)
     end
 
     test "the lock does not stand in the way of a legitimate purchase", context do
       %{user: user, enterprise_plan: plan} = context
 
-      with_mocks(stripe_mocks()) do
-        assert {:ok, subscription} = Subscription.subscribe(user, plan, "card_token")
-        assert subscription.plan.name == "ENTERPRISE"
-      end
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+      assert {:ok, subscription} = Subscription.subscribe(user, plan, "card_token")
+      assert subscription.plan.name == "ENTERPRISE"
     end
 
     test "a lock held for one user does not block a different user's purchase", context do
       %{user: user, enterprise_plan: plan} = context
       other = insert(:user, stripe_customer_id: "cus_other_" <> Ecto.UUID.generate())
 
-      with_mocks(stripe_mocks()) do
-        with_foreign_lock(other.id, fn ->
-          assert {:ok, _} = Subscription.subscribe(user, plan, "card_token")
-        end)
-      end
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+      with_foreign_lock(other.id, fn ->
+        assert {:ok, _} = Subscription.subscribe(user, plan, "card_token")
+      end)
     end
   end
 

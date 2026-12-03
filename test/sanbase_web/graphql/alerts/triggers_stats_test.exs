@@ -7,9 +7,9 @@ defmodule SanbaseWeb.Graphql.Alerts.TriggersStatsTest do
   setup do
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
-    insert(:project, slug: "santiment")
+    %{slug: slug} = insert(:project, slug: unique_str("santiment"))
 
-    {:ok, conn: conn, user: user}
+    {:ok, conn: conn, user: user, slug: slug}
   end
 
   test "when no alerts, stats are empty", context do
@@ -40,7 +40,7 @@ defmodule SanbaseWeb.Graphql.Alerts.TriggersStatsTest do
                  alert_types: ["Transaction volume"],
                  count: 1,
                  percent_change: +0.0,
-                 slug: "santiment"
+                 slug: context.slug
                }
              ],
              total_fired: 1,
@@ -51,11 +51,11 @@ defmodule SanbaseWeb.Graphql.Alerts.TriggersStatsTest do
     assert alert_stats(context.conn) == %{
              "data" => [
                %{
-                 "project" => %{"slug" => "santiment"},
+                 "project" => %{"slug" => context.slug},
                  "alertTypes" => ["Transaction volume"],
                  "count" => 1,
                  "percentChange" => +0.0,
-                 "slug" => "santiment"
+                 "slug" => context.slug
                }
              ],
              "totalFired" => 1,
@@ -64,11 +64,11 @@ defmodule SanbaseWeb.Graphql.Alerts.TriggersStatsTest do
            }
   end
 
-  defp default_trigger_settings_string_keys() do
+  defp default_trigger_settings_string_keys(slug) do
     %{
       "type" => "metric_signal",
       "metric" => "transaction_volume",
-      "target" => %{"slug" => "santiment"},
+      "target" => %{"slug" => slug},
       "channel" => "telegram",
       "time_window" => "1h",
       "operation" => %{"percent_up" => 300.0}
@@ -80,7 +80,7 @@ defmodule SanbaseWeb.Graphql.Alerts.TriggersStatsTest do
       user: context.user,
       trigger: %{
         is_public: false,
-        settings: default_trigger_settings_string_keys(),
+        settings: default_trigger_settings_string_keys(context.slug),
         title: "alabala",
         description: "portokala"
       }
@@ -88,13 +88,15 @@ defmodule SanbaseWeb.Graphql.Alerts.TriggersStatsTest do
   end
 
   def create_alert_historical_activity(user_trigger, days) do
+    slug = user_trigger.trigger.settings["target"]["slug"]
+
     insert(:alerts_historical_activity,
       user: user_trigger.user,
       user_trigger: user_trigger,
       payload: %{},
       data: %{
         "user_trigger_data" => %{
-          "santiment" => %{"type" => "metric_signal", "metric" => "transaction_volume"}
+          slug => %{"type" => "metric_signal", "metric" => "transaction_volume"}
         }
       },
       triggered_at: Timex.shift(Timex.now(), days: -days)

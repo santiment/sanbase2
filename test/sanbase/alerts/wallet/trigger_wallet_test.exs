@@ -1,7 +1,6 @@
 defmodule Sanbase.Alert.WalletTriggerTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
   import ExUnit.CaptureLog
 
@@ -94,7 +93,7 @@ defmodule Sanbase.Alert.WalletTriggerTest do
   end
 
   test "signal setting cooldown works for wallet movement", _context do
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough], send_message: fn _user, _text -> {:ok, "OK"} end},
       {HistoricalBalance, [:passthrough],
        balance_change: fn _, addresses, _, _ ->
@@ -109,21 +108,21 @@ defmodule Sanbase.Alert.WalletTriggerTest do
             }
           end}
        end}
-    ] do
-      assert capture_log(fn -> Scheduler.run_alert(WalletTriggerSettings) end) =~
-               "In total 2/2 wallet_movement alerts were sent successfully"
+    ])
 
-      Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+    assert capture_log(fn -> Scheduler.run_alert(WalletTriggerSettings) end) =~
+             "In total 2/2 wallet_movement alerts were sent successfully"
 
-      assert capture_log(fn -> Scheduler.run_alert(WalletTriggerSettings) end) =~
-               "There were no wallet_movement alerts triggered"
-    end
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    assert capture_log(fn -> Scheduler.run_alert(WalletTriggerSettings) end) =~
+             "There were no wallet_movement alerts triggered"
   end
 
   test "triggers eth wallet signal when balance increases", context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -142,22 +141,22 @@ defmodule Sanbase.Alert.WalletTriggerTest do
             }
           end}
        end}
-    ] do
-      Scheduler.run_alert(WalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, message})
+    Scheduler.run_alert(WalletTriggerSettings)
 
-      assert message =~
-               "**#{context.project.name}**'s ethereum balance on the Ethereum blockchain has increased by 50"
+    assert_receive({:telegram_to_self, message})
 
-      assert message =~ "Was: 20\nNow: 70"
-    end
+    assert message =~
+             "**#{context.project.name}**'s ethereum balance on the Ethereum blockchain has increased by 50"
+
+    assert message =~ "Was: 20\nNow: 70"
   end
 
   test "triggers eth wallet and address alerts when balance increases", context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -176,32 +175,32 @@ defmodule Sanbase.Alert.WalletTriggerTest do
             }
           end}
        end}
-    ] do
-      Scheduler.run_alert(WalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, message1})
-      assert_receive({:telegram_to_self, message2})
+    Scheduler.run_alert(WalletTriggerSettings)
 
-      # Plain sort won't work as depends on the randomly generated project name
-      # Sorting on wheter there is `address` substring is deterministic
-      sorted_messages = Enum.sort_by([message1, message2], &String.contains?(&1, "address"))
+    assert_receive({:telegram_to_self, message1})
+    assert_receive({:telegram_to_self, message2})
 
-      assert Enum.at(sorted_messages, 0) =~
-               "**#{context.project.name}**'s ethereum balance on the Ethereum blockchain has increased by 280"
+    # Plain sort won't work as depends on the randomly generated project name
+    # Sorting on wheter there is `address` substring is deterministic
+    sorted_messages = Enum.sort_by([message1, message2], &String.contains?(&1, "address"))
 
-      assert Enum.at(sorted_messages, 0) =~ "Was: 20\nNow: 300"
+    assert Enum.at(sorted_messages, 0) =~
+             "**#{context.project.name}**'s ethereum balance on the Ethereum blockchain has increased by 280"
 
-      assert Enum.at(sorted_messages, 1) =~
-               "The address #{context.address}'s some-weird-token balance on the Ethereum blockchain has increased by 280."
+    assert Enum.at(sorted_messages, 0) =~ "Was: 20\nNow: 300"
 
-      assert Enum.at(sorted_messages, 1) =~ "Was: 20\nNow: 300"
-    end
+    assert Enum.at(sorted_messages, 1) =~
+             "The address #{context.address}'s some-weird-token balance on the Ethereum blockchain has increased by 280."
+
+    assert Enum.at(sorted_messages, 1) =~ "Was: 20\nNow: 300"
   end
 
   test "triggers address signal when balance decreases", context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -220,24 +219,24 @@ defmodule Sanbase.Alert.WalletTriggerTest do
             }
           end}
        end}
-    ] do
-      Scheduler.run_alert(WalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, m1})
-      assert_receive({:telegram_to_self, m2})
+    Scheduler.run_alert(WalletTriggerSettings)
 
-      message1 = Enum.find([m1, m2], &(&1 =~ context.address))
-      message2 = Enum.find([m1, m2], &(&1 =~ context.address2))
+    assert_receive({:telegram_to_self, m1})
+    assert_receive({:telegram_to_self, m2})
 
-      assert message1 =~
-               "The address #{context.address}'s BTC balance on the XRP Ledger blockchain has decreased by 100"
+    message1 = Enum.find([m1, m2], &(&1 =~ context.address))
+    message2 = Enum.find([m1, m2], &(&1 =~ context.address2))
 
-      assert message2 =~
-               "The address #{context.address2}'s BTC balance on the XRP Ledger blockchain has decreased by 100"
+    assert message1 =~
+             "The address #{context.address}'s BTC balance on the XRP Ledger blockchain has decreased by 100"
 
-      assert message1 =~ "Was: 100\nNow: 0"
-      assert message2 =~ "Was: 100\nNow: 0"
-    end
+    assert message2 =~
+             "The address #{context.address2}'s BTC balance on the XRP Ledger blockchain has decreased by 100"
+
+    assert message1 =~ "Was: 100\nNow: 0"
+    assert message2 =~ "Was: 100\nNow: 0"
   end
 
   test "use_combined_balance: true flag", context do
@@ -271,7 +270,7 @@ defmodule Sanbase.Alert.WalletTriggerTest do
 
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -290,24 +289,24 @@ defmodule Sanbase.Alert.WalletTriggerTest do
             }
           end}
        end}
-    ] do
-      # The individual balance change is not over 5000, but the combined is.
-      Scheduler.run_alert(WalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, message})
+    # The individual balance change is not over 5000, but the combined is.
+    Scheduler.run_alert(WalletTriggerSettings)
 
-      assert message =~ "BTC balance on the XRP Ledger blockchain has increased by 5,560.00"
-      assert message =~ context.address
-      assert message =~ context.address2
+    assert_receive({:telegram_to_self, message})
 
-      assert message =~ "Was: 40\nNow: 5,600"
-    end
+    assert message =~ "BTC balance on the XRP Ledger blockchain has increased by 5,560.00"
+    assert message =~ context.address
+    assert message =~ context.address2
+
+    assert message =~ "Was: 40\nNow: 5,600"
   end
 
   test "behavior is correct in case of database error" do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -317,10 +316,10 @@ defmodule Sanbase.Alert.WalletTriggerTest do
        balance_change: fn _, _, _, _ ->
          {:error, "Something bad happened"}
        end}
-    ] do
-      Scheduler.run_alert(WalletTriggerSettings)
+    ])
 
-      refute_receive({:telegram_to_self, _})
-    end
+    Scheduler.run_alert(WalletTriggerSettings)
+
+    refute_receive({:telegram_to_self, _})
   end
 end

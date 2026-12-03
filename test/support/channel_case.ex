@@ -26,12 +26,11 @@ defmodule SanbaseWeb.ChannelCase do
   end
 
   setup tags do
-    :ok = Ecto.Adapters.SQL.Sandbox.checkout(Sanbase.Repo)
-
-    if !tags[:async] do
-      Ecto.Adapters.SQL.Sandbox.mode(Sanbase.Repo, {:shared, self()})
-    end
-
+    require Sanbase.CaseHelpers
+    Sanbase.CaseHelpers.checkout_shared(tags)
+    # Mimic stubs (see Sanbase.MimicHelpers): per test in async tests, global in sync ones
+    Mimic.set_mimic_from_context(tags)
+    Mimic.verify_on_exit!(tags)
     :ok
   end
 end

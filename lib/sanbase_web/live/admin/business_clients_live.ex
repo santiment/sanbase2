@@ -1585,7 +1585,7 @@ defmodule SanbaseWeb.Admin.BusinessClientsLive do
               >
                 <%= if c.last_active_at do %>
                   Active {days_ago(c.last_active_at, @today)}
-                  <span :if={activity_source(c)}>· {activity_source(c)}</span>
+                  <span>· {activity_source(c)}</span>
                 <% else %>
                   Never active
                 <% end %>

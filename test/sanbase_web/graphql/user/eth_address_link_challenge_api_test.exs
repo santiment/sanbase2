@@ -38,16 +38,21 @@ defmodule SanbaseWeb.Graphql.EthAddressLinkChallengeApiTest do
   defp with_signature_mocks(fun) do
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(Ethauth, :valid_signature?, fn address, signature ->
+    Mimic.stub(Ethauth, :valid_signature?, fn address, signature ->
       send(test_pid, {:legacy_verified, address, signature})
       true
     end)
-    |> Sanbase.Mock.prepare_mock(Ethauth, :valid_signature?, fn address, signature, message ->
+
+    Mimic.stub(Ethauth, :valid_signature?, fn address, signature, message ->
       send(test_pid, {:verified, address, signature, message})
       true
     end)
-    |> Sanbase.Mock.prepare_mock2(&Turnstile.validate/2, :ok)
-    |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
+
+    Mimic.stub(Turnstile, :validate, fn _, _ ->
+      :ok
+    end)
+
+    Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v2/1, false)
     |> Sanbase.Mock.prepare_mock2(&LiquiditySubscription.user_staked_in_uniswap_v3/1, false)
     |> Sanbase.Mock.run_with_mocks(fun)
   end

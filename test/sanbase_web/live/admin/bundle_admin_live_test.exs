@@ -53,7 +53,7 @@ defmodule SanbaseWeb.Admin.BundleAdminLiveTest do
     categorize_metrics()
 
     admin = insert(:user, email: "admin#{System.unique_integer([:positive])}@santiment.net")
-    role = insert(:role_admin_panel_owner)
+    role = role(:admin_panel_owner)
     {:ok, _user_role} = UserRole.create(admin.id, role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(admin)
 

@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.AuthApiTest do
-  use SanbaseWeb.ConnCase
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -21,11 +21,10 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
   test "expirted JWT is treated as anon", context do
     {:ok, jwt_tokens} =
       SanbaseWeb.Guardian.get_jwt_tokens(context.user, %{
-        access_token_ttl: {0, :seconds},
-        refresh_token_ttl: {0, :seconds}
+        # Expired a minute ago, so the test does not wait for a TTL to lapse
+        access_token_ttl: {-60, :seconds},
+        refresh_token_ttl: {-60, :seconds}
       })
-
-    Process.sleep(1100)
 
     conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)
 
@@ -53,22 +52,23 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
   test "the refresh token silently updates the access token", context do
     new_now = DateTime.utc_now() |> DateTime.to_unix() |> Kernel.+(3600)
 
-    Sanbase.Mock.prepare_mock2(&Guardian.timestamp/0, new_now)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      new_conn =
-        context.conn
-        |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
-
-      old_session = Plug.Conn.get_session(context.conn)
-      new_session = Plug.Conn.get_session(new_conn)
-
-      # Asser that the access token has been silently updated as 1 hour has
-      # passed since it was issued
-      assert old_session["refresh_token"] == context.jwt_tokens.refresh_token
-      assert old_session["access_token"] == context.jwt_tokens.access_token
-      assert new_session["refresh_token"] == context.jwt_tokens.refresh_token
-      assert new_session["access_token"] != context.jwt_tokens.access_token
+    Mimic.stub(Guardian, :timestamp, fn ->
+      new_now
     end)
+
+    new_conn =
+      context.conn
+      |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
+
+    old_session = Plug.Conn.get_session(context.conn)
+    new_session = Plug.Conn.get_session(new_conn)
+
+    # Asser that the access token has been silently updated as 1 hour has
+    # passed since it was issued
+    assert old_session["refresh_token"] == context.jwt_tokens.refresh_token
+    assert old_session["access_token"] == context.jwt_tokens.access_token
+    assert new_session["refresh_token"] == context.jwt_tokens.refresh_token
+    assert new_session["access_token"] != context.jwt_tokens.access_token
   end
 
   test "the refresh token is invalidated after logout", context do
@@ -79,19 +79,20 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
 
     new_now = DateTime.utc_now() |> DateTime.to_unix() |> Kernel.+(320)
 
-    Sanbase.Mock.prepare_mock2(&Guardian.timestamp/0, new_now)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      conn_same_tokens = Plug.Test.init_test_session(build_conn(), context.jwt_tokens)
-
-      result =
-        conn_same_tokens
-        |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
-        |> json_response(200)
-
-      # The access token is expired and the JWT token cannot be used to generate
-      # a new one as it is also expired
-      assert result["data"]["currentUser"] == nil
+    Mimic.stub(Guardian, :timestamp, fn ->
+      new_now
     end)
+
+    conn_same_tokens = Plug.Test.init_test_session(build_conn(), context.jwt_tokens)
+
+    result =
+      conn_same_tokens
+      |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
+      |> json_response(200)
+
+    # The access token is expired and the JWT token cannot be used to generate
+    # a new one as it is also expired
+    assert result["data"]["currentUser"] == nil
   end
 
   test "the refresh token cannot issue new access tokens after 4 weeks",
@@ -99,17 +100,18 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
     # The refresh token TTL is 4 weeks (28 days)
     new_now = DateTime.utc_now() |> DateTime.to_unix() |> Kernel.+(30 * 86_400)
 
-    Sanbase.Mock.prepare_mock2(&Guardian.timestamp/0, new_now)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
-        |> json_response(200)
-
-      # The access token is expired and the JWT token cannot be used to generate
-      # a new one as it is also expired
-      assert result["data"]["currentUser"] == nil
+    Mimic.stub(Guardian, :timestamp, fn ->
+      new_now
     end)
+
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
+      |> json_response(200)
+
+    # The access token is expired and the JWT token cannot be used to generate
+    # a new one as it is also expired
+    assert result["data"]["currentUser"] == nil
   end
 
   test "destroy sessions when the refresh token is less than 10 minutes old",
@@ -127,24 +129,25 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
     # This check is implemented in a sanbase middleware where DateTime.utc_now is used
     new_now = DateTime.utc_now() |> DateTime.add(11 * 60, :second)
 
-    Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, new_now)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        context.conn
-        |> post(
-          "/graphql",
-          mutation_skeleton("mutation { destroyAllSessions }")
-        )
-        |> json_response(200)
-
-      %{"errors" => [%{"message" => error_msg}]} = result
-
-      assert error_msg =~
-               """
-               Unauthorized. Reason: The authentication must have been done less \
-               than 10 minutes ago. Repeat the authentication process and try again.
-               """
+    Mimic.stub(DateTime, :utc_now, fn ->
+      new_now
     end)
+
+    result =
+      context.conn
+      |> post(
+        "/graphql",
+        mutation_skeleton("mutation { destroyAllSessions }")
+      )
+      |> json_response(200)
+
+    %{"errors" => [%{"message" => error_msg}]} = result
+
+    assert error_msg =~
+             """
+             Unauthorized. Reason: The authentication must have been done less \
+             than 10 minutes ago. Repeat the authentication process and try again.
+             """
   end
 
   test "get active sessions", context do
@@ -310,20 +313,21 @@ defmodule SanbaseWeb.Graphql.AuthApiTest do
       # Simulate time passing so the access token expires (6 minutes > 5 min TTL)
       new_now = DateTime.utc_now() |> DateTime.to_unix() |> Kernel.+(360)
 
-      Sanbase.Mock.prepare_mock2(&Guardian.timestamp/0, new_now)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        # Build a connection with the original tokens (access expired, refresh revoked)
-        conn_with_old_tokens =
-          Plug.Test.init_test_session(build_conn(), context.jwt_tokens)
-
-        result =
-          conn_with_old_tokens
-          |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
-          |> json_response(200)
-
-        # Access token expired + refresh token revoked = anonymous user
-        assert result["data"]["currentUser"] == nil
+      Mimic.stub(Guardian, :timestamp, fn ->
+        new_now
       end)
+
+      # Build a connection with the original tokens (access expired, refresh revoked)
+      conn_with_old_tokens =
+        Plug.Test.init_test_session(build_conn(), context.jwt_tokens)
+
+      result =
+        conn_with_old_tokens
+        |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
+        |> json_response(200)
+
+      # Access token expired + refresh token revoked = anonymous user
+      assert result["data"]["currentUser"] == nil
     end
 
     test "destroyCurrentSession revokes only the current refresh token", context do

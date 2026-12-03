@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.Clickhouse.ProjectApiProjectSignalsTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -10,28 +10,24 @@ defmodule SanbaseWeb.Graphql.Clickhouse.ProjectApiProjectSignalsTest do
     %{user: user} = insert(:subscription_pro_sanbase, user: insert(:user))
     conn = setup_jwt_auth(build_conn(), user)
 
-    insert(:random_project, slug: "multi-collateral-dai")
+    %{slug: slug} = insert(:random_project, slug: unique_str("multi-collateral-dai"))
 
     [
       conn: conn,
-      slug: "multi-collateral-dai"
+      slug: slug
     ]
   end
 
   test "Fetch available anomalies for project with slug", context do
     %{conn: conn, slug: slug} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Signal.available_signals/1,
-      {:ok, ["dai_mint"]}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_available_signals(conn, slug)
-        |> get_in(["data", "projectBySlug", "availableSignals"])
+    Mimic.stub(Signal, :available_signals, fn _ -> {:ok, ["dai_mint"]} end)
 
-      assert result === ["dai_mint"]
-    end)
+    result =
+      get_available_signals(conn, slug)
+      |> get_in(["data", "projectBySlug", "availableSignals"])
+
+    assert result === ["dai_mint"]
   end
 
   # Private functions

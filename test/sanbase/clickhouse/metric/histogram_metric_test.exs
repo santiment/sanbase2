@@ -1,5 +1,5 @@
 defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetricTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   alias Sanbase.Clickhouse.MetricAdapter.HistogramMetric
 

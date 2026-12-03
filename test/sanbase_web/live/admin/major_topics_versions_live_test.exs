@@ -13,7 +13,7 @@ defmodule SanbaseWeb.Admin.MajorTopicsVersionsLiveTest do
 
   setup do
     user = insert(:user)
-    admin_role = insert(:role_admin_panel_viewer)
+    admin_role = role(:admin_panel_viewer)
     {:ok, _user_role} = Sanbase.Accounts.UserRole.create(user.id, admin_role.id)
     {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
     conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)

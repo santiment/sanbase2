@@ -1,13 +1,13 @@
 defmodule SanbaseWeb.Graphql.ChatApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   @moduletag :capture_log
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
+  import Ecto.Query, only: [from: 2]
   import Sanbase.TestHelpers
   import Mox
-  import Mock
 
   alias Sanbase.Chat
 
@@ -64,14 +64,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     # These tests check the chat plumbing, not the Academy answer. Without this mock
     # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
     # answer).
-    setup_with_mocks([
-      {Sanbase.AI.AcademyAIService, [:passthrough],
-       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
-         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
-       end}
-    ]) do
-      :ok
-    end
+    setup :stub_academy_answer
 
     test "creates a new chat when chat_id not provided", %{conn: conn, user: user} do
       mutation = """
@@ -207,14 +200,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     # These tests check the chat plumbing, not the Academy answer. Without this mock
     # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
     # answer).
-    setup_with_mocks([
-      {Sanbase.AI.AcademyAIService, [:passthrough],
-       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
-         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
-       end}
-    ]) do
-      :ok
-    end
+    setup :stub_academy_answer
 
     setup %{user: user} do
       {:ok, chat} = Chat.create_chat(%{title: "Test Chat", user_id: user.id, type: "academy_qa"})
@@ -388,17 +374,13 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
   describe "myChats query" do
     test "returns user's chats ordered by most recent", %{conn: conn, user: user} do
       {:ok, chat1} = Chat.create_chat(%{title: "First Chat", user_id: user.id})
-
-      # Ensure different timestamps
-      Process.sleep(1000)
-
       {:ok, chat2} = Chat.create_chat(%{title: "Second Chat", user_id: user.id})
-
-      # Add messages to chats to update their updated_at timestamps
       {:ok, _} = Chat.add_message_to_chat(chat1.id, "Message 1", :user)
 
-      # Wait and then add message to chat2 to make it more recent
-      Process.sleep(1000)
+      # chat2 starts out older than chat1; adding a message to it must make it
+      # the most recent
+      backdate_chat(chat2.id, 120)
+      backdate_chat(chat1.id, 60)
       {:ok, _} = Chat.add_message_to_chat(chat2.id, "Message 2", :user)
 
       query = """
@@ -613,14 +595,7 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     # These tests check the chat plumbing, not the Academy answer. Without this mock
     # the Academy pipeline would make live OpenAI calls (embedding, follow-up rewrite,
     # answer).
-    setup_with_mocks([
-      {Sanbase.AI.AcademyAIService, [:passthrough],
-       generate_local_response: fn _question, _chat_id, _user_id, _include_suggestions ->
-         {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
-       end}
-    ]) do
-      :ok
-    end
+    setup :stub_academy_answer
 
     test "full conversation flow", %{conn: conn} do
       # 1. Create a new chat with first message
@@ -738,48 +713,47 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
       http_response = %HTTPoison.Response{status_code: 200, body: Jason.encode!(mock_response)}
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.post/4, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        # First, create an academy_qa chat via Chat context to set up the type
-        {:ok, chat} =
-          Chat.create_chat_with_message(
-            user.id,
-            "What is blockchain?",
-            %{},
-            "academy_qa"
-          )
+      Mimic.stub(HTTPoison, :post, fn _, _, _, _ -> {:ok, http_response} end)
 
-        mutation = """
-        mutation {
-          sendChatMessage(
-            chatId: "#{chat.id}"
-            content: "Tell me more about consensus mechanisms"
-          ) {
-            id
-            type
-            chatMessages {
-              content
-              role
-            }
+      # First, create an academy_qa chat via Chat context to set up the type
+      {:ok, chat} =
+        Chat.create_chat_with_message(
+          user.id,
+          "What is blockchain?",
+          %{},
+          "academy_qa"
+        )
+
+      mutation = """
+      mutation {
+        sendChatMessage(
+          chatId: "#{chat.id}"
+          content: "Tell me more about consensus mechanisms"
+        ) {
+          id
+          type
+          chatMessages {
+            content
+            role
           }
         }
-        """
+      }
+      """
 
-        result = execute_mutation_with_success(mutation, "sendChatMessage", conn)
+      result = execute_mutation_with_success(mutation, "sendChatMessage", conn)
 
-        assert result["type"] == "ACADEMY_QA"
+      assert result["type"] == "ACADEMY_QA"
 
-        # Should have at least the original user message and the follow-up
-        messages = result["chatMessages"]
-        user_messages = Enum.filter(messages, &(&1["role"] == "USER"))
-        assert length(user_messages) >= 2
+      # Should have at least the original user message and the follow-up
+      messages = result["chatMessages"]
+      user_messages = Enum.filter(messages, &(&1["role"] == "USER"))
+      assert length(user_messages) >= 2
 
-        # Check that the new message was added
-        follow_up_message =
-          Enum.find(messages, &(&1["content"] == "Tell me more about consensus mechanisms"))
+      # Check that the new message was added
+      follow_up_message =
+        Enum.find(messages, &(&1["content"] == "Tell me more about consensus mechanisms"))
 
-        assert follow_up_message["role"] == "USER"
-      end)
+      assert follow_up_message["role"] == "USER"
     end
 
     test "academy_qa chat works for anonymous users", %{user: user} do
@@ -794,65 +768,63 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
 
       http_response = %HTTPoison.Response{status_code: 200, body: Jason.encode!(mock_response)}
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.post/4, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, chat} =
-          Chat.create_chat_with_message(
-            user.id,
-            "What is DeFi?",
-            %{},
-            "academy_qa"
-          )
+      Mimic.stub(HTTPoison, :post, fn _, _, _, _ -> {:ok, http_response} end)
 
-        assert chat.type == "academy_qa"
-        # Verify that the chat was created correctly
-        chat_with_messages = Chat.get_chat_with_messages(chat.id)
-        assert length(chat_with_messages.chat_messages) >= 1
-      end)
+      {:ok, chat} =
+        Chat.create_chat_with_message(
+          user.id,
+          "What is DeFi?",
+          %{},
+          "academy_qa"
+        )
+
+      assert chat.type == "academy_qa"
+      # Verify that the chat was created correctly
+      chat_with_messages = Chat.get_chat_with_messages(chat.id)
+      assert length(chat_with_messages.chat_messages) >= 1
     end
 
     test "academy_qa chat handles API errors gracefully", %{conn: conn, user: user} do
       # Mock API error response
       http_response = %HTTPoison.Response{status_code: 500, body: ""}
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.post/4, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, chat} =
-          Chat.create_chat_with_message(
-            user.id,
-            "What is cryptocurrency?",
-            %{},
-            "academy_qa"
-          )
+      Mimic.stub(HTTPoison, :post, fn _, _, _, _ -> {:ok, http_response} end)
 
-        mutation = """
-        mutation {
-          sendChatMessage(
-            chatId: "#{chat.id}"
-            content: "This should still work despite API error"
-          ) {
-            id
-            type
-            chatMessages {
-              content
-              role
-            }
+      {:ok, chat} =
+        Chat.create_chat_with_message(
+          user.id,
+          "What is cryptocurrency?",
+          %{},
+          "academy_qa"
+        )
+
+      mutation = """
+      mutation {
+        sendChatMessage(
+          chatId: "#{chat.id}"
+          content: "This should still work despite API error"
+        ) {
+          id
+          type
+          chatMessages {
+            content
+            role
           }
         }
-        """
+      }
+      """
 
-        # The mutation should still succeed even if AI response fails
-        result = execute_mutation_with_success(mutation, "sendChatMessage", conn)
-        assert result["type"] == "ACADEMY_QA"
+      # The mutation should still succeed even if AI response fails
+      result = execute_mutation_with_success(mutation, "sendChatMessage", conn)
+      assert result["type"] == "ACADEMY_QA"
 
-        # The user message should still be stored
-        user_messages = Enum.filter(result["chatMessages"], &(&1["role"] == "USER"))
+      # The user message should still be stored
+      user_messages = Enum.filter(result["chatMessages"], &(&1["role"] == "USER"))
 
-        new_message =
-          Enum.find(user_messages, &(&1["content"] == "This should still work despite API error"))
+      new_message =
+        Enum.find(user_messages, &(&1["content"] == "This should still work despite API error"))
 
-        assert new_message != nil
-      end)
+      assert new_message != nil
     end
 
     test "supports creating academy_qa chat type through GraphQL", %{conn: conn, user: user} do
@@ -923,5 +895,27 @@ defmodule SanbaseWeb.Graphql.ChatApiTest do
     |> json_response(200)
     |> Map.get("errors")
     |> hd()
+  end
+
+  # Move a chat's updated_at `seconds` into the past. Timestamps have second
+  # precision, so this orders chats without sleeping between writes.
+  defp backdate_chat(chat_id, seconds) do
+    updated_at =
+      NaiveDateTime.utc_now() |> NaiveDateTime.add(-seconds) |> NaiveDateTime.truncate(:second)
+
+    {1, _} =
+      Sanbase.Repo.update_all(from(c in Sanbase.Chat.Chat, where: c.id == ^chat_id),
+        set: [updated_at: updated_at]
+      )
+
+    :ok
+  end
+
+  defp stub_academy_answer(_context) do
+    Mimic.stub(Sanbase.AI.AcademyAIService, :generate_local_response, fn _, _, _, _ ->
+      {:ok, %{answer: "Mocked Academy answer", sources: [], suggestions: []}}
+    end)
+
+    :ok
   end
 end

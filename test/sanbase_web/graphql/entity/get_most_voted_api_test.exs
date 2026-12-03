@@ -5,7 +5,7 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
   import Sanbase.Factory
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
 
@@ -18,8 +18,8 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
     insight2 = insert(:published_post)
     _insight_without_votes = insert(:published_post)
 
-    for _ <- 1..10, do: vote(conn, "insightId", insight1.id)
-    for _ <- 1..5, do: vote(conn, "insightId", insight2.id)
+    for _ <- 1..10, do: vote_with_api(conn, "insightId", insight1.id)
+    for _ <- 1..5, do: vote_with_api(conn, "insightId", insight2.id)
 
     result = get_most_voted(conn, :insight)
     data = result["data"]
@@ -569,7 +569,22 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
     created_trigger
   end
 
+  # Votes the way the vote mutation does (Sanbase.Vote.create/1), without the
+  # HTTP request: the tests below cast up to 20 votes per entity. The first test
+  # votes through the API (vote_with_api/3).
   defp vote(conn, entity_key, entity_id) do
+    %{context: %{auth: %{current_user: user}}} = conn.private.absinthe
+
+    entity_field =
+      case entity_key do
+        "insightId" -> :post_id
+        key -> key |> Macro.underscore() |> String.to_existing_atom()
+      end
+
+    {:ok, _} = Sanbase.Vote.create(%{entity_field => entity_id, user_id: user.id})
+  end
+
+  defp vote_with_api(conn, entity_key, entity_id) do
     mutation = """
     mutation {
       vote(#{entity_key}: #{entity_id}) {

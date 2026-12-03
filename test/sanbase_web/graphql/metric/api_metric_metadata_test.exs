@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ApiMetricMetadataTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -101,9 +101,9 @@ defmodule SanbaseWeb.Graphql.ApiMetricMetadataTest do
   test "availableGroupSlugs returns the group slugs, availableSlugs only the projects", %{
     conn: conn
   } do
-    insert(:random_project, slug: "santiment")
+    %{slug: slug} = insert(:random_project, slug: unique_str("santiment"))
 
-    rows = [["total_market"], ["crypto_market"], ["santiment"], ["not-a-project"]]
+    rows = [["total_market"], ["crypto_market"], [slug], ["not-a-project"]]
 
     result =
       Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
@@ -125,7 +125,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricMetadataTest do
         |> get_in(["data", "getMetric", "metadata"])
       end)
 
-    assert result["availableSlugs"] == ["santiment"]
+    assert result["availableSlugs"] == [slug]
     assert Enum.sort(result["availableGroupSlugs"]) == ["crypto_market", "total_market"]
   end
 
@@ -138,12 +138,15 @@ defmodule SanbaseWeb.Graphql.ApiMetricMetadataTest do
         :founders in selectors
       end)
 
-    insert(:project, %{name: "Ethereum", ticker: "ETH", slug: "ethereum"})
-    insert(:project, %{name: "Bitcoin", ticker: "BTC", slug: "bitcoin"})
+    %{slug: eth} =
+      insert(:project, %{name: "Ethereum", ticker: "ETH", slug: unique_str("ethereum")})
+
+    %{slug: btc} =
+      insert(:project, %{name: "Bitcoin", ticker: "BTC", slug: unique_str("bitcoin")})
 
     rows = [
-      ["Vitalik Buterin", "ethereum"],
-      ["Satoshi Nakamoto", "bitcoin"]
+      ["Vitalik Buterin", eth],
+      ["Satoshi Nakamoto", btc]
     ]
 
     query = fn metric ->
@@ -193,11 +196,13 @@ defmodule SanbaseWeb.Graphql.ApiMetricMetadataTest do
       end)
       |> hd()
 
-    insert(:project, %{name: "Ethereum", ticker: "ETH", slug: "ethereum"})
-    insert(:project, %{name: "Bitcoin", ticker: "BTC", slug: "bitcoin"})
+    insert(:project, %{name: "Ethereum", ticker: "ETH", slug: unique_str("ethereum")})
+
+    %{slug: btc} =
+      insert(:project, %{name: "Bitcoin", ticker: "BTC", slug: unique_str("bitcoin")})
 
     rows = [
-      ["Satoshi Nakamoto", "bitcoin"]
+      ["Satoshi Nakamoto", btc]
     ]
 
     query =
@@ -205,7 +210,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricMetadataTest do
       {
         getMetric(metric: "#{metric_with_founders}"){
           metadata{
-            availableFounders(slug: "bitcoin"){ name project{ name } }
+            availableFounders(slug: "#{btc}"){ name project{ name } }
           }
         }
       }

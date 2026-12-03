@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.PublicUserRolesNotLoadedTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -7,7 +7,7 @@ defmodule SanbaseWeb.Graphql.PublicUserRolesNotLoadedTest do
   setup do
     user = insert(:user)
     moderator = insert(:user)
-    role = insert(:role_san_moderator)
+    role = role(:san_moderator)
     {:ok, _} = Sanbase.Accounts.UserRole.create(moderator.id, role.id)
 
     insert(:query, %{user: user, is_public: true, name: "Public query 1"})

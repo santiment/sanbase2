@@ -18,6 +18,22 @@ defmodule Sanbase.Accounts.Role do
   @admin_panel_editor_role_id 10
   @admin_panel_owner_role_id 11
 
+  # Every role, with the ids and names the migrations insert. A new role goes
+  # both here and in its migration.
+  @roles [
+    {@san_team_role_id, "Santiment Team Member"},
+    {@san_family_role_id, "Santiment Family Member"},
+    {@san_moderator_role_id, "Santiment Moderator"},
+    {@registry_viewer_role_id, "Metric Registry Viewer"},
+    {@registry_change_suggester_role_id, "Metric Registry Change Suggester"},
+    {@registry_change_approver_role_id, "Metric Registry Change Approver"},
+    {@registry_deployer_role_id, "Metric Registry Deployer"},
+    {@registry_owner_role_id, "Metric Registry Owner"},
+    {@admin_panel_viewer_role_id, "Admin Panel Viewer"},
+    {@admin_panel_editor_role_id, "Admin Panel Editor"},
+    {@admin_panel_owner_role_id, "Admin Panel Owner"}
+  ]
+
   schema "roles" do
     field(:name, :string)
   end
@@ -26,6 +42,13 @@ defmodule Sanbase.Accounts.Role do
     role
     |> cast(attrs, [:name])
   end
+
+  @doc ~s"""
+  All roles, with the ids and names the migrations insert. The test database is
+  loaded from structure.sql, which has no rows, so the test seeds insert these.
+  """
+  @spec all() :: [%__MODULE__{}]
+  def all(), do: for({id, name} <- @roles, do: %__MODULE__{id: id, name: name})
 
   def san_team_role_id(), do: @san_team_role_id
   def san_family_role_id(), do: @san_family_role_id

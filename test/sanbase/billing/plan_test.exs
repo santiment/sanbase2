@@ -1,8 +1,6 @@
 defmodule Sanbase.Billing.PlanTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
-
   alias Sanbase.Billing.{Plan, Product}
   alias Sanbase.Billing.TestSeed
   alias Sanbase.Repo
@@ -29,13 +27,14 @@ defmodule Sanbase.Billing.PlanTest do
     end
 
     test "with plan without stripe_id - creates plan in stripe and updates local plan", context do
-      with_mock StripeApi,
-        create_plan: fn _ -> StripeApiTestResponse.create_plan_resp() end do
-        product_api = context.product_api
-        product_api |> Product.changeset(%{stripe_id: "stripe_id"}) |> Repo.update!()
-        {:ok, plan} = Plan.maybe_create_plan_in_stripe(context.plans.plan_pro)
-        assert plan.stripe_id != nil
-      end
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [], [create_plan: fn _ -> StripeApiTestResponse.create_plan_resp() end]}
+      ])
+
+      product_api = context.product_api
+      product_api |> Product.changeset(%{stripe_id: "stripe_id"}) |> Repo.update!()
+      {:ok, plan} = Plan.maybe_create_plan_in_stripe(context.plans.plan_pro)
+      assert plan.stripe_id != nil
     end
   end
 

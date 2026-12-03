@@ -6,7 +6,6 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
 
   alias Sanbase.Accounts.Apikey
   alias Sanbase.Billing.Plan.StandardAccessChecker
-  alias Sanbase.Metric
   alias Sanbase.SocialData.TrendingWords
 
   @mask_env "MASK_FIRST_3_WORDS_FREE_USER"
@@ -43,61 +42,61 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
     test "no word, summary or document is masked", context do
       {from, to} = from_to(1, 0)
 
-      Sanbase.Mock.prepare_mock2(
-        &TrendingWords.get_trending_words/6,
+      Mimic.stub(TrendingWords, :get_trending_words, fn _, _, _, _, _, _ ->
         {:ok, trending_words_response(from)}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        top_words = get_top_words(context.conn, from, to)
-
-        assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
-
-        for word <- top_words do
-          assert word["summary"] == "#{word["word"]} summary"
-          assert word["bullishSummary"] == "#{word["word"]} bullish summary"
-          assert word["bearishSummary"] == "#{word["word"]} bearish summary"
-          assert word["summaries"] == [%{"summary" => "#{word["word"]} summary"}]
-          refute inspect(word) =~ "***"
-        end
-
-        assert [%{"word" => "word1", "topDocuments" => [document]} | _] = top_words
-        assert %{"text" => "word1 document", "screenName" => "santiment"} = document
       end)
+
+      Mimic.stub(Req, :get, fn _, _ ->
+        documents_response()
+      end)
+
+      top_words = get_top_words(context.conn, from, to)
+
+      assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
+
+      for word <- top_words do
+        assert word["summary"] == "#{word["word"]} summary"
+        assert word["bullishSummary"] == "#{word["word"]} bullish summary"
+        assert word["bearishSummary"] == "#{word["word"]} bearish summary"
+        assert word["summaries"] == [%{"summary" => "#{word["word"]} summary"}]
+        refute inspect(word) =~ "***"
+      end
+
+      assert [%{"word" => "word1", "topDocuments" => [document]} | _] = top_words
+      assert %{"text" => "word1 document", "screenName" => "santiment"} = document
     end
 
     test "is not masked when a FREE user made the same request first", context do
       {from, to} = from_to(1, 0)
 
-      Sanbase.Mock.prepare_mock2(
-        &TrendingWords.get_trending_words/6,
+      Mimic.stub(TrendingWords, :get_trending_words, fn _, _, _, _, _, _ ->
         {:ok, trending_words_response(from)}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, documents_response())
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        free_top_words = get_top_words(context.free_conn, from, to)
-        assert Enum.map(free_top_words, & &1["word"]) == ["***", "***", "***", "word4"]
-
-        top_words = get_top_words(context.conn, from, to)
-        assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
       end)
+
+      Mimic.stub(Req, :get, fn _, _ ->
+        documents_response()
+      end)
+
+      free_top_words = get_top_words(context.free_conn, from, to)
+      assert Enum.map(free_top_words, & &1["word"]) == ["***", "***", "***", "word4"]
+
+      top_words = get_top_words(context.conn, from, to)
+      assert Enum.map(top_words, & &1["word"]) == ["word1", "word2", "word3", "word4"]
     end
 
     test "trending stories are not masked when a FREE user made the same request first",
          context do
       {from, to} = from_to(1, 0)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.SocialData.TrendingStories.get_trending_stories/5,
+      Mimic.stub(Sanbase.SocialData.TrendingStories, :get_trending_stories, fn _, _, _, _, _ ->
         {:ok, trending_stories_response(from)}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        free_titles = get_top_story_titles(context.free_conn, from, to)
-        assert free_titles == ["***", "***", "***", "story4"]
-
-        titles = get_top_story_titles(context.conn, from, to)
-        assert titles == ["story1", "story2", "story3", "story4"]
       end)
+
+      free_titles = get_top_story_titles(context.free_conn, from, to)
+      assert free_titles == ["***", "***", "***", "story4"]
+
+      titles = get_top_story_titles(context.conn, from, to)
+      assert titles == ["story1", "story2", "story3", "story4"]
     end
 
     test "realtime data and 2 years of history are passed through unchanged", context do
@@ -172,26 +171,25 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
       selector = extend_selector_with_required_fields(metric, %{slug: context.project.slug})
       test_pid = self()
 
-      Sanbase.Mock.prepare_mock(Metric, :timeseries_data, fn
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn
         ^metric, _selector, from, to, _interval, _opts ->
           send(test_pid, {:timeseries_data_called, from, to})
           {:ok, [%{datetime: from, value: 1.0}, %{datetime: to, value: 2.0}]}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result =
-          context.conn
-          |> post("/graphql", query_skeleton(metric_query(metric, selector, from, to)))
-          |> json_response(200)
 
-        refute Map.has_key?(result, "errors")
+      result =
+        context.conn
+        |> post("/graphql", query_skeleton(metric_query(metric, selector, from, to)))
+        |> json_response(200)
 
-        assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
-                 %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0},
-                 %{"datetime" => DateTime.to_iso8601(to), "value" => 2.0}
-               ]
+      refute Map.has_key?(result, "errors")
 
-        assert_received {:timeseries_data_called, ^from, ^to}
-      end)
+      assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
+               %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0},
+               %{"datetime" => DateTime.to_iso8601(to), "value" => 2.0}
+             ]
+
+      assert_received {:timeseries_data_called, ^from, ^to}
     end
   end
 
@@ -232,38 +230,37 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
 
         test_pid = self()
 
-        Sanbase.Mock.prepare_mock(Metric, :timeseries_data, fn
+        Mimic.stub(Sanbase.Metric, :timeseries_data, fn
           ^metric, _selector, from, to, _interval, _opts ->
             send(test_pid, {:timeseries_data_called, from, to})
             {:ok, [%{datetime: from, value: 1.0}]}
         end)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          # A different `from` per plan, so no request is answered from the cache
-          for {{plan, conn}, index} <- Enum.with_index(context.business_jwt_conns) do
-            {from, to} = from_to(5 * 365 + index, 0)
-            query = metric_query(metric, context.selector, from, to)
 
-            result =
-              conn
-              |> post("/graphql", query_skeleton(query))
-              |> json_response(200)
-
-            refute Map.has_key?(result, "errors"), plan
-            assert_received {:timeseries_data_called, ^from, ^to}, plan
-          end
-
-          {from, to} = from_to(5 * 365 + 10, 0)
+        # A different `from` per plan, so no request is answered from the cache
+        for {{plan, conn}, index} <- Enum.with_index(context.business_jwt_conns) do
+          {from, to} = from_to(5 * 365 + index, 0)
           query = metric_query(metric, context.selector, from, to)
 
-          error =
-            context.free_jwt_conn
+          result =
+            conn
             |> post("/graphql", query_skeleton(query))
             |> json_response(200)
-            |> get_in(["errors", Access.at(0), "message"])
 
-          assert error =~ "is not accessible with the currently used SANBASE FREE subscription"
-          refute_received {:timeseries_data_called, _, _}
-        end)
+          refute Map.has_key?(result, "errors"), plan
+          assert_received {:timeseries_data_called, ^from, ^to}, plan
+        end
+
+        {from, to} = from_to(5 * 365 + 10, 0)
+        query = metric_query(metric, context.selector, from, to)
+
+        error =
+          context.free_jwt_conn
+          |> post("/graphql", query_skeleton(query))
+          |> json_response(200)
+          |> get_in(["errors", Access.at(0), "message"])
+
+        assert error =~ "is not accessible with the currently used SANBASE FREE subscription"
+        refute_received {:timeseries_data_called, _, _}
       end)
     end
   end
@@ -300,31 +297,29 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
         {from, to} = from_to(5 * 365, 0)
         query = metric_query(metric, context.selector, from, to)
 
-        Sanbase.Mock.prepare_mock2(
-          &Metric.timeseries_data/6,
+        Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ ->
           {:ok, [%{datetime: from, value: 1.0}]}
-        )
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          error =
-            context.business_pro_jwt_conn
-            |> post("/graphql", query_skeleton(query))
-            |> json_response(200)
-            |> get_in(["errors", Access.at(0), "message"])
-
-          assert error =~
-                   "is not accessible with the currently used SANAPI BUSINESS_PRO subscription"
-
-          result =
-            context.business_max_jwt_conn
-            |> post("/graphql", query_skeleton(query))
-            |> json_response(200)
-
-          refute Map.has_key?(result, "errors")
-
-          assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
-                   %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0}
-                 ]
         end)
+
+        error =
+          context.business_pro_jwt_conn
+          |> post("/graphql", query_skeleton(query))
+          |> json_response(200)
+          |> get_in(["errors", Access.at(0), "message"])
+
+        assert error =~
+                 "is not accessible with the currently used SANAPI BUSINESS_PRO subscription"
+
+        result =
+          context.business_max_jwt_conn
+          |> post("/graphql", query_skeleton(query))
+          |> json_response(200)
+
+        refute Map.has_key?(result, "errors")
+
+        assert get_in(result, ["data", "getMetric", "timeseriesData"]) == [
+                 %{"datetime" => DateTime.to_iso8601(from), "value" => 1.0}
+               ]
       end)
     end
   end
@@ -346,12 +341,16 @@ defmodule SanbaseWeb.Graphql.Billing.BusinessProApiAccessTest do
   defp capture_trending_words_calls(fun) do
     test_pid = self()
 
-    Sanbase.Mock.prepare_mock(TrendingWords, :get_trending_words, fn
-      from, to, _interval, _size, _source, _filter ->
-        send(test_pid, {:trending_words_called, from, to})
-        {:ok, %{}}
-    end)
-    |> Sanbase.Mock.run_with_mocks(fun)
+    get_trending_words = fn from, to, _interval, _size, _source, _filter ->
+      send(test_pid, {:trending_words_called, from, to})
+      {:ok, %{}}
+    end
+
+    # Scoped like the meck block it replaces: the stub ends when `fun` returns
+    Sanbase.MimicHelpers.with_stubs(
+      [{TrendingWords, [], [get_trending_words: get_trending_words]}],
+      fun
+    )
 
     collect_trending_words_calls([])
   end

@@ -1,5 +1,5 @@
 defmodule Sanbase.SocialData.TrendingWordsTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 

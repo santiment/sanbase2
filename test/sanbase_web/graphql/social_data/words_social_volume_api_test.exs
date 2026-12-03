@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -33,7 +33,7 @@ defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
 
     resp = %HTTPoison.Response{status_code: 200, body: body}
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :post, fn _url, body, _headers, _options ->
+    Mimic.stub(HTTPoison, :post, fn _url, body, _headers, _options ->
       search_texts =
         body
         |> Jason.decode!()
@@ -44,53 +44,52 @@ defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
 
       {:ok, resp}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        wordsSocialVolume(
-          selector: { words: ["eth OR nft OR 43,400", "btc"] }
-          from: "2024-09-28T00:00:00Z"
-          to: "2024-09-30T00:00:00Z"
-          interval: "1d"
-          treatWordAsLuceneQuery: true
-        ){
-          word
-          timeseriesData{
-            datetime
-            mentionsCount
-          }
+
+    query = """
+    {
+      wordsSocialVolume(
+        selector: { words: ["eth OR nft OR 43,400", "btc"] }
+        from: "2024-09-28T00:00:00Z"
+        to: "2024-09-30T00:00:00Z"
+        interval: "1d"
+        treatWordAsLuceneQuery: true
+      ){
+        word
+        timeseriesData{
+          datetime
+          mentionsCount
         }
       }
-      """
+    }
+    """
 
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton(query))
-        |> json_response(200)
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(200)
 
-      assert result == %{
-               "data" => %{
-                 "wordsSocialVolume" => [
-                   %{
-                     "timeseriesData" => [
-                       %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 373},
-                       %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 487},
-                       %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 323}
-                     ],
-                     "word" => "btc"
-                   },
-                   %{
-                     "timeseriesData" => [
-                       %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 1681},
-                       %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 3246},
-                       %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 1577}
-                     ],
-                     "word" => "eth OR nft OR 43,400"
-                   }
-                 ]
-               }
+    assert result == %{
+             "data" => %{
+               "wordsSocialVolume" => [
+                 %{
+                   "timeseriesData" => [
+                     %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 373},
+                     %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 487},
+                     %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 323}
+                   ],
+                   "word" => "btc"
+                 },
+                 %{
+                   "timeseriesData" => [
+                     %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 1681},
+                     %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 3246},
+                     %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 1577}
+                   ],
+                   "word" => "eth OR nft OR 43,400"
+                 }
+               ]
              }
-    end)
+           }
   end
 
   test "successfully fetch words social volume - treatWordAsLuceneQuery: true", context do
@@ -115,7 +114,7 @@ defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
 
     resp = %HTTPoison.Response{status_code: 200, body: body}
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :post, fn _url, body, _headers, _options ->
+    Mimic.stub(HTTPoison, :post, fn _url, body, _headers, _options ->
       search_texts =
         body
         |> Jason.decode!()
@@ -126,52 +125,51 @@ defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
 
       {:ok, resp}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        wordsSocialVolume(
-          selector: { words: ["eth OR nft", "BTC"] }
-          from: "2024-09-28T00:00:00Z"
-          to: "2024-09-30T00:00:00Z"
-          interval: "1d"
-          treatWordAsLuceneQuery: true
-        ){
-          word
-          timeseriesData{
-            datetime
-            mentionsCount
-          }
+
+    query = """
+    {
+      wordsSocialVolume(
+        selector: { words: ["eth OR nft", "BTC"] }
+        from: "2024-09-28T00:00:00Z"
+        to: "2024-09-30T00:00:00Z"
+        interval: "1d"
+        treatWordAsLuceneQuery: true
+      ){
+        word
+        timeseriesData{
+          datetime
+          mentionsCount
         }
       }
-      """
+    }
+    """
 
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton(query))
-        |> json_response(200)
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(200)
 
-      assert result == %{
-               "data" => %{
-                 "wordsSocialVolume" => [
-                   %{
-                     "timeseriesData" => [
-                       %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 373},
-                       %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 487},
-                       %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 323}
-                     ],
-                     "word" => "BTC"
-                   },
-                   %{
-                     "timeseriesData" => [
-                       %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 1681},
-                       %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 3246},
-                       %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 1577}
-                     ],
-                     "word" => "eth OR nft"
-                   }
-                 ]
-               }
+    assert result == %{
+             "data" => %{
+               "wordsSocialVolume" => [
+                 %{
+                   "timeseriesData" => [
+                     %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 373},
+                     %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 487},
+                     %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 323}
+                   ],
+                   "word" => "BTC"
+                 },
+                 %{
+                   "timeseriesData" => [
+                     %{"datetime" => "2024-09-28T00:00:00Z", "mentionsCount" => 1681},
+                     %{"datetime" => "2024-09-29T00:00:00Z", "mentionsCount" => 3246},
+                     %{"datetime" => "2024-09-30T00:00:00Z", "mentionsCount" => 1577}
+                   ],
+                   "word" => "eth OR nft"
+                 }
+               ]
              }
-    end)
+           }
   end
 end

@@ -1,7 +1,6 @@
 defmodule Sanbase.Billing.CreditPaymentsSyncTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Billing.CreditPayments.{CreditInvoice, Store, Sync, SyncRun}
@@ -66,10 +65,9 @@ defmodule Sanbase.Billing.CreditPaymentsSyncTest do
     test "records the run so the coverage is auditable" do
       admin = insert(:user)
 
-      {:ok, _} =
-        with_mocks [stripe_mock([invoice()], [adjustment()])] do
-          Sync.sync_range(Date.add(@today, -1), @today, triggered_by: admin.id)
-        end
+      Sanbase.MimicHelpers.stub_mocks([stripe_mock([invoice()], [adjustment()])])
+
+      {:ok, _} = Sync.sync_range(Date.add(@today, -1), @today, triggered_by: admin.id)
 
       assert [run] = SyncRun.recent()
       assert run.status == "completed"
@@ -79,11 +77,13 @@ defmodule Sanbase.Billing.CreditPaymentsSyncTest do
     end
 
     test "a failure is recorded instead of being swallowed" do
-      with_mock Sanbase.StripeApi, [:passthrough],
-        list_invoices: fn _params -> raise "stripe is down" end do
-        assert {:error, message} = Sync.sync_range(Date.add(@today, -1), @today)
-        assert message =~ "stripe is down"
-      end
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.StripeApi, [:passthrough],
+         [list_invoices: fn _params -> raise "stripe is down" end]}
+      ])
+
+      assert {:error, message} = Sync.sync_range(Date.add(@today, -1), @today)
+      assert message =~ "stripe is down"
 
       assert [run] = SyncRun.recent()
       assert run.status == "failed"
@@ -158,9 +158,9 @@ defmodule Sanbase.Billing.CreditPaymentsSyncTest do
   # ─── Helpers ─────────────────────────────────────────────────────────────
 
   defp sync(invoices, transactions) do
-    with_mocks [stripe_mock(invoices, transactions)] do
-      Sync.sync_range(Date.add(@today, -1), @today)
-    end
+    Sanbase.MimicHelpers.stub_mocks([stripe_mock(invoices, transactions)])
+
+    Sync.sync_range(Date.add(@today, -1), @today)
   end
 
   defp completed_run(from_date, to_date) do

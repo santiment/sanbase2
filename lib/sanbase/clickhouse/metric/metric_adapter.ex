@@ -485,11 +485,11 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
   defp has_weighted_age_implementation_mapset() do
     key = :metrics_mapset_with_weighted_age_implementation
 
-    case :persistent_term.get(key, nil) do
+    case term_get(key, nil) do
       nil ->
         case metrics_mapset_with_weighted_age_implementation() do
           {:ok, data} ->
-            :persistent_term.put(key, {data, DateTime.utc_now()})
+            term_put(key, {data, DateTime.utc_now()})
 
             data
 
@@ -504,7 +504,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
         if DateTime.diff(DateTime.utc_now(), added_at, :minute) > 60 do
           {:ok, data} = metrics_mapset_with_weighted_age_implementation()
 
-          :persistent_term.put(
+          term_put(
             key,
             {data, DateTime.utc_now()}
           )
@@ -514,6 +514,18 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
           data
         end
     end
+  end
+
+  # In the test build each async test computes its own set, so a stubbed
+  # ClickHouse answer in one test cannot leak into the others for 60 minutes.
+  # See Sanbase.TestCacheScope (test/support). Other builds use :persistent_term.
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp term_get(key, default), do: Sanbase.TestCacheScope.term_get(key, default)
+    defp term_put(key, value), do: Sanbase.TestCacheScope.term_put(key, value)
+  else
+    @compile {:inline, term_get: 2, term_put: 2}
+    defp term_get(key, default), do: :persistent_term.get(key, default)
+    defp term_put(key, value), do: :persistent_term.put(key, value)
   end
 
   defp metrics_mapset_with_weighted_age_implementation() do

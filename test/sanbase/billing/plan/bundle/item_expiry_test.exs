@@ -2,7 +2,6 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemExpiryTest do
   use Sanbase.DataCase, async: false
 
   import Ecto.Query
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.ApiCallLimit
@@ -92,37 +91,41 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemExpiryTest do
   test "leaves alone an item whose deadline has not arrived", %{subscription: subscription} do
     schedule_removal("social", subscription, DateTime.add(DateTime.utc_now(), 5, :day))
 
-    with_mock StripeApi, [:passthrough], delete_subscription_item: &record_delete/2 do
-      assert %{removed: 0, failed: 0} = ItemExpiry.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [delete_subscription_item: &record_delete/2]}
+    ])
 
-      assert deletes() == []
-      assert Enum.map(items(subscription), & &1.sku) == ["market", "social"]
-    end
+    assert %{removed: 0, failed: 0} = ItemExpiry.run()
+
+    assert deletes() == []
+    assert Enum.map(items(subscription), & &1.sku) == ["market", "social"]
   end
 
   test "removes an item whose deadline has passed", %{subscription: subscription} = context do
     schedule_removal("social", subscription, DateTime.add(DateTime.utc_now(), -1, :second))
 
-    with_mock StripeApi, [:passthrough], delete_subscription_item: &record_delete/2 do
-      assert %{removed: 1, failed: 0} = ItemExpiry.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [delete_subscription_item: &record_delete/2]}
+    ])
 
-      # Told Stripe, so the next invoice is smaller. No proration: the period the
-      # customer paid for was served in full.
-      assert [{"si_social", opts}] = deletes()
-      assert Keyword.get(opts, :proration_behavior) == "none"
+    assert %{removed: 1, failed: 0} = ItemExpiry.run()
 
-      assert Enum.map(items(subscription), & &1.sku) == ["market"]
+    # Told Stripe, so the next invoice is smaller. No proration: the period the
+    # customer paid for was served in full.
+    assert [{"si_social", opts}] = deletes()
+    assert Keyword.get(opts, :proration_behavior) == "none"
 
-      # And the entitlement no longer grants it.
-      reloaded = Subscription.by_id(subscription.id)
-      assert reloaded.bundle_entitlement.packages == ["market"]
+    assert Enum.map(items(subscription), & &1.sku) == ["market"]
 
-      refute "social_volume_total" in reloaded.bundle_entitlement.metric_access["accessible"]
+    # And the entitlement no longer grants it.
+    reloaded = Subscription.by_id(subscription.id)
+    assert reloaded.bundle_entitlement.packages == ["market"]
 
-      # The quota row is rewritten off the new entitlement rather than left stale.
-      acl = Repo.get_by(ApiCallLimit, user_id: context.user.id)
-      assert acl.resolved_api_call_limits["month"] > 0
-    end
+    refute "social_volume_total" in reloaded.bundle_entitlement.metric_access["accessible"]
+
+    # The quota row is rewritten off the new entitlement rather than left stale.
+    acl = Repo.get_by(ApiCallLimit, user_id: context.user.id)
+    assert acl.resolved_api_call_limits["month"] > 0
   end
 
   test "treats an item already gone from Stripe as removed", %{subscription: subscription} do
@@ -137,10 +140,12 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemExpiryTest do
        }}
     end
 
-    with_mock StripeApi, [:passthrough], delete_subscription_item: missing do
-      assert %{removed: 1, failed: 0} = ItemExpiry.run()
-      assert Enum.map(items(subscription), & &1.sku) == ["market"]
-    end
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [delete_subscription_item: missing]}
+    ])
+
+    assert %{removed: 1, failed: 0} = ItemExpiry.run()
+    assert Enum.map(items(subscription), & &1.sku) == ["market"]
   end
 
   test "keeps the row when Stripe refuses, so the next run retries",
@@ -151,18 +156,22 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemExpiryTest do
       {:error, %Stripe.Error{source: :stripe, code: :api_error, message: "boom"}}
     end
 
-    with_mock StripeApi, [:passthrough], delete_subscription_item: refuse do
-      assert %{removed: 0, failed: 1} = ItemExpiry.run()
-    end
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [delete_subscription_item: refuse]}
+    ])
+
+    assert %{removed: 0, failed: 1} = ItemExpiry.run()
 
     # Still there, still scheduled - nothing was silently dropped.
     social = Enum.find(items(subscription), &(&1.sku == "social"))
     assert social.remove_at != nil
 
-    with_mock StripeApi, [:passthrough], delete_subscription_item: &record_delete/2 do
-      assert %{removed: 1, failed: 0} = ItemExpiry.run()
-      assert Enum.map(items(subscription), & &1.sku) == ["market"]
-    end
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [delete_subscription_item: &record_delete/2]}
+    ])
+
+    assert %{removed: 1, failed: 0} = ItemExpiry.run()
+    assert Enum.map(items(subscription), & &1.sku) == ["market"]
   end
 
   test "an item that never reached Stripe is removed locally", %{subscription: subscription} do
@@ -176,12 +185,14 @@ defmodule Sanbase.Billing.Plan.Bundle.ItemExpiryTest do
       })
       |> Repo.update()
 
-    with_mock StripeApi, [:passthrough], delete_subscription_item: &record_delete/2 do
-      assert %{removed: 1, failed: 0} = ItemExpiry.run()
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [delete_subscription_item: &record_delete/2]}
+    ])
 
-      assert deletes() == []
-      assert Enum.map(items(subscription), & &1.sku) == ["market"]
-    end
+    assert %{removed: 1, failed: 0} = ItemExpiry.run()
+
+    assert deletes() == []
+    assert Enum.map(items(subscription), & &1.sku) == ["market"]
   end
 
   # --- helpers ---

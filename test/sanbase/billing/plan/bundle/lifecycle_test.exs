@@ -1,8 +1,7 @@
 defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Ecto.Query
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Accounts.Role
@@ -26,7 +25,7 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
   }
 
   setup context do
-    insert(:role_san_team)
+    role(:san_team)
     categorize_metrics()
     {:ok, _} = PackageSnapshot.publish(notes: "lifecycle test")
     {:ok, _} = Catalog.ensure_local_catalog()
@@ -82,20 +81,20 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
     end
 
     test "creates items and entitlement for team in legacy mode", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert Plan.type(sub.plan.name) == :bundle
-        assert sub.bundle_entitlement != nil
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        items = Item.by_subscription(sub.id)
-        assert Enum.map(items, & &1.sku) == ["market"]
+      assert Plan.type(sub.plan.name) == :bundle
+      assert sub.bundle_entitlement != nil
 
-        # The Stripe item id is stored as Stripe reported it, so the item can be
-        # addressed later.
-        assert Enum.map(items, & &1.stripe_item_id) == ["si_price_market_month"]
-      end
+      items = Item.by_subscription(sub.id)
+      assert Enum.map(items, & &1.sku) == ["market"]
+
+      # The Stripe item id is stored as Stripe reported it, so the item can be
+      # addressed later.
+      assert Enum.map(items, & &1.stripe_item_id) == ["si_price_market_month"]
     end
 
     test "auto-replaces BUSINESS_PRO after success", %{user: user} = context do
@@ -107,13 +106,13 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
           stripe_id: "sub_legacy_" <> Ecto.UUID.generate()
         )
 
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert Plan.type(sub.plan.name) == :bundle
-        assert Repo.reload!(legacy).status == :canceled
-        assert legacy.stripe_id in calls(:cancel_with_proration)
-      end
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+
+      assert Plan.type(sub.plan.name) == :bundle
+      assert Repo.reload!(legacy).status == :canceled
+      assert legacy.stripe_id in calls(:cancel_with_proration)
     end
 
     test "keeps BUSINESS_PRO when the bundle's first charge is declined",
@@ -131,25 +130,25 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       # `subscribe/2` looking exactly like a completed purchase - and cancelling
       # on that basis leaves the customer paying for neither plan while holding
       # a credit against a bundle that will never charge.
-      with_mocks stripe_mocks(subscription_status: "incomplete") do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks(subscription_status: "incomplete"))
 
-        assert sub.status == :incomplete
-        assert Repo.reload!(legacy).status == :active
-        assert calls(:cancel_with_proration) == []
-      end
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+
+      assert sub.status == :incomplete
+      assert Repo.reload!(legacy).status == :active
+      assert calls(:cancel_with_proration) == []
     end
 
     test "rejects a second bundle subscribe and leaves the first alone", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, first} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:error, "You already have an active SanAPI subscription on the new offering"} =
-                 Lifecycle.subscribe(user, packages: ["social"], interval: "month")
+      assert {:ok, first} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        assert Repo.reload!(first).status == :active
-        assert Enum.map(Item.by_subscription(first.id), & &1.sku) == ["market"]
-      end
+      assert {:error, "You already have an active SanAPI subscription on the new offering"} =
+               Lifecycle.subscribe(user, packages: ["social"], interval: "month")
+
+      assert Repo.reload!(first).status == :active
+      assert Enum.map(Item.by_subscription(first.id), & &1.sku) == ["market"]
     end
 
     test "refuses a concurrent purchase for the same user before any Stripe call",
@@ -157,31 +156,36 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       # The competing holder is a raw Postgrex connection: the sandbox hands every
       # process in this test the same session, and an advisory lock is re-entrant
       # within its session, so a second `Task` here would acquire it regardless.
-      with_mocks stripe_mocks() do
-        with_foreign_purchase_lock(user.id, fn ->
-          assert {:error, message} =
-                   Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-          assert message == Subscription.PurchaseLock.busy_message()
-          # The two Stripe calls the bundle flow makes, neither may happen.
-          assert_not_called(StripeApi.create_bundle_subscription(:_))
-          assert_not_called(StripeApi.attach_payment_method_to_customer(:_, :_))
-          assert calls(:create_bundle_subscription) == []
-        end)
+      with_foreign_purchase_lock(user.id, fn ->
+        assert {:error, message} =
+                 Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        assert Subscription |> where([s], s.user_id == ^user.id) |> Repo.all() == []
-      end
+        assert message == Subscription.PurchaseLock.busy_message()
+        # The two Stripe calls the bundle flow makes, neither may happen.
+        refute Sanbase.MimicHelpers.called?(StripeApi, :create_bundle_subscription, [:_])
+
+        refute Sanbase.MimicHelpers.called?(StripeApi, :attach_payment_method_to_customer, [
+                 :_,
+                 :_
+               ])
+
+        assert calls(:create_bundle_subscription) == []
+      end)
+
+      assert Subscription |> where([s], s.user_id == ^user.id) |> Repo.all() == []
     end
 
     test "a lock held for another user does not block the purchase", %{user: user} do
       other = insert(:user)
 
-      with_mocks stripe_mocks() do
-        with_foreign_purchase_lock(other.id, fn ->
-          assert {:ok, %Subscription{status: :active}} =
-                   Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-        end)
-      end
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+      with_foreign_purchase_lock(other.id, fn ->
+        assert {:ok, %Subscription{status: :active}} =
+                 Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      end)
     end
 
     test "rejects CUSTOM auto-replace", %{user: user} = context do
@@ -210,40 +214,40 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
     end
 
     test "rejects an unknown package before charging", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:error, message} =
-                 Lifecycle.subscribe(user, packages: ["not_a_package"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert message =~ "is not sellable"
-        assert calls(:create_bundle_subscription) == []
-      end
+      assert {:error, message} =
+               Lifecycle.subscribe(user, packages: ["not_a_package"], interval: "month")
+
+      assert message =~ "is not sellable"
+      assert calls(:create_bundle_subscription) == []
     end
 
     test "refuses to sell before a package snapshot is published", %{user: user} do
       Repo.delete_all(PackageSnapshot)
 
-      with_mocks stripe_mocks() do
-        assert {:error, message} =
-                 Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert message =~ "has not been published yet"
-        assert calls(:create_bundle_subscription) == []
-      end
+      assert {:error, message} =
+               Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+
+      assert message =~ "has not been published yet"
+      assert calls(:create_bundle_subscription) == []
     end
 
     test "rejects an expired coupon before charging", %{user: user} do
       insert_promo_code(user, "OLDCODE", DateTime.add(DateTime.utc_now(), -10, :day))
 
-      with_mocks stripe_mocks() do
-        assert {:error, "The coupon has expired."} =
-                 Lifecycle.subscribe(user,
-                   packages: ["market"],
-                   interval: "month",
-                   coupon: "OLDCODE"
-                 )
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert calls(:create_bundle_subscription) == []
-      end
+      assert {:error, "The coupon has expired."} =
+               Lifecycle.subscribe(user,
+                 packages: ["market"],
+                 interval: "month",
+                 coupon: "OLDCODE"
+               )
+
+      assert calls(:create_bundle_subscription) == []
     end
 
     test "reports a refused payment method instead of charging", %{user: user} do
@@ -256,37 +260,41 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
         message: "Your card was declined."
       }
 
-      with_mocks stripe_mocks(attach_payment_method_to_customer: {:error, declined}) do
-        assert {:error, ^declined} =
-                 Lifecycle.subscribe(user,
-                   packages: ["market"],
-                   interval: "month",
-                   payment_method_id: "pm_declined"
-                 )
+      Sanbase.MimicHelpers.stub_mocks(
+        stripe_mocks(attach_payment_method_to_customer: {:error, declined})
+      )
 
-        assert calls(:attach_payment_method_to_customer) == ["pm_declined"]
-        assert calls(:create_bundle_subscription) == []
-      end
+      assert {:error, ^declined} =
+               Lifecycle.subscribe(user,
+                 packages: ["market"],
+                 interval: "month",
+                 payment_method_id: "pm_declined"
+               )
+
+      assert calls(:attach_payment_method_to_customer) == ["pm_declined"]
+      assert calls(:create_bundle_subscription) == []
     end
 
     test "attaches the given payment method before the subscription is charged", %{user: user} do
       # The subscription is created `off_session`, so the payment method has to be
       # attached and made the customer's default first or the first invoice has
       # nothing to charge.
-      with_mocks stripe_mocks(attach_payment_method_to_customer: {:ok, user}) do
-        assert {:ok, _sub} =
-                 Lifecycle.subscribe(user,
-                   packages: ["market"],
-                   interval: "month",
-                   payment_method_id: "pm_card_visa"
-                 )
+      Sanbase.MimicHelpers.stub_mocks(
+        stripe_mocks(attach_payment_method_to_customer: {:ok, user})
+      )
 
-        assert calls(:attach_payment_method_to_customer) == ["pm_card_visa"]
+      assert {:ok, _sub} =
+               Lifecycle.subscribe(user,
+                 packages: ["market"],
+                 interval: "month",
+                 payment_method_id: "pm_card_visa"
+               )
 
-        assert calls(:order) == [:attach_payment_method_to_customer, :create_bundle_subscription]
+      assert calls(:attach_payment_method_to_customer) == ["pm_card_visa"]
 
-        assert [%{customer: "cus_" <> _}] = calls(:create_bundle_subscription)
-      end
+      assert calls(:order) == [:attach_payment_method_to_customer, :create_bundle_subscription]
+
+      assert [%{customer: "cus_" <> _}] = calls(:create_bundle_subscription)
     end
 
     test "asks Stripe to create nothing at all if the first invoice cannot be paid",
@@ -302,23 +310,23 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       declined =
         {:error, %Stripe.Error{source: :stripe, code: :card_declined, message: "declined"}}
 
-      with_mocks stripe_mocks(create_bundle_subscription: declined) do
-        assert ^declined = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks(create_bundle_subscription: declined))
 
-        # Without `error_if_incomplete` this same decline comes back as
-        # `{:ok, subscription}` with status `incomplete`, indistinguishable from a
-        # sale, and Stripe keeps its open invoice around to retry.
-        assert [%{payment_behavior: "error_if_incomplete"}] = calls(:create_bundle_subscription)
+      assert ^declined = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        # Nothing was bought: no bundle row was written, and the plan the customer
-        # is still paying for is untouched.
-        subscription_ids =
-          from(s in Subscription, where: s.user_id == ^user.id, select: s.id) |> Repo.all()
+      # Without `error_if_incomplete` this same decline comes back as
+      # `{:ok, subscription}` with status `incomplete`, indistinguishable from a
+      # sale, and Stripe keeps its open invoice around to retry.
+      assert [%{payment_behavior: "error_if_incomplete"}] = calls(:create_bundle_subscription)
 
-        assert subscription_ids == [legacy.id]
-        assert Repo.reload!(legacy).status == :active
-        assert calls(:cancel_with_proration) == []
-      end
+      # Nothing was bought: no bundle row was written, and the plan the customer
+      # is still paying for is untouched.
+      subscription_ids =
+        from(s in Subscription, where: s.user_id == ^user.id, select: s.id) |> Repo.all()
+
+      assert subscription_ids == [legacy.id]
+      assert Repo.reload!(legacy).status == :active
+      assert calls(:cancel_with_proration) == []
     end
 
     test "cancels the Stripe subscription when the items cannot be stored", %{user: user} do
@@ -326,15 +334,15 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       # and only then does the item fail to validate.
       insert_unsellable_looking_price("bogus_package", "month")
 
-      with_mocks stripe_mocks() do
-        assert {:error, _reason} =
-                 Lifecycle.subscribe(user, packages: ["bogus_package"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        # Charged, then cancelled again rather than left charging for a
-        # subscription that grants nothing.
-        assert [stripe_id] = calls(:cancel_with_proration)
-        assert %Subscription{status: :canceled} = Subscription.by_stripe_id(stripe_id)
-      end
+      assert {:error, _reason} =
+               Lifecycle.subscribe(user, packages: ["bogus_package"], interval: "month")
+
+      # Charged, then cancelled again rather than left charging for a
+      # subscription that grants nothing.
+      assert [stripe_id] = calls(:cancel_with_proration)
+      assert %Subscription{status: :canceled} = Subscription.by_stripe_id(stripe_id)
     end
   end
 
@@ -345,91 +353,93 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
     end
 
     test "add_item stores the Stripe item id it was given", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-        assert {:ok, sub} = Lifecycle.add_item(user, sub.id, "social")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        items = Item.by_subscription(sub.id)
-        assert Enum.sort(Enum.map(items, & &1.sku)) == ["market", "social"]
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      assert {:ok, sub} = Lifecycle.add_item(user, sub.id, "social")
 
-        social = Enum.find(items, &(&1.sku == "social"))
-        assert social.stripe_item_id == "si_price_social_month"
-      end
+      items = Item.by_subscription(sub.id)
+      assert Enum.sort(Enum.map(items, & &1.sku)) == ["market", "social"]
+
+      social = Enum.find(items, &(&1.sku == "social"))
+      assert social.stripe_item_id == "si_price_social_month"
     end
 
     test "add_item refuses a SKU that is already there, and does not call Stripe twice",
          %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-        assert {:ok, _} = Lifecycle.add_item(user, sub.id, "social")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:error, message} = Lifecycle.add_item(user, sub.id, "social")
-        assert message =~ "already on this subscription"
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      assert {:ok, _} = Lifecycle.add_item(user, sub.id, "social")
 
-        assert length(calls(:create_subscription_item)) == 1
-      end
+      assert {:error, message} = Lifecycle.add_item(user, sub.id, "social")
+      assert message =~ "already on this subscription"
+
+      assert length(calls(:create_subscription_item)) == 1
     end
 
     test "add_item leaves nothing behind when Stripe refuses", %{user: user} do
-      with_mocks stripe_mocks(create_subscription_item: {:error, :card_declined}) do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(
+        stripe_mocks(create_subscription_item: {:error, :card_declined})
+      )
 
-        assert {:error, :card_declined} = Lifecycle.add_item(user, sub.id, "social")
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        # The claim was rolled back, so the customer can try again.
-        assert Enum.map(Item.by_subscription(sub.id), & &1.sku) == ["market"]
-      end
+      assert {:error, :card_declined} = Lifecycle.add_item(user, sub.id, "social")
+
+      # The claim was rolled back, so the customer can try again.
+      assert Enum.map(Item.by_subscription(sub.id), & &1.sku) == ["market"]
     end
 
     test "remove_item schedules the removal and changes nothing yet", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-        assert {:ok, sub} = Lifecycle.add_item(user, sub.id, "social")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, sub} = Lifecycle.remove_item(user, sub.id, "social")
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      assert {:ok, sub} = Lifecycle.add_item(user, sub.id, "social")
 
-        social = Enum.find(Item.by_subscription(sub.id), &(&1.sku == "social"))
-        assert social.remove_at == DateTime.truncate(sub.current_period_end, :second)
+      assert {:ok, sub} = Lifecycle.remove_item(user, sub.id, "social")
 
-        # Paid for, so still owned: the entitlement keeps the package and Stripe has
-        # not been asked to drop the item yet.
-        assert Enum.sort(sub.bundle_entitlement.packages) == ["market", "social"]
-        assert calls(:delete_subscription_item) == []
-      end
+      social = Enum.find(Item.by_subscription(sub.id), &(&1.sku == "social"))
+      assert social.remove_at == DateTime.truncate(sub.current_period_end, :second)
+
+      # Paid for, so still owned: the entitlement keeps the package and Stripe has
+      # not been asked to drop the item yet.
+      assert Enum.sort(sub.bundle_entitlement.packages) == ["market", "social"]
+      assert calls(:delete_subscription_item) == []
     end
 
     test "remove_item refuses the last package", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:error, message} = Lifecycle.remove_item(user, sub.id, "market")
-        assert message =~ "Cannot remove the last package"
-      end
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+
+      assert {:error, message} = Lifecycle.remove_item(user, sub.id, "market")
+      assert message =~ "Cannot remove the last package"
     end
 
     test "remove_item refuses the second-to-last package once the other is going",
          %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
 
-        assert {:error, message} = Lifecycle.remove_item(user, sub.id, "market")
-        assert message =~ "Cannot remove the last package"
-      end
+      assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+
+      assert {:error, message} = Lifecycle.remove_item(user, sub.id, "market")
+      assert message =~ "Cannot remove the last package"
     end
 
     test "remove_item refuses an item already scheduled for removal", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
 
-        assert {:error, message} = Lifecycle.remove_item(user, sub.id, "social")
-        assert message =~ "already scheduled for removal"
-      end
+      assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+
+      assert {:error, message} = Lifecycle.remove_item(user, sub.id, "social")
+      assert message =~ "already scheduled for removal"
     end
   end
 
@@ -440,58 +450,58 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
     end
 
     test "moves the plan and re-prices the items by id", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-        assert sub.plan.interval == "month"
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, switched} = Lifecycle.switch_interval(user, sub.id)
-        assert switched.plan.interval == "year"
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      assert sub.plan.interval == "month"
 
-        assert [%{items: [item], proration_behavior: "create_prorations"}] =
-                 calls(:update_subscription)
+      assert {:ok, switched} = Lifecycle.switch_interval(user, sub.id)
+      assert switched.plan.interval == "year"
 
-        assert item == %{id: "si_price_market_month", price: "price_market_year"}
+      assert [%{items: [item], proration_behavior: "create_prorations"}] =
+               calls(:update_subscription)
 
-        assert Enum.map(Item.by_subscription(sub.id), & &1.stripe_item_id) ==
-                 ["si_price_market_year"]
-      end
+      assert item == %{id: "si_price_market_month", price: "price_market_year"}
+
+      assert Enum.map(Item.by_subscription(sub.id), & &1.stripe_item_id) ==
+               ["si_price_market_year"]
     end
 
     test "switching twice never asks Stripe to add items alongside the old ones",
          %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, _} = Lifecycle.switch_interval(user, sub.id)
-        assert {:ok, back} = Lifecycle.switch_interval(user, sub.id)
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        assert back.plan.interval == "month"
+      assert {:ok, _} = Lifecycle.switch_interval(user, sub.id)
+      assert {:ok, back} = Lifecycle.switch_interval(user, sub.id)
 
-        # Every item in every request carries an id. An entry without one is an
-        # instruction to Stripe to add another item and bill for both.
-        for %{items: items} <- calls(:update_subscription), item <- items do
-          assert Map.has_key?(item, :id)
-        end
+      assert back.plan.interval == "month"
+
+      # Every item in every request carries an id. An entry without one is an
+      # instruction to Stripe to add another item and bill for both.
+      for %{items: items} <- calls(:update_subscription), item <- items do
+        assert Map.has_key?(item, :id)
       end
     end
 
     test "drops an item that was scheduled for removal", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
-        assert {:ok, switched} = Lifecycle.switch_interval(user, sub.id)
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
 
-        # Gone locally and gone from the entitlement, rather than carried onto the
-        # new interval. The item that stayed keeps the id from the response that
-        # re-priced it - the second of the two, the only one that names it on its
-        # new price.
-        items = Item.by_subscription(sub.id)
-        assert Enum.map(items, & &1.sku) == ["market"]
-        assert Enum.map(items, & &1.stripe_item_id) == ["si_price_market_year"]
-        assert switched.bundle_entitlement.packages == ["market"]
-      end
+      assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+      assert {:ok, switched} = Lifecycle.switch_interval(user, sub.id)
+
+      # Gone locally and gone from the entitlement, rather than carried onto the
+      # new interval. The item that stayed keeps the id from the response that
+      # re-priced it - the second of the two, the only one that names it on its
+      # new price.
+      items = Item.by_subscription(sub.id)
+      assert Enum.map(items, & &1.sku) == ["market"]
+      assert Enum.map(items, & &1.stripe_item_id) == ["si_price_market_year"]
+      assert switched.bundle_entitlement.packages == ["market"]
     end
 
     test "never credits an item that was scheduled for removal", %{user: user} do
@@ -499,27 +509,27 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       # together with the re-price was prorated with it and credited the unused time
       # of a package the customer had paid for and kept - a near-full refund for a
       # period they had used, and one that survived switching back.
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
-        assert {:ok, _} = Lifecycle.switch_interval(user, sub.id)
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
 
-        # In this order: the deletion first, so that a re-price failing after it
-        # leaves fewer items rather than a credit for items that are still billed.
-        assert [drop, reprice] = calls(:update_subscription)
+      assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+      assert {:ok, _} = Lifecycle.switch_interval(user, sub.id)
 
-        assert drop == %{
-                 items: [%{id: "si_price_social_month", deleted: true}],
-                 proration_behavior: "none"
-               }
+      # In this order: the deletion first, so that a re-price failing after it
+      # leaves fewer items rather than a credit for items that are still billed.
+      assert [drop, reprice] = calls(:update_subscription)
 
-        assert reprice == %{
-                 items: [%{id: "si_price_market_month", price: "price_market_year"}],
-                 proration_behavior: "create_prorations"
-               }
-      end
+      assert drop == %{
+               items: [%{id: "si_price_social_month", deleted: true}],
+               proration_behavior: "none"
+             }
+
+      assert reprice == %{
+               items: [%{id: "si_price_market_month", price: "price_market_year"}],
+               proration_behavior: "create_prorations"
+             }
     end
 
     test "switches anyway when the item to drop is already gone from Stripe", %{user: user} do
@@ -530,41 +540,41 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       # away, a year on the annual interval.
       missing = %Stripe.Error{source: :stripe, code: :resource_missing, message: "No such item"}
 
-      with_mocks stripe_mocks(drop_items: {:error, missing}) do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks(drop_items: {:error, missing}))
 
-        assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
-        assert {:ok, switched} = Lifecycle.switch_interval(user, sub.id)
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
 
-        assert switched.plan.interval == "year"
-        assert switched.bundle_entitlement.packages == ["market"]
+      assert {:ok, _} = Lifecycle.remove_item(user, sub.id, "social")
+      assert {:ok, switched} = Lifecycle.switch_interval(user, sub.id)
 
-        # It still asked, and it still asked first.
-        assert [%{proration_behavior: "none"}, %{proration_behavior: "create_prorations"}] =
-                 calls(:update_subscription)
-      end
+      assert switched.plan.interval == "year"
+      assert switched.bundle_entitlement.packages == ["market"]
+
+      # It still asked, and it still asked first.
+      assert [%{proration_behavior: "none"}, %{proration_behavior: "create_prorations"}] =
+               calls(:update_subscription)
     end
 
     test "asks Stripe once when nothing is scheduled for removal", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} =
-                 Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, _} = Lifecycle.switch_interval(user, sub.id)
+      assert {:ok, sub} =
+               Lifecycle.subscribe(user, packages: ["market", "social"], interval: "month")
 
-        # Nothing to delete, so no request with an empty `items` array in front of
-        # the re-price.
-        assert [reprice] = calls(:update_subscription)
+      assert {:ok, _} = Lifecycle.switch_interval(user, sub.id)
 
-        assert reprice == %{
-                 items: [
-                   %{id: "si_price_market_month", price: "price_market_year"},
-                   %{id: "si_price_social_month", price: "price_social_year"}
-                 ],
-                 proration_behavior: "create_prorations"
-               }
-      end
+      # Nothing to delete, so no request with an empty `items` array in front of
+      # the re-price.
+      assert [reprice] = calls(:update_subscription)
+
+      assert reprice == %{
+               items: [
+                 %{id: "si_price_market_month", price: "price_market_year"},
+                 %{id: "si_price_social_month", price: "price_social_year"}
+               ],
+               proration_behavior: "create_prorations"
+             }
     end
   end
 
@@ -575,34 +585,34 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
     end
 
     test "schedules cancellation at period end", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:ok, %{is_scheduled_for_cancellation: true}} = Lifecycle.cancel(user, sub.id)
-        assert sub.stripe_id in calls(:cancel_at_period_end)
-      end
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+
+      assert {:ok, %{is_scheduled_for_cancellation: true}} = Lifecycle.cancel(user, sub.id)
+      assert sub.stripe_id in calls(:cancel_at_period_end)
     end
 
     test "works even after the offering is withdrawn from sale", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        # Not a team member any more and the plans are private: buying is closed,
-        # cancelling must not be.
-        Repo.delete_all(UserRole)
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        assert {:ok, %{is_scheduled_for_cancellation: true}} = Lifecycle.cancel(user, sub.id)
-      end
+      # Not a team member any more and the plans are private: buying is closed,
+      # cancelling must not be.
+      Repo.delete_all(UserRole)
+
+      assert {:ok, %{is_scheduled_for_cancellation: true}} = Lifecycle.cancel(user, sub.id)
     end
 
     test "a cancelling subscription refuses further changes", %{user: user} do
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-        assert {:ok, _} = Lifecycle.cancel(user, sub.id)
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:error, message} = Lifecycle.add_item(user, sub.id, "social")
-        assert message =~ "already scheduled for cancellation"
-      end
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      assert {:ok, _} = Lifecycle.cancel(user, sub.id)
+
+      assert {:error, message} = Lifecycle.add_item(user, sub.id, "social")
+      assert message =~ "already scheduled for cancellation"
     end
   end
 
@@ -612,15 +622,15 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       other = insert(:user)
       {:ok, _} = UserRole.create(other.id, Role.san_team_role_id())
 
-      with_mocks stripe_mocks() do
-        assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-        assert {:error, "Subscription does not belong to the user"} =
-                 Lifecycle.add_item(other, sub.id, "social")
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-        assert {:error, "Subscription does not belong to the user"} =
-                 Lifecycle.cancel(other, sub.id)
-      end
+      assert {:error, "Subscription does not belong to the user"} =
+               Lifecycle.add_item(other, sub.id, "social")
+
+      assert {:error, "Subscription does not belong to the user"} =
+               Lifecycle.cancel(other, sub.id)
     end
 
     test "a non-bundle subscription is refused", %{user: user} = context do
@@ -644,23 +654,23 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
   test "upgrade_downgrade rejects bundle subscriptions", %{user: user} = context do
     {:ok, _} = UserRole.create(user.id, Role.san_team_role_id())
 
-    with_mocks stripe_mocks() do
-      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+    Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-      assert {:error, msg} =
-               StripeApi.upgrade_downgrade(sub, context.plans.plan_business_max_monthly)
+    assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
-      assert msg =~ "Bundle subscriptions cannot use upgrade/downgrade"
-    end
+    assert {:error, msg} =
+             StripeApi.upgrade_downgrade(sub, context.plans.plan_business_max_monthly)
+
+    assert msg =~ "Bundle subscriptions cannot use upgrade/downgrade"
   end
 
   test "cancel_stale_replaced_subscriptions cancels a legacy sub left behind",
        %{user: user} = context do
     {:ok, _} = UserRole.create(user.id, Role.san_team_role_id())
 
-    with_mocks stripe_mocks() do
-      assert {:ok, _} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
-    end
+    Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+    assert {:ok, _} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
 
     # Added after the purchase, the way a failed cancel leaves it behind.
     legacy =
@@ -671,10 +681,10 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
         stripe_id: "sub_leftover_" <> Ecto.UUID.generate()
       )
 
-    with_mocks stripe_mocks() do
-      assert %{canceled: 1, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
-      assert Repo.reload!(legacy).status == :canceled
-    end
+    Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+    assert %{canceled: 1, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+    assert Repo.reload!(legacy).status == :canceled
   end
 
   test "cancel_stale_replaced_subscriptions ignores a bundle whose first charge was declined",
@@ -699,12 +709,12 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
         stripe_id: "sub_real_" <> Ecto.UUID.generate()
       )
 
-    with_mocks stripe_mocks() do
-      assert %{canceled: 0, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+    Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-      assert Repo.reload!(legacy).status == :active
-      assert calls(:cancel_with_proration) == []
-    end
+    assert %{canceled: 0, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+
+    assert Repo.reload!(legacy).status == :active
+    assert calls(:cancel_with_proration) == []
   end
 
   test "cancel_stale_replaced_subscriptions ignores a bundle created by hand in the admin panel",
@@ -728,13 +738,13 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
         stripe_id: "sub_real_" <> Ecto.UUID.generate()
       )
 
-    with_mocks stripe_mocks() do
-      assert %{canceled: 0, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+    Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
 
-      # The customer's real, paid subscription is untouched.
-      assert Repo.reload!(legacy).status == :active
-      assert calls(:cancel_with_proration) == []
-    end
+    assert %{canceled: 0, failed: 0} = Lifecycle.cancel_stale_replaced_subscriptions()
+
+    # The customer's real, paid subscription is untouched.
+    assert Repo.reload!(legacy).status == :active
+    assert calls(:cancel_with_proration) == []
   end
 
   # --- helpers ---
@@ -756,7 +766,11 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
            record(:attach_payment_method_to_customer, payment_method_id)
            record(:order, :attach_payment_method_to_customer)
 
-           attach_result || :meck.passthrough([user, payment_method_id])
+           attach_result ||
+             Mimic.call_original(StripeApi, :attach_payment_method_to_customer, [
+               user,
+               payment_method_id
+             ])
          end,
          create_bundle_subscription: fn params ->
            record(:create_bundle_subscription, params)

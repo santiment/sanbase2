@@ -1,7 +1,8 @@
 defmodule SanbaseWeb.Graphql.ApiMetricTableDataTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock, only: [assert_called: 1]
+  import Sanbase.MimicHelpers, only: [called?: 3]
+
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
   import ExUnit.CaptureLog
@@ -30,21 +31,19 @@ defmodule SanbaseWeb.Graphql.ApiMetricTableDataTest do
       Metric.available_table_metrics()
       |> Enum.random()
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.table_data/5,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :table_data, fn _, _, _, _, _ ->
       success_result(list_of_slugs)
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_table_metric(conn, metric, slugs, from, to)
-        |> get_in(["data", "getMetric", "tableData"])
-
-      assert result == %{
-               "columns" => list_of_slugs,
-               "rows" => ["mercadobitcoin", "banx", "binance"],
-               "values" => [[2.0, 3.0], [1.0, 2.0], [1.0, 3.0]]
-             }
     end)
+
+    result =
+      get_table_metric(conn, metric, slugs, from, to)
+      |> get_in(["data", "getMetric", "tableData"])
+
+    assert result == %{
+             "columns" => list_of_slugs,
+             "rows" => ["mercadobitcoin", "banx", "binance"],
+             "values" => [[2.0, 3.0], [1.0, 2.0], [1.0, 3.0]]
+           }
   end
 
   test "returns data for all available metrics", context do
@@ -53,22 +52,20 @@ defmodule SanbaseWeb.Graphql.ApiMetricTableDataTest do
 
     metrics = Metric.available_table_metrics() |> Enum.shuffle() |> Enum.take(100)
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.table_data/5,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :table_data, fn _, _, _, _, _ ->
       success_result(list_of_slugs)
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        for metric <- metrics do
-          get_table_metric(conn, metric, slugs, from, to)
-          |> get_in(["data", "getMetric", "tableData"])
-        end
-
-      assert Enum.all?(
-               result,
-               &match?(%{"columns" => _, "rows" => _, "values" => _}, &1)
-             )
     end)
+
+    result =
+      for metric <- metrics do
+        get_table_metric(conn, metric, slugs, from, to)
+        |> get_in(["data", "getMetric", "tableData"])
+      end
+
+    assert Enum.all?(
+             result,
+             &match?(%{"columns" => _, "rows" => _, "values" => _}, &1)
+           )
   end
 
   test "market segments selector", context do
@@ -80,38 +77,34 @@ defmodule SanbaseWeb.Graphql.ApiMetricTableDataTest do
 
     list_of_slugs = [p1.slug, p2.slug]
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.table_data/5,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :table_data, fn _, _, _, _, _ ->
       success_result(list_of_slugs)
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_table_metric_ms(
-          conn,
-          "labelled_exchange_balance_sum",
-          market_segment.name,
-          [],
-          from,
-          to
-        )
-        |> get_in(["data", "getMetric", "tableData"])
-
-      assert result == %{
-               "columns" => list_of_slugs,
-               "rows" => ["mercadobitcoin", "banx", "binance"],
-               "values" => [[2.0, 3.0], [1.0, 2.0], [1.0, 3.0]]
-             }
-
-      assert_called(
-        Sanbase.Clickhouse.MetricAdapter.table_data(
-          "labelled_exchange_balance_sum",
-          %{slug: [:_, :_]},
-          from,
-          to,
-          []
-        )
-      )
     end)
+
+    result =
+      get_table_metric_ms(
+        conn,
+        "labelled_exchange_balance_sum",
+        market_segment.name,
+        [],
+        from,
+        to
+      )
+      |> get_in(["data", "getMetric", "tableData"])
+
+    assert result == %{
+             "columns" => list_of_slugs,
+             "rows" => ["mercadobitcoin", "banx", "binance"],
+             "values" => [[2.0, 3.0], [1.0, 2.0], [1.0, 3.0]]
+           }
+
+    assert called?(Sanbase.Clickhouse.MetricAdapter, :table_data, [
+             "labelled_exchange_balance_sum",
+             %{slug: [:_, :_]},
+             from,
+             to,
+             []
+           ])
   end
 
   test "market segments selector with ignored slugs", context do
@@ -124,38 +117,34 @@ defmodule SanbaseWeb.Graphql.ApiMetricTableDataTest do
 
     list_of_slugs = [p1.slug, p2.slug]
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.table_data/5,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :table_data, fn _, _, _, _, _ ->
       success_result(list_of_slugs)
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_table_metric_ms(
-          conn,
-          "labelled_exchange_balance_sum",
-          market_segment.name,
-          [p3.slug],
-          from,
-          to
-        )
-        |> get_in(["data", "getMetric", "tableData"])
-
-      assert result == %{
-               "columns" => list_of_slugs,
-               "rows" => ["mercadobitcoin", "banx", "binance"],
-               "values" => [[2.0, 3.0], [1.0, 2.0], [1.0, 3.0]]
-             }
-
-      assert_called(
-        Sanbase.Clickhouse.MetricAdapter.table_data(
-          "labelled_exchange_balance_sum",
-          %{slug: [:_, :_]},
-          from,
-          to,
-          []
-        )
-      )
     end)
+
+    result =
+      get_table_metric_ms(
+        conn,
+        "labelled_exchange_balance_sum",
+        market_segment.name,
+        [p3.slug],
+        from,
+        to
+      )
+      |> get_in(["data", "getMetric", "tableData"])
+
+    assert result == %{
+             "columns" => list_of_slugs,
+             "rows" => ["mercadobitcoin", "banx", "binance"],
+             "values" => [[2.0, 3.0], [1.0, 2.0], [1.0, 3.0]]
+           }
+
+    assert called?(Sanbase.Clickhouse.MetricAdapter, :table_data, [
+             "labelled_exchange_balance_sum",
+             %{slug: [:_, :_]},
+             from,
+             to,
+             []
+           ])
   end
 
   test "returns error for unavailable metrics", context do

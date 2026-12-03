@@ -40,258 +40,265 @@ defmodule SanbaseWeb.Graphql.ApiCallDataApiTest do
     %{conn: conn, apikey: apikey, project: %{slug: slug}, project2: %{slug: slug2}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data_per_slug/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok, []}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      get_metric(conn, "mvrv_usd", slug, from, to, "1d")
-      get_metric(conn, "nvt", slug, from, to, "1d")
-      get_metric(conn, "daily_active_addresses", slug, from, to, "1d")
-
-      get_metric_timeseries_data_per_slug(conn, "nvt", [slug, slug2], from, to, "1d")
-      get_metric_timeseries_data_per_slug(conn, "mvrv_usd", [slug, slug2], from, to, "1d")
-
-      # force the sending
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data ->
-          %{
-            query: data["query"],
-            selector: data["selector"],
-            api_token: data["api_token"],
-            auth_method: data["auth_method"]
-          }
-        end)
-
-      assert length(api_calls) == 5
-      slug_selector = [%{slug: slug}] |> Jason.encode!()
-      slugs_selector = [%{slugs: [slug, slug2]}] |> Jason.encode!()
-
-      api_token = String.split(apikey, "_") |> hd()
-
-      assert %{
-               query: "getMetric|daily_active_addresses",
-               selector: slug_selector,
-               auth_method: "apikey",
-               api_token: api_token
-             } in api_calls
-
-      assert %{
-               query: "getMetric|nvt",
-               selector: slug_selector,
-               auth_method: "apikey",
-               api_token: api_token
-             } in api_calls
-
-      assert %{
-               query: "getMetric|mvrv_usd",
-               selector: slug_selector,
-               auth_method: "apikey",
-               api_token: api_token
-             } in api_calls
-
-      assert %{
-               query: "getMetric|nvt",
-               selector: slugs_selector,
-               auth_method: "apikey",
-               api_token: api_token
-             } in api_calls
-
-      assert %{
-               query: "getMetric|mvrv_usd",
-               selector: slugs_selector,
-               auth_method: "apikey",
-               api_token: api_token
-             } in api_calls
     end)
+
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data_per_slug, fn _, _, _, _, _, _ ->
+      {:ok, []}
+    end)
+
+    get_metric(conn, "mvrv_usd", slug, from, to, "1d")
+    get_metric(conn, "nvt", slug, from, to, "1d")
+    get_metric(conn, "daily_active_addresses", slug, from, to, "1d")
+
+    get_metric_timeseries_data_per_slug(conn, "nvt", [slug, slug2], from, to, "1d")
+    get_metric_timeseries_data_per_slug(conn, "mvrv_usd", [slug, slug2], from, to, "1d")
+
+    # force the sending
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data ->
+        %{
+          query: data["query"],
+          selector: data["selector"],
+          api_token: data["api_token"],
+          auth_method: data["auth_method"]
+        }
+      end)
+
+    assert length(api_calls) == 5
+    slug_selector = [%{slug: slug}] |> Jason.encode!()
+    slugs_selector = [%{slugs: [slug, slug2]}] |> Jason.encode!()
+
+    api_token = String.split(apikey, "_") |> hd()
+
+    assert %{
+             query: "getMetric|daily_active_addresses",
+             selector: slug_selector,
+             auth_method: "apikey",
+             api_token: api_token
+           } in api_calls
+
+    assert %{
+             query: "getMetric|nvt",
+             selector: slug_selector,
+             auth_method: "apikey",
+             api_token: api_token
+           } in api_calls
+
+    assert %{
+             query: "getMetric|mvrv_usd",
+             selector: slug_selector,
+             auth_method: "apikey",
+             api_token: api_token
+           } in api_calls
+
+    assert %{
+             query: "getMetric|nvt",
+             selector: slugs_selector,
+             auth_method: "apikey",
+             api_token: api_token
+           } in api_calls
+
+    assert %{
+             query: "getMetric|mvrv_usd",
+             selector: slugs_selector,
+             auth_method: "apikey",
+             api_token: api_token
+           } in api_calls
   end
 
   test "nothing is exported when query returns error due to argument error", context do
     %{conn: conn, apikey: apikey, project: %{slug: slug}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data_per_slug/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok, []}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # One successful
-      get_metric(conn, "mvrv_usd", slug, from, to, "1d")
-
-      # And a few failed
-      get_metric(conn, "mvrv_usds", slug, from, to, "1d")
-      get_metric(conn, "nvts", slug, from, to, "1d")
-
-      # force the sending
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data -> %{query: data["query"]} end)
-
-      # Only the successful one is exported and counted
-      assert %{query: "getMetric|mvrv_usd"} in api_calls
-      refute %{query: "getMetric|mvrv_usds"} in api_calls
-      refute %{query: "getMetric|nvts"} in api_calls
     end)
+
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data_per_slug, fn _, _, _, _, _, _ ->
+      {:ok, []}
+    end)
+
+    # One successful
+    get_metric(conn, "mvrv_usd", slug, from, to, "1d")
+
+    # And a few failed
+    get_metric(conn, "mvrv_usds", slug, from, to, "1d")
+    get_metric(conn, "nvts", slug, from, to, "1d")
+
+    # force the sending
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data -> %{query: data["query"]} end)
+
+    # Only the successful one is exported and counted
+    assert %{query: "getMetric|mvrv_usd"} in api_calls
+    refute %{query: "getMetric|mvrv_usds"} in api_calls
+    refute %{query: "getMetric|nvts"} in api_calls
   end
 
   test "nothing is exported when query returns error due to graphql error", context do
     %{conn: conn, apikey: apikey, project: %{slug: slug}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.timeseries_data_per_slug/6,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
       {:ok, []}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # One successful
-      get_metric(conn, "mvrv_usd", slug, from, to, "1d")
+    end)
 
-      # And a failed due to typo in query name
-      query = """
-      {
-        getMMMMMetric(metric: "nvt") {
-          timeseriesData(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d"){
-            datetime
-            value
-          }
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data_per_slug, fn _, _, _, _, _, _ ->
+      {:ok, []}
+    end)
+
+    # One successful
+    get_metric(conn, "mvrv_usd", slug, from, to, "1d")
+
+    # And a failed due to typo in query name
+    query = """
+    {
+      getMMMMMetric(metric: "nvt") {
+        timeseriesData(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d"){
+          datetime
+          value
         }
       }
-      """
+    }
+    """
 
-      conn
-      |> post("/graphql", query_skeleton(query))
-      |> json_response(200)
+    conn
+    |> post("/graphql", query_skeleton(query))
+    |> json_response(200)
 
-      # force the sending
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
+    # force the sending
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
 
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data -> %{query: data["query"]} end)
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data -> %{query: data["query"]} end)
 
-      # Only the successful one is exported and counted
-      assert api_calls == [%{query: "getMetric|mvrv_usd"}]
-    end)
+    # Only the successful one is exported and counted
+    assert api_calls == [%{query: "getMetric|mvrv_usd"}]
   end
 
   test "only some queries return data - export only successful api calls", context do
     %{conn: conn, apikey: apikey, project: %{slug: slug}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-
-        willSucceed: getMetric(metric: "mvrv_usd") {
-          timeseriesDataJson(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d")
-        }
-
-        willFailUnsupprotedSlug: getMetric(metric: "nvt") {
-          timeseriesDataJson(slug: "some_unsupported_slug", from: "#{from}", to: "#{to}", interval: "1d")
-        }
-
-        query_0: getMetric(metric: "transaction_volume") {
-          timeseriesDataJson(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d")
-        }
-      }
-      """
-
-      conn
-      |> post("/graphql", query_skeleton(query))
-      |> json_response(200)
-
-      # force the sending
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data -> %{query: data["query"]} end)
-
-      # Only the successful ones are exported and counted
-      assert length(api_calls) == 2
-      assert %{query: "getMetric|mvrv_usd"} in api_calls
-      assert %{query: "getMetric|transaction_volume"} in api_calls
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, []}
     end)
+
+    query = """
+    {
+
+      willSucceed: getMetric(metric: "mvrv_usd") {
+        timeseriesDataJson(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d")
+      }
+
+      willFailUnsupprotedSlug: getMetric(metric: "nvt") {
+        timeseriesDataJson(slug: "some_unsupported_slug", from: "#{from}", to: "#{to}", interval: "1d")
+      }
+
+      query_0: getMetric(metric: "transaction_volume") {
+        timeseriesDataJson(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d")
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", query_skeleton(query))
+    |> json_response(200)
+
+    # force the sending
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data -> %{query: data["query"]} end)
+
+    # Only the successful ones are exported and counted
+    assert length(api_calls) == 2
+    assert %{query: "getMetric|mvrv_usd"} in api_calls
+    assert %{query: "getMetric|transaction_volume"} in api_calls
   end
 
   test "no queries return due to critical error in one of them -- nothing is exported", context do
     %{conn: conn, apikey: apikey, project: %{slug: slug}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-
-        willSucceedIfAlone: getMetric(metric: "mvrv_usd") {
-          timeseriesDataJson(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d")
-        }
-
-        willCrashTheWholeDocumentDueToAggregation: getMetric(metric: "nvt") {
-          timeseriesDataJson(slug: "some_unsupported_slug", from: "#{from}", to: "#{to}", interval: "1d", aggregation: INVALID_AGGR)
-        }
-      }
-      """
-
-      conn
-      |> post("/graphql", query_skeleton(query))
-      |> json_response(200)
-
-      # force the sending
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls = get_exported_api_calls(apikey)
-      assert Enum.empty?(api_calls)
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, []}
     end)
+
+    query = """
+    {
+
+      willSucceedIfAlone: getMetric(metric: "mvrv_usd") {
+        timeseriesDataJson(slug: "#{slug}", from: "#{from}", to: "#{to}", interval: "1d")
+      }
+
+      willCrashTheWholeDocumentDueToAggregation: getMetric(metric: "nvt") {
+        timeseriesDataJson(slug: "some_unsupported_slug", from: "#{from}", to: "#{to}", interval: "1d", aggregation: INVALID_AGGR)
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", query_skeleton(query))
+    |> json_response(200)
+
+    # force the sending
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls = get_exported_api_calls(apikey)
+    assert Enum.empty?(api_calls)
   end
 
   test "export version defaults to 1.0 when version is not provided", context do
     %{conn: conn, apikey: apikey, project: %{slug: slug}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      get_metric(conn, "mvrv_usd", slug, from, to, "1d")
-
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data ->
-          %{query: data["query"], version: data["version"]}
-        end)
-
-      assert %{query: "getMetric|mvrv_usd", version: "1.0"} in api_calls
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, []}
     end)
+
+    get_metric(conn, "mvrv_usd", slug, from, to, "1d")
+
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data ->
+        %{query: data["query"], version: data["version"]}
+      end)
+
+    assert %{query: "getMetric|mvrv_usd", version: "1.0"} in api_calls
   end
 
   test "export version when version is explicitly set to 1.0", context do
     %{conn: conn, apikey: apikey, project: %{slug: slug}} = context
     %{from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      get_metric_with_version(conn, "mvrv_usd", "1.0", slug, from, to, "1d")
-
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data ->
-          %{query: data["query"], version: data["version"]}
-        end)
-
-      assert %{query: "getMetric|mvrv_usd", version: "1.0"} in api_calls
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, []}
     end)
+
+    get_metric_with_version(conn, "mvrv_usd", "1.0", slug, from, to, "1d")
+
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data ->
+        %{query: data["query"], version: data["version"]}
+      end)
+
+    assert %{query: "getMetric|mvrv_usd", version: "1.0"} in api_calls
   end
 
   test "export version when version is explicitly set to 2.0", context do
@@ -299,20 +306,21 @@ defmodule SanbaseWeb.Graphql.ApiCallDataApiTest do
     %{from: from, to: to} = context
     Sanbase.MetricVersionAliasHelpers.ensure_seeded_versions!()
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.MetricAdapter.timeseries_data/6, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      get_metric_with_version(conn, "mvrv_usd", "2.0", slug, from, to, "1d")
-
-      Sanbase.KafkaExporter.flush(:api_call_exporter)
-
-      api_calls =
-        get_exported_api_calls(apikey)
-        |> Enum.map(fn data ->
-          %{query: data["query"], version: data["version"]}
-        end)
-
-      assert %{query: "getMetric|mvrv_usd", version: "2.0"} in api_calls
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn _, _, _, _, _, _ ->
+      {:ok, []}
     end)
+
+    get_metric_with_version(conn, "mvrv_usd", "2.0", slug, from, to, "1d")
+
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls =
+      get_exported_api_calls(apikey)
+      |> Enum.map(fn data ->
+        %{query: data["query"], version: data["version"]}
+      end)
+
+    assert %{query: "getMetric|mvrv_usd", version: "2.0"} in api_calls
   end
 
   # InMemoryKafka.Producer is a global singleton Agent shared across all tests.

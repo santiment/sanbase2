@@ -21,7 +21,8 @@ defmodule Sanbase.Mixfile do
       homepage_url: "https://app.santiment.net/projects",
       # Supress errors that should not be shown
       test_ignore_filters: [~r/test_seeds\.exs$/],
-      elixirc_options: [no_warn_undefined: [Oban]],
+      # Mockery.Proxy.MacroProxy dispatches the mocked calls dynamically (tests only)
+      elixirc_options: [no_warn_undefined: [Oban, Mockery.Proxy.MacroProxy]],
       dialyzer: [
         plt_ignore_apps: [:stripity_stripe]
       ]
@@ -124,6 +125,9 @@ defmodule Sanbase.Mixfile do
       # API-compatible with what mock uses, so override it.
       {:meck, "~> 1.2", only: [:dev, :test], override: true},
       {:mock, "~> 0.3", only: [:dev, :test]},
+      # Per-test module stubs without meck's per-call recompilation or global
+      # scope. :dev too, because elixirc_paths(:dev) compiles test/support.
+      {:mimic, "~> 2.3", only: [:dev, :test]},
       {:mockery, "~> 2.2"},
       {:mogrify, "~> 0.8"},
       {:nimble_csv, "~> 1.1"},
@@ -241,7 +245,7 @@ defmodule Sanbase.Mixfile do
         "load_dotenv",
         "database_safety",
         "ecto.create -r Sanbase.Repo --quiet",
-        "ecto.load -r Sanbase.Repo --skip-if-loaded",
+        "ecto.load -r Sanbase.Repo --skip-if-loaded --quiet",
         "run test/test_seeds.exs",
         "test"
       ]

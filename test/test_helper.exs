@@ -3,10 +3,25 @@
 
 {:ok, _} = Finch.start_link(name: Anubis.Finch, pools: %{default: [size: 15]})
 
+# How many async test modules run at once: derived from the Repo pool size
+# (TEST_POOL_SIZE) in config/test.exs, one connection per running module.
+max_cases = Application.fetch_env!(:sanbase, :test_max_cases)
+
+# capture_log: logs a test emits are printed only when that test fails, so expected
+# errors (a stubbed service being down, retries, ...) do not flood the output. Only
+# warnings and errors are kept: the default Logger level is :debug, and a failing
+# test's report would otherwise hold every request and query logged meanwhile.
 ExUnit.configure(
   # metricshub_live tests call a live metricshub server. Run them with `--only metricshub_live`
-  exclude: [skip_suite: true, metricshub_live: true],
-  max_cases: System.schedulers_online() * 2
+  exclude: [metricshub_live: true],
+  max_cases: max_cases,
+  capture_log: [level: :warning]
+)
+
+# What the VM sees of the machine. In CI, 4 partitions share one node's CPU.
+IO.puts(
+  "ExUnit: max_cases=#{max_cases} schedulers_online=#{System.schedulers_online()} " <>
+    "cpu_quota=#{inspect(:erlang.system_info(:cpu_quota))}"
 )
 
 # Set test environment variable for OpenAI to prevent runtime errors
@@ -34,8 +49,19 @@ Application.put_env(:sanbase, :openai_client, Sanbase.AI.MockOpenAIClient)
 # fail or pass depending on the order in which the tests run.
 for module <- Application.spec(:sanbase, :modules), do: Code.ensure_loaded!(module)
 
+# Modules tests stub with Mimic instead of meck (list in Sanbase.MimicHelpers).
+# Mimic copies a module once and keeps stubs per test (private mode) or per sync
+# test (global mode), so tests stubbing these modules can run async.
+Sanbase.MimicHelpers.copy_modules()
+
 ExUnit.start()
 Faker.start()
+
+# Per-test namespaces for the app-wide caches, see Sanbase.TestCacheScope
+:ok = Sanbase.TestCacheScope.init()
+
+# Per-test ClickHouse answers without meck, see Sanbase.ClickhouseFake
+:ok = Sanbase.ClickhouseFake.start()
 
 Ecto.Adapters.SQL.Sandbox.mode(Sanbase.Repo, :manual)
 

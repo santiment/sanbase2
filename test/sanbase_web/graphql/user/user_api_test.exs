@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.UserApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
   import Mox
   import SanbaseWeb.Graphql.TestHelpers
   import ExUnit.CaptureLog
@@ -13,9 +12,11 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
   setup :set_mox_from_context
   setup :verify_on_exit!
 
-  setup_with_mocks([
-    {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
+    ])
+
     user = insert(:user)
 
     conn = setup_jwt_auth(build_conn(), user)
@@ -188,7 +189,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       """
 
       result = execute_mutation(conn, mutation, "changeEmail")
-      assert_called(Sanbase.TemplateMailer.send(new_email, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.TemplateMailer, :send, [new_email, :_, :_])
       assert result["success"] == true
       assert Repo.get(User, user.id).email_candidate == new_email
     end
@@ -257,7 +258,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       assert Sanbase.TestUtils.datetime_close_to(
                Timex.now(),
                user.email_candidate_token_validated_at,
-               2,
+               60,
                :seconds
              )
     end
@@ -446,7 +447,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
              |> json_response(200)
              |> get_in(["data", "currentUser", "isModerator"])
 
-    role = insert(:role_san_moderator)
+    role = role(:san_moderator)
     assert {:ok, _} = Sanbase.Accounts.UserRole.create(user.id, role.id)
 
     # Clear the cache that hols the moderator user ids

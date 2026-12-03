@@ -1,8 +1,7 @@
 defmodule Sanbase.DiscordBot.AiServerTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Ecto.Query
-  import Mock
 
   alias Sanbase.DiscordBot.AiContext
   alias Sanbase.DiscordBot.AiServer
@@ -65,15 +64,14 @@ defmodule Sanbase.DiscordBot.AiServerTest do
         "trace_id" => "78b51dcb"
       })
 
-    with_mock HTTPoison,
-      post: fn _url, _body, _headers, _opts ->
-        {:ok, %HTTPoison.Response{status_code: 200, body: body}}
-      end do
-      assert {:ok, ai_context, _result} = AiServer.answer("why did BTC drop?", @metadata)
+    Mimic.stub(HTTPoison, :post, fn _url, _body, _headers, _opts ->
+      {:ok, %HTTPoison.Response{status_code: 200, body: body}}
+    end)
 
-      assert ai_context.tool_issues == ["search_tweets:empty"]
-      assert ai_context.langfuse_trace_id == "78b51dcb"
-    end
+    assert {:ok, ai_context, _result} = AiServer.answer("why did BTC drop?", @metadata)
+
+    assert ai_context.tool_issues == ["search_tweets:empty"]
+    assert ai_context.langfuse_trace_id == "78b51dcb"
   end
 
   test "a recorded failure does not become conversation context" do

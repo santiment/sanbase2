@@ -1,9 +1,9 @@
 defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock, only: [assert_called: 1]
+  import Sanbase.MimicHelpers, only: [called?: 3]
+
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   @datetime1 ~U[2017-05-13 15:00:00Z]
@@ -18,10 +18,8 @@ defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
   @address3 "0x5095d24e2fa078b88b49bd1180f6b29dfe145bb5"
   @address4 "0xbbb61c88bb59a1f6dfe63ed4fe036466b3a328d1"
 
-  setup_all_with_mocks([
-    {Sanbase.ClickhouseRepo, [:passthrough], [query: fn _, _, _ -> {:ok, %{rows: []}} end]}
-  ]) do
-    []
+  setup do
+    Sanbase.ClickhouseFake.stub(fn _, _, _ -> {:ok, %{rows: []}} end)
   end
 
   setup do
@@ -95,71 +93,239 @@ defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
   end
 
   test "top transfers for a slug", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Transfers.top_transfers/5, {:ok, all_transfers()})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        topTransfers(
-          slug: "#{context.slug}"
-          from: "#{context.datetime_from}"
-          to: "#{context.datetime_to}"){
-            datetime
-            trxValue
-            fromAddress{
-              address
-              labels { name metadata }
-              currentUserAddressDetails {
-                notes
-                labels { name }
-                watchlists { id name }
-              }
+    Mimic.stub(Sanbase.Transfers, :top_transfers, fn _, _, _, _, _ ->
+      {:ok, all_transfers()}
+    end)
+
+    query = """
+    {
+      topTransfers(
+        slug: "#{context.slug}"
+        from: "#{context.datetime_from}"
+        to: "#{context.datetime_to}"){
+          datetime
+          trxValue
+          fromAddress{
+            address
+            labels { name metadata }
+            currentUserAddressDetails {
+              notes
+              labels { name }
+              watchlists { id name }
             }
-            toAddress{
-              address
-              labels { name metadata }
-              currentUserAddressDetails {
-                notes
-                labels { name }
-                watchlists { id name }
-              }
+          }
+          toAddress{
+            address
+            labels { name metadata }
+            currentUserAddressDetails {
+              notes
+              labels { name }
+              watchlists { id name }
             }
-        }
+          }
       }
-      """
+    }
+    """
 
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton(query, "topTransfers"))
-        |> json_response(200)
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton(query, "topTransfers"))
+      |> json_response(200)
 
-      transfers = result["data"]["topTransfers"]
-      assert_called(Sanbase.Transfers.top_transfers(:_, :_, :_, :_, :_))
+    transfers = result["data"]["topTransfers"]
+    assert called?(Sanbase.Transfers, :top_transfers, [:_, :_, :_, :_, :_])
 
-      assert transfers == [
-               %{
-                 "datetime" => "2017-05-17T19:00:00Z",
-                 "fromAddress" => %{
-                   "address" => @address3,
-                   "currentUserAddressDetails" => %{
-                     "notes" => "note3",
-                     "labels" => [%{"name" => "MyLabel3"}],
-                     "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
-                   },
-                   "labels" => []
+    assert transfers == [
+             %{
+               "datetime" => "2017-05-17T19:00:00Z",
+               "fromAddress" => %{
+                 "address" => @address3,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note3",
+                   "labels" => [%{"name" => "MyLabel3"}],
+                   "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
                  },
-                 "toAddress" => %{
-                   "address" => @address2,
-                   "currentUserAddressDetails" => %{
-                     "notes" => "note2",
-                     "labels" => [],
-                     "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
-                   },
-                   "labels" => []
-                 },
-                 "trxValue" => 4.5e4
+                 "labels" => []
                },
+               "toAddress" => %{
+                 "address" => @address2,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note2",
+                   "labels" => [],
+                   "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
+                 },
+                 "labels" => []
+               },
+               "trxValue" => 4.5e4
+             },
+             %{
+               "datetime" => "2017-05-16T18:00:00Z",
+               "fromAddress" => %{
+                 "address" => @address1,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note5",
+                   "labels" => [%{"name" => "MyLabel1"}],
+                   "watchlists" => [
+                     %{"id" => context.watchlist2.id, "name" => "My Other Watchlist"},
+                     %{"id" => context.watchlist.id, "name" => "My Watchlist"}
+                   ]
+                 },
+                 "labels" => []
+               },
+               "toAddress" => %{
+                 "address" => @address2,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note2",
+                   "labels" => [],
+                   "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
+                 },
+                 "labels" => []
+               },
+               "trxValue" => 2.0e4
+             },
+             %{
+               "datetime" => "2017-05-13T15:00:00Z",
+               "fromAddress" => %{
+                 "address" => @address2,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note2",
+                   "labels" => [],
+                   "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
+                 },
+                 "labels" => []
+               },
+               "toAddress" => %{
+                 "address" => @address1,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note5",
+                   "labels" => [%{"name" => "MyLabel1"}],
+                   "watchlists" => [
+                     %{"id" => context.watchlist2.id, "name" => "My Other Watchlist"},
+                     %{"id" => context.watchlist.id, "name" => "My Watchlist"}
+                   ]
+                 },
+                 "labels" => []
+               },
+               "trxValue" => 2.0e3
+             },
+             %{
+               "datetime" => "2017-05-14T16:00:00Z",
+               "fromAddress" => %{
+                 "address" => @address4,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note4",
+                   "labels" => [],
+                   "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
+                 },
+                 "labels" => []
+               },
+               "toAddress" => %{
+                 "address" => @address1,
+                 "currentUserAddressDetails" => %{
+                   "notes" => "note5",
+                   "labels" => [%{"name" => "MyLabel1"}],
+                   "watchlists" => [
+                     %{"id" => context.watchlist2.id, "name" => "My Other Watchlist"},
+                     %{"id" => context.watchlist.id, "name" => "My Watchlist"}
+                   ]
+                 },
+                 "labels" => []
+               },
+               "trxValue" => 1.5e3
+             }
+           ]
+  end
+
+  test "a slug without a contract returns a missing contract error", context do
+    query = """
+    {
+      topTransfers(
+        slug: "no-such-project-#{System.unique_integer([:positive])}"
+        from: "#{context.datetime_from}"
+        to: "#{context.datetime_to}"
+      ) {
+        trxValue
+      }
+    }
+    """
+
+    assert execute_query_with_error(context.conn, query) =~ "Can't find contract address"
+  end
+
+  test "a missing contract error for an address is returned as a message", context do
+    Mimic.stub(Sanbase.Transfers, :top_wallet_transfers, fn _, _, _, _, _, _, _ ->
+      {:error, {:missing_contract, "Can't find contract address of the project"}}
+    end)
+
+    query = """
+    {
+      topTransfers(
+        slug: "#{context.slug}"
+        from: "#{context.datetime_from}"
+        to: "#{context.datetime_to}"
+        addressSelector: {address: "#{@address1}" transaction_type: ALL}){
+          datetime
+      }
+    }
+    """
+
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton(query, "topTransfers"))
+      |> json_response(200)
+
+    assert [%{"message" => "Can't find contract address of the project"}] =
+             result["errors"]
+  end
+
+  test "top transfers for an address and slug", context do
+    Mimic.stub(Sanbase.Transfers, :top_wallet_transfers, fn _, _, _, _, _, _, _ ->
+      {:ok, address_transfers()}
+    end)
+
+    query = """
+    {
+      topTransfers(
+        slug: "#{context.slug}"
+        from: "#{context.datetime_from}"
+        to: "#{context.datetime_to}"
+        addressSelector: {address: "#{@address1}" transaction_type: ALL}){
+          datetime
+          trxValue
+          fromAddress{
+            address
+            labels { name metadata }
+            currentUserAddressDetails {
+              notes
+              labels { name }
+              watchlists { id name }
+            }
+          }
+          toAddress{
+            address
+            labels { name metadata }
+            currentUserAddressDetails {
+              notes
+              labels { name }
+              watchlists { id name }
+            }
+          }
+      }
+    }
+    """
+
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton(query, "topTransfers"))
+      |> json_response(200)
+
+    assert called?(Sanbase.Transfers, :top_wallet_transfers, [:_, :_, :_, :_, :_, :_, :_])
+    transactions = result["data"]["topTransfers"]
+
+    assert transactions ==
+             [
                %{
-                 "datetime" => "2017-05-16T18:00:00Z",
+                 "datetime" => "2017-05-18T20:00:00Z",
                  "fromAddress" => %{
                    "address" => @address1,
                    "currentUserAddressDetails" => %{
@@ -181,7 +347,7 @@ defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
                    },
                    "labels" => []
                  },
-                 "trxValue" => 2.0e4
+                 "trxValue" => 2.5e3
                },
                %{
                  "datetime" => "2017-05-13T15:00:00Z",
@@ -206,20 +372,11 @@ defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
                    },
                    "labels" => []
                  },
-                 "trxValue" => 2.0e3
+                 "trxValue" => 1700.0
                },
                %{
-                 "datetime" => "2017-05-14T16:00:00Z",
+                 "datetime" => "2017-05-15T17:00:00Z",
                  "fromAddress" => %{
-                   "address" => @address4,
-                   "currentUserAddressDetails" => %{
-                     "notes" => "note4",
-                     "labels" => [],
-                     "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
-                   },
-                   "labels" => []
-                 },
-                 "toAddress" => %{
                    "address" => @address1,
                    "currentUserAddressDetails" => %{
                      "notes" => "note5",
@@ -231,180 +388,18 @@ defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
                    },
                    "labels" => []
                  },
+                 "toAddress" => %{
+                   "address" => @address2,
+                   "currentUserAddressDetails" => %{
+                     "notes" => "note2",
+                     "labels" => [],
+                     "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
+                   },
+                   "labels" => []
+                 },
                  "trxValue" => 1.5e3
                }
              ]
-    end)
-  end
-
-  test "a slug without a contract returns a missing contract error", context do
-    query = """
-    {
-      topTransfers(
-        slug: "no-such-project-#{System.unique_integer([:positive])}"
-        from: "#{context.datetime_from}"
-        to: "#{context.datetime_to}"
-      ) {
-        trxValue
-      }
-    }
-    """
-
-    assert execute_query_with_error(context.conn, query) =~ "Can't find contract address"
-  end
-
-  test "a missing contract error for an address is returned as a message", context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Transfers.top_wallet_transfers/7,
-      {:error, {:missing_contract, "Can't find contract address of the project"}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        topTransfers(
-          slug: "#{context.slug}"
-          from: "#{context.datetime_from}"
-          to: "#{context.datetime_to}"
-          addressSelector: {address: "#{@address1}" transaction_type: ALL}){
-            datetime
-        }
-      }
-      """
-
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton(query, "topTransfers"))
-        |> json_response(200)
-
-      assert [%{"message" => "Can't find contract address of the project"}] =
-               result["errors"]
-    end)
-  end
-
-  test "top transfers for an address and slug", context do
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Transfers.top_wallet_transfers/7,
-      {:ok, address_transfers()}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = """
-      {
-        topTransfers(
-          slug: "#{context.slug}"
-          from: "#{context.datetime_from}"
-          to: "#{context.datetime_to}"
-          addressSelector: {address: "#{@address1}" transaction_type: ALL}){
-            datetime
-            trxValue
-            fromAddress{
-              address
-              labels { name metadata }
-              currentUserAddressDetails {
-                notes
-                labels { name }
-                watchlists { id name }
-              }
-            }
-            toAddress{
-              address
-              labels { name metadata }
-              currentUserAddressDetails {
-                notes
-                labels { name }
-                watchlists { id name }
-              }
-            }
-        }
-      }
-      """
-
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton(query, "topTransfers"))
-        |> json_response(200)
-
-      assert_called(Sanbase.Transfers.top_wallet_transfers(:_, :_, :_, :_, :_, :_, :_))
-      transactions = result["data"]["topTransfers"]
-
-      assert transactions ==
-               [
-                 %{
-                   "datetime" => "2017-05-18T20:00:00Z",
-                   "fromAddress" => %{
-                     "address" => @address1,
-                     "currentUserAddressDetails" => %{
-                       "notes" => "note5",
-                       "labels" => [%{"name" => "MyLabel1"}],
-                       "watchlists" => [
-                         %{"id" => context.watchlist2.id, "name" => "My Other Watchlist"},
-                         %{"id" => context.watchlist.id, "name" => "My Watchlist"}
-                       ]
-                     },
-                     "labels" => []
-                   },
-                   "toAddress" => %{
-                     "address" => @address2,
-                     "currentUserAddressDetails" => %{
-                       "notes" => "note2",
-                       "labels" => [],
-                       "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
-                     },
-                     "labels" => []
-                   },
-                   "trxValue" => 2.5e3
-                 },
-                 %{
-                   "datetime" => "2017-05-13T15:00:00Z",
-                   "fromAddress" => %{
-                     "address" => @address2,
-                     "currentUserAddressDetails" => %{
-                       "notes" => "note2",
-                       "labels" => [],
-                       "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
-                     },
-                     "labels" => []
-                   },
-                   "toAddress" => %{
-                     "address" => @address1,
-                     "currentUserAddressDetails" => %{
-                       "notes" => "note5",
-                       "labels" => [%{"name" => "MyLabel1"}],
-                       "watchlists" => [
-                         %{"id" => context.watchlist2.id, "name" => "My Other Watchlist"},
-                         %{"id" => context.watchlist.id, "name" => "My Watchlist"}
-                       ]
-                     },
-                     "labels" => []
-                   },
-                   "trxValue" => 1700.0
-                 },
-                 %{
-                   "datetime" => "2017-05-15T17:00:00Z",
-                   "fromAddress" => %{
-                     "address" => @address1,
-                     "currentUserAddressDetails" => %{
-                       "notes" => "note5",
-                       "labels" => [%{"name" => "MyLabel1"}],
-                       "watchlists" => [
-                         %{"id" => context.watchlist2.id, "name" => "My Other Watchlist"},
-                         %{"id" => context.watchlist.id, "name" => "My Watchlist"}
-                       ]
-                     },
-                     "labels" => []
-                   },
-                   "toAddress" => %{
-                     "address" => @address2,
-                     "currentUserAddressDetails" => %{
-                       "notes" => "note2",
-                       "labels" => [],
-                       "watchlists" => [%{"id" => context.watchlist.id, "name" => "My Watchlist"}]
-                     },
-                     "labels" => []
-                   },
-                   "trxValue" => 1.5e3
-                 }
-               ]
-    end)
   end
 
   describe "in page order by" do
@@ -423,13 +418,14 @@ defmodule SanbaseWeb.Graphql.TopTransactionsApiTest do
       }
       """
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Transfers.top_transfers/5, {:ok, all_transfers()})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        conn
-        |> post("/graphql", query_skeleton(query, "topTransfers"))
-        |> json_response(200)
-        |> get_in(["data", "topTransfers"])
+      Mimic.stub(Sanbase.Transfers, :top_transfers, fn _, _, _, _, _ ->
+        {:ok, all_transfers()}
       end)
+
+      conn
+      |> post("/graphql", query_skeleton(query, "topTransfers"))
+      |> json_response(200)
+      |> get_in(["data", "topTransfers"])
     end
 
     test "order by datetime desc", context do

@@ -1,7 +1,6 @@
 defmodule Sanbase.Alert.EthWalletTriggerTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Sanbase.Factory
 
   alias Sanbase.Project
@@ -85,7 +84,7 @@ defmodule Sanbase.Alert.EthWalletTriggerTest do
   test "triggers eth wallet signal when balance increases", context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -104,22 +103,22 @@ defmodule Sanbase.Alert.EthWalletTriggerTest do
             }
           ]}
        end}
-    ] do
-      Scheduler.run_alert(EthWalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, message})
+    Scheduler.run_alert(EthWalletTriggerSettings)
 
-      assert message =~
-               "**#{context.project.name}**'s ethereum balance increased by 50"
+    assert_receive({:telegram_to_self, message})
 
-      assert message =~ "was: 20, now: 70"
-    end
+    assert message =~
+             "**#{context.project.name}**'s ethereum balance increased by 50"
+
+    assert message =~ "was: 20, now: 70"
   end
 
   test "triggers eth wallet and address alerts when balance increases", context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -138,28 +137,28 @@ defmodule Sanbase.Alert.EthWalletTriggerTest do
             }
           ]}
        end}
-    ] do
-      Scheduler.run_alert(EthWalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, message1})
-      assert_receive({:telegram_to_self, message2})
+    Scheduler.run_alert(EthWalletTriggerSettings)
 
-      # Plain sort won't work as depends on the randomly generated project name
-      # Sorting on wheter there is `address` substring is deterministic
-      sorted_messages = Enum.sort_by([message1, message2], &String.contains?(&1, "address"))
+    assert_receive({:telegram_to_self, message1})
+    assert_receive({:telegram_to_self, message2})
 
-      assert Enum.at(sorted_messages, 0) =~
-               "**#{context.project.name}**'s ethereum balance increased by 280"
+    # Plain sort won't work as depends on the randomly generated project name
+    # Sorting on wheter there is `address` substring is deterministic
+    sorted_messages = Enum.sort_by([message1, message2], &String.contains?(&1, "address"))
 
-      assert Enum.at(sorted_messages, 1) =~
-               "The address #{context.eth_address}'s ethereum balance increased by 280"
-    end
+    assert Enum.at(sorted_messages, 0) =~
+             "**#{context.project.name}**'s ethereum balance increased by 280"
+
+    assert Enum.at(sorted_messages, 1) =~
+             "The address #{context.eth_address}'s ethereum balance increased by 280"
   end
 
   test "triggers address signal when balance decreases", context do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -178,20 +177,20 @@ defmodule Sanbase.Alert.EthWalletTriggerTest do
             }
           ]}
        end}
-    ] do
-      Scheduler.run_alert(EthWalletTriggerSettings)
+    ])
 
-      assert_receive({:telegram_to_self, message})
+    Scheduler.run_alert(EthWalletTriggerSettings)
 
-      assert message =~
-               "🔔 The address #{context.eth_address}'s ethereum balance decreased by 100"
-    end
+    assert_receive({:telegram_to_self, message})
+
+    assert message =~
+             "🔔 The address #{context.eth_address}'s ethereum balance decreased by 100"
   end
 
   test "behavior is correct in case of database error" do
     test_pid = self()
 
-    with_mocks [
+    Sanbase.MimicHelpers.stub_mocks([
       {Sanbase.Telegram, [:passthrough],
        send_message: fn _user, text ->
          send(test_pid, {:telegram_to_self, text})
@@ -201,10 +200,10 @@ defmodule Sanbase.Alert.EthWalletTriggerTest do
        balance_change: fn _, _, _, _ ->
          {:error, "Something bad happened"}
        end}
-    ] do
-      Scheduler.run_alert(EthWalletTriggerSettings)
+    ])
 
-      refute_receive({:telegram_to_self, _})
-    end
+    Scheduler.run_alert(EthWalletTriggerSettings)
+
+    refute_receive({:telegram_to_self, _})
   end
 end

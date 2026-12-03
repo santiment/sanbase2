@@ -239,29 +239,27 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAccessTest do
         plan_access: business()
       })
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.Registry.version_scope_map/0,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter.Registry, :version_scope_map, fn ->
         %{"social_volume_total" => "social"}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert allowed?(build_conn(), "original:v1", "social_volume_total")
-
-        assert execute_query_with_error(
-                 build_conn(),
-                 query("social_modern:v1", "social_volume_total"),
-                 "getMetric"
-               ) ==
-                 "Metric version social_modern:v1 needs an API key or a Sanbase login " <>
-                   "(SanAPI plans: BUSINESS_PRO, BUSINESS_MAX; Sanbase plans: any plan). " <>
-                   "Anonymous requests have access to original:v1."
-
-        conn = apikey_conn(:subscription_business_pro_monthly)
-        assert allowed?(conn, "social_modern:v1", "social_volume_total")
-
-        # The social names are not the names of the global metrics
-        assert execute_query_with_error(build_conn(), query("social_modern:v1"), "getMetric") =~
-                 ~s("social_modern:v1" is not a known version name)
       end)
+
+      assert allowed?(build_conn(), "original:v1", "social_volume_total")
+
+      assert execute_query_with_error(
+               build_conn(),
+               query("social_modern:v1", "social_volume_total"),
+               "getMetric"
+             ) ==
+               "Metric version social_modern:v1 needs an API key or a Sanbase login " <>
+                 "(SanAPI plans: BUSINESS_PRO, BUSINESS_MAX; Sanbase plans: any plan). " <>
+                 "Anonymous requests have access to original:v1."
+
+      conn = apikey_conn(:subscription_business_pro_monthly)
+      assert allowed?(conn, "social_modern:v1", "social_volume_total")
+
+      # The social names are not the names of the global metrics
+      assert execute_query_with_error(build_conn(), query("social_modern:v1"), "getMetric") =~
+               ~s("social_modern:v1" is not a known version name)
     end
   end
 
@@ -527,13 +525,12 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionAccessTest do
       { getMetric(metric: "#{@metric}") { metadata { availableVersions { versionNum } } } }
       """
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Metric.available_versions/1, {:ok, ["1.0", "2.0"]})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        for conn <- [build_conn(), apikey_conn(:subscription_business_max_yearly)] do
-          assert %{"metadata" => %{"availableVersions" => [%{"versionNum" => "1.0"}]}} =
-                   execute_query(conn, query, "getMetric")
-        end
-      end)
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["1.0", "2.0"]} end)
+
+      for conn <- [build_conn(), apikey_conn(:subscription_business_max_yearly)] do
+        assert %{"metadata" => %{"availableVersions" => [%{"versionNum" => "1.0"}]}} =
+                 execute_query(conn, query, "getMetric")
+      end
     end
   end
 

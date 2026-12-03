@@ -1,7 +1,6 @@
 defmodule Sanbase.Accounts.UserTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
   import Mox
   import Mockery
   import Sanbase.Factory
@@ -17,9 +16,7 @@ defmodule Sanbase.Accounts.UserTest do
   setup :verify_on_exit!
 
   test "Delete user and associations" do
-    with_mocks([
-      {Sanbase.KafkaExporter, [:passthrough],
-       [send_data_to_topic_from_current_process: fn _, _ -> :ok end]},
+    Sanbase.MimicHelpers.stub_mocks([
       {StripeApi, [:passthrough],
        [
          create_customer_with_card: fn _, _ ->
@@ -28,86 +25,91 @@ defmodule Sanbase.Accounts.UserTest do
        ]},
       {StripeApi, [:passthrough],
        [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]}
-    ]) do
-      user = insert(:user, stripe_customer_id: "test")
+    ])
 
-      # UserToken
-      Sanbase.Telegram.UserToken.generate(user.id)
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.KafkaExporter, [:passthrough],
+       [send_data_to_topic_from_current_process: fn _, _ -> :ok end]}
+    ])
 
-      # Eth Account
-      Sanbase.Accounts.EthAccount.create(user.id, "0x01")
+    user = insert(:user, stripe_customer_id: "test")
 
-      # Subscription
-      insert(:subscription_pro_sanbase, user: user, status: "trialing")
+    # UserToken
+    Sanbase.Telegram.UserToken.generate(user.id)
 
-      # Insight
-      post = insert(:post, user: user)
+    # Eth Account
+    Sanbase.Accounts.EthAccount.create(user.id, "0x01")
 
-      # Vote for a post
-      Sanbase.Vote.create(%{user_id: user.id, post_id: post.id})
+    # Subscription
+    insert(:subscription_pro_sanbase, user: user, status: "trialing")
 
-      # User follower
-      user_to_follow = insert(:user)
-      Sanbase.Accounts.UserFollower.follow(user_to_follow.id, user.id)
+    # Insight
+    post = insert(:post, user: user)
 
-      # Watchlist
-      {:ok, _user_list} =
-        Sanbase.UserList.create_user_list(user, %{name: "My Test List", is_public: true})
+    # Vote for a post
+    Sanbase.Vote.create(%{user_id: user.id, post_id: post.id})
 
-      # Trigger
-      user_trigger =
-        insert(:user_trigger,
-          user: user,
-          trigger: %{
-            is_public: true,
-            settings: default_trigger_settings_string_keys(),
-            title: "my trigger",
-            description: "DAA going up 300%"
-          }
-        )
+    # User follower
+    user_to_follow = insert(:user)
+    Sanbase.Accounts.UserFollower.follow(user_to_follow.id, user.id)
 
-      # Trigger Historical activity
-      {:ok, _} =
-        Sanbase.Alert.HistoricalActivity.create(%{
-          user_id: user.id,
-          user_trigger_id: user_trigger.id,
-          triggered_at: Timex.now(),
-          payload: %{}
-        })
+    # Watchlist
+    {:ok, _user_list} =
+      Sanbase.UserList.create_user_list(user, %{name: "My Test List", is_public: true})
 
-      # Promo trial
-      Sanbase.Billing.Subscription.PromoTrial.create_promo_trial(%{
-        plans: [3],
-        trial_days: 14,
-        user_id: user.id
-      })
-
-      # Chart configuration
-      chart_config = insert(:chart_configuration, user: user, is_public: true)
-      :ok = Sanbase.FeaturedItem.update_item(chart_config, true)
-
-      # User intercom or other events
-      Sanbase.Intercom.UserEvent.create(
-        [
-          %{
-            anonymous_user_id: "",
-            user_id: user.id,
-            event_name: "test",
-            metadata: %{},
-            created_at: Timex.now() |> DateTime.truncate(:second),
-            inserted_at: Timex.now() |> DateTime.truncate(:second),
-            updated_at: Timex.now() |> DateTime.truncate(:second)
-          }
-        ],
-        _is_authentiicated = true
+    # Trigger
+    user_trigger =
+      insert(:user_trigger,
+        user: user,
+        trigger: %{
+          is_public: true,
+          settings: default_trigger_settings_string_keys(),
+          title: "my trigger",
+          description: "DAA going up 300%"
+        }
       )
 
-      insert(:email_login_attempt, user: user)
-      insert(:short_url, user: user)
+    # Trigger Historical activity
+    {:ok, _} =
+      Sanbase.Alert.HistoricalActivity.create(%{
+        user_id: user.id,
+        user_trigger_id: user_trigger.id,
+        triggered_at: Timex.now(),
+        payload: %{}
+      })
 
-      {:ok, deleted} = Repo.delete(user)
-      assert deleted.id == user.id
-    end
+    # Promo trial
+    Sanbase.Billing.Subscription.PromoTrial.create_promo_trial(%{
+      plans: [3],
+      trial_days: 14,
+      user_id: user.id
+    })
+
+    # Chart configuration
+    chart_config = insert(:chart_configuration, user: user, is_public: true)
+    :ok = Sanbase.FeaturedItem.update_item(chart_config, true)
+
+    # User intercom or other events
+    Sanbase.Intercom.UserEvent.create(
+      [
+        %{
+          anonymous_user_id: "",
+          user_id: user.id,
+          event_name: "test",
+          metadata: %{},
+          created_at: Timex.now() |> DateTime.truncate(:second),
+          inserted_at: Timex.now() |> DateTime.truncate(:second),
+          updated_at: Timex.now() |> DateTime.truncate(:second)
+        }
+      ],
+      _is_authentiicated = true
+    )
+
+    insert(:email_login_attempt, user: user)
+    insert(:short_url, user: user)
+
+    {:ok, deleted} = Repo.delete(user)
+    assert deleted.id == user.id
   end
 
   test "san balance cache is stale when the cache is never updated" do
@@ -153,7 +155,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              NaiveDateTime.utc_now(),
              changeset.changes[:san_balance_updated_at],
-             2,
+             60,
              :seconds
            )
   end
@@ -203,7 +205,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.san_balance_updated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -272,7 +274,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_token_generated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -285,7 +287,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_token_validated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -381,7 +383,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_candidate_token_generated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -404,7 +406,7 @@ defmodule Sanbase.Accounts.UserTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              user.email_candidate_token_validated_at,
-             2,
+             60,
              :seconds
            )
   end

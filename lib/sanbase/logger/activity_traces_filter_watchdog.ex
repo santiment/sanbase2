@@ -8,7 +8,7 @@ defmodule Sanbase.Logger.ActivityTracesFilterWatchdog do
   restarts. The filter's own `catch` cannot cover its module being
   unloaded (code purge, hot upgrade) — the `:undef` fires before the
   `catch` is entered — so this watchdog polls and re-installs, logging
-  at `:error` so the redaction gap is visible in Sentry.
+  at `:error` and reporting to Sentry so the redaction gap is visible.
   """
 
   use GenServer
@@ -82,12 +82,25 @@ defmodule Sanbase.Logger.ActivityTracesFilterWatchdog do
         "and has been re-installed. Redaction was disabled since the preceding " <>
         "{removed_failing_filter, #{inspect(@filter_id)}} error."
     )
+
+    # Logger.error does not reach Sentry: its handler reports only crashes
+    Sentry.capture_message("Activity traces logger filter was missing and was re-installed",
+      level: :error,
+      fingerprint: ["activity_traces_filter_missing"],
+      extra: %{filter_id: inspect(@filter_id), node: node()}
+    )
   rescue
     error ->
       # Likely the filter module is mid-purge; retry on the next tick.
       Logger.error(
         "[ActivityTracesFilterWatchdog] Failed to re-install the #{inspect(@filter_id)} " <>
           "logger filter, retrying in #{state.check_interval}ms: #{Exception.message(error)}"
+      )
+
+      Sentry.capture_exception(error,
+        stacktrace: __STACKTRACE__,
+        fingerprint: ["activity_traces_filter_reinstall_failed"],
+        extra: %{filter_id: inspect(@filter_id), node: node()}
       )
   end
 end

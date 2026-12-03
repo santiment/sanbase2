@@ -354,6 +354,16 @@ defmodule Sanbase.Metric.VersionAlias do
   rescue
     e ->
       Logger.error("Failed to load metric version aliases: #{Exception.message(e)}")
+
+      # A dropped database connection fixes itself on the next read. Anything else
+      # is a bug, and every read retries it, so the Sentry throttle keeps it in check.
+      if not is_struct(e, DBConnection.ConnectionError) do
+        Sentry.capture_exception(e,
+          stacktrace: __STACKTRACE__,
+          fingerprint: ["metric_version_alias_load_failed", inspect(e.__struct__)]
+        )
+      end
+
       %{}
   end
 

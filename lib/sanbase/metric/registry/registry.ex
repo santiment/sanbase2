@@ -430,6 +430,13 @@ defmodule Sanbase.Metric.Registry do
           Reason: #{Exception.message(e)}
           """)
 
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            fingerprint: ["metric_registry_resolve_failed", registry.metric],
+            tags: %{metric: registry.metric},
+            extra: %{registry_id: registry.id}
+          )
+
           {resolved_acc, [registry | error_acc]}
       end
     end)

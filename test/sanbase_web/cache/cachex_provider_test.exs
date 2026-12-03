@@ -112,6 +112,42 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     assert nil == CacheProvider.get(cache, "err_key")
   end
 
+  test "an exception in the resolver is returned as an error and reported", %{cache: cache} do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sentry, [], [capture_exception: fn _, _ -> {:ok, ""} end]}
+    ])
+
+    {result, _log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        CacheProvider.get_or_store(cache, "raise_key", fn -> raise "boom" end, & &1)
+      end)
+
+    assert {:error, "boom"} == result
+    assert nil == CacheProvider.get(cache, "raise_key")
+
+    assert [[%RuntimeError{message: "boom"}, opts]] =
+             Sanbase.MimicHelpers.calls(Sentry, :capture_exception, 2)
+
+    assert opts[:tags] == %{area: "graphql_cache"}
+  end
+
+  test "an expected metric error is returned and not reported", %{cache: cache} do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sentry, [], [capture_exception: fn _, _ -> {:ok, ""} end]}
+    ])
+
+    result =
+      CacheProvider.get_or_store(
+        cache,
+        "catchable_key",
+        fn -> raise Sanbase.Metric.CatchableError, message: "not available" end,
+        & &1
+      )
+
+    assert {:error, "not available"} == result
+    refute Sanbase.MimicHelpers.called?(Sentry, :capture_exception, [:_, :_])
+  end
+
   test "get_or_store returns {:ok, value} for nocache and does not cache it", %{cache: cache} do
     result =
       CacheProvider.get_or_store(cache, "nc_key", fn -> {:nocache, {:ok, "raw"}} end, & &1)

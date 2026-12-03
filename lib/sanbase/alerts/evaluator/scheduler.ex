@@ -147,6 +147,20 @@ defmodule Sanbase.Alert.Scheduler do
 
           #{Exception.format(:error, e, __STACKTRACE__)}
           """)
+
+          # One issue per alert type and exception, whatever the batch or the run
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            fingerprint: [
+              "alert_batch_exception",
+              to_string(info_map.type),
+              inspect(e.__struct__)
+            ],
+            tags: %{alert_type: to_string(info_map.type)},
+            extra: %{run_uuid: info_map.run_uuid, batch: index}
+          )
+
+          :ok
       end
     end
 

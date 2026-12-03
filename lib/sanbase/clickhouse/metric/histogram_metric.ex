@@ -146,7 +146,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
 
   def last_datetime_computed_at("age_distribution", selector, _opts) do
     sql = """
-    SELECT max(dt)
+    SELECT toUnixTimestamp(max(dt))
     FROM distribution_deltas_5min
     WHERE #{asset_id_filter(selector, argument_name: "selector")}
     """

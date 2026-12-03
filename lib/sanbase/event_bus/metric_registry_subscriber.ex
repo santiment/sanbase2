@@ -161,11 +161,11 @@ defmodule Sanbase.EventBus.MetricRegistrySubscriber do
   end
 
   defp handle_event(
-         %{data: %{event_type: :metrics_failed_to_load}},
+         %{data: %{event_type: :metric_registry_failed_to_load}},
          event_shadow,
          state
        ) do
-    Logger.info("Metrics Registry failed to load. Will load data from the static files instead.")
+    Logger.error("The metric registry failed to load from the database.")
     EventBus.mark_as_completed({__MODULE__, event_shadow})
     state
   end

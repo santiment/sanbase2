@@ -100,6 +100,27 @@ defmodule SanbaseWeb.MetricRegistryController do
     |> send_resp()
   end
 
+  def export_dump(conn, %{"secret" => secret}) do
+    case valid_secret?(secret, get_export_secret()) do
+      true ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> resp(200, Jason.encode!(Sanbase.Metric.Registry.Dump.export()))
+        |> send_resp()
+
+      false ->
+        conn
+        |> resp(403, "Unauthorized")
+        |> send_resp()
+    end
+  end
+
+  def export_dump(conn, _params) do
+    conn
+    |> resp(403, "Unauthorized")
+    |> send_resp()
+  end
+
   defp get_metric_registry_json() do
     Sanbase.Metric.Registry.all()
     |> Enum.map(&transform/1)
@@ -133,7 +154,9 @@ defmodule SanbaseWeb.MetricRegistryController do
     Sanbase.Utils.Config.module_get(Sanbase.Metric.Registry.Sync, :export_secret)
   end
 
-  defp valid_secret?(secret, expected) when is_binary(secret) and is_binary(expected) do
+  # An empty configured secret never matches.
+  defp valid_secret?(secret, expected)
+       when is_binary(secret) and is_binary(expected) and expected != "" do
     Plug.Crypto.secure_compare(secret, expected)
   end
 

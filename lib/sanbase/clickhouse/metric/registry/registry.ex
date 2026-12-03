@@ -123,18 +123,20 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     Sanbase.Cache.clear(registry_cache_key(remove_hard_deprecated: true))
     Sanbase.Cache.clear(registry_cache_key(remove_hard_deprecated: false))
 
-    result =
+    # Compute all before storing any, so a failure keeps the last good terms.
+    computed =
       for {fun, args} <- @functions do
         data = compute(fun, args)
 
         if :not_implemented == data,
           do: raise("Function #{fun} is not implemented in module #{__MODULE__}")
 
-        result = :persistent_term.put(key(fun, args), data)
-        {{fun, args}, result}
+        {key(fun, args), data}
       end
 
-    Enum.all?(result, &match?({_, :ok}, &1))
+    result = for {key, data} <- computed, do: :persistent_term.put(key, data)
+
+    Enum.all?(result, &(&1 == :ok))
   end
 
   # Private functions
@@ -182,38 +184,14 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
       else: metrics
   end
 
-  defp get_metrics_from_json(opts) do
-    key = {__MODULE__, :get_metrics_from_json, opts} |> Sanbase.Cache.hash()
-
-    Sanbase.Cache.get_or_store(key, fn ->
-      data =
-        Sanbase.Clickhouse.MetricAdapter.FileHandler.raw_metrics_json()
-        |> Enum.map(fn map ->
-          changeset = Sanbase.Metric.Registry.Populate.json_map_to_registry_changeset(map)
-
-          if changeset.valid? do
-            changeset |> Ecto.Changeset.apply_changes()
-          else
-            Logger.error("""
-            [#{__MODULE__}] JSON map of metric with error: #{map["name"]}
-            Error: #{Sanbase.Utils.ErrorHandling.changeset_errors_string(changeset)}
-            """)
-          end
-        end)
-        |> Enum.reject(&is_nil/1)
-        |> Sanbase.Metric.Registry.resolve_safe()
-        |> then(fn {list, _registries_with_errors} ->
-          if Keyword.get(opts, :remove_hard_deprecated, true),
-            do: remove_hard_deprecated(list),
-            else: list
-        end)
-
-      {:ok, data}
-    end)
+  # DB errors raise; turn them into {:error, _} so get_metrics/2 retries them.
+  defp fetch_metrics_from_registry(opts) do
+    get_metrics_from_registry(opts)
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, error}
   end
 
-  # Retried a few times, sleeping 5ms to 2s from the second attempt on. If every attempt
-  # fails, the local files are used.
+  # Retried with growing sleeps (up to 5s), then raises. No fallback; failures are not cached.
   @sleep_time_ms %{
     1 => 0,
     2 => 5,
@@ -233,20 +211,24 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   #     past
   #   from: the name of the calling function, used in logs for debugging
   defp get_metrics(opts, attempt \\ 1) do
-    case get_metrics_from_registry(opts) do
+    case fetch_metrics_from_registry(opts) do
       {:ok, data} ->
         data
 
-      {:error, _} when attempt <= @max_attempts ->
-        Process.sleep(@sleep_time_ms[attempt])
+      {:error, _} when attempt < @max_attempts ->
+        Process.sleep(@sleep_time_ms[attempt + 1])
         get_metrics(opts, attempt + 1)
 
-      {:error, _error} ->
+      {:error, error} ->
         emit_event(:ok, :metric_registry_failed_to_load, %{})
-        {:ok, data} = get_metrics_from_json(opts)
-        data
+
+        raise "Failed to load the metric registry from the database after " <>
+                "#{@max_attempts} attempts. Last error: #{error_message(error)}"
     end
   end
+
+  defp error_message(error) when is_exception(error), do: Exception.message(error)
+  defp error_message(error), do: inspect(error)
 
   # The data in persistent_term under `key`, computed with `compute(key)` and stored first
   # if missing. Packing `fun` and `args` in one list keeps `compute/2` two-argument, which
@@ -272,7 +254,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   # that interferes with the refresh and leaves the data stale.
   defp compute(:aggregations, []), do: Sanbase.Metric.SqlQuery.Helper.aggregations()
 
-  defp compute(:aggregations_with_nil, []), do: [nil] ++ aggregations()
+  defp compute(:aggregations_with_nil, []), do: [nil] ++ compute(:aggregations, [])
 
   defp compute(:access_map, []) do
     get_metrics([])
@@ -446,7 +428,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   end
 
   defp compute(:metrics_mapset_with_access, [level]) when level in [:free, :restricted] do
-    access_map()
+    compute(:access_map, [])
     |> Enum.reduce(MapSet.new(), fn {metric, restrictions}, acc ->
       if resolve_access_level(restrictions) === level,
         do: MapSet.put(acc, metric),

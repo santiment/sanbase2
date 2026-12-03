@@ -200,7 +200,9 @@ defmodule Sanbase.Mixfile do
         "database_safety",
         "ecto.drop -r Sanbase.Repo",
         "ecto.create -r Sanbase.Repo",
-        "ecto.load -r Sanbase.Repo"
+        "ecto.load -r Sanbase.Repo",
+        # Empty tables, so no confirmation prompt
+        "metric_registry.load"
       ],
       "ecto.migrate": [
         "load_dotenv",

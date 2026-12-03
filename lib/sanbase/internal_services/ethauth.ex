@@ -100,7 +100,20 @@ defmodule Sanbase.InternalServices.Ethauth do
     Tesla.client([
       Sanbase.ExternalServices.ErrorCatcher.Middleware,
       {Tesla.Middleware.BaseUrl, ethauth_url},
-      Tesla.Middleware.Logger
+      {Tesla.Middleware.Logger, level: &log_level/1}
     ])
   end
+
+  # ethauth answers 500 whenever the contract call fails, including for
+  # contracts that have no `decimals()` or `totalSupply()`. The project info
+  # scraper asks about such contracts on every run, so these responses are
+  # expected and are logged as warnings. Other endpoints keep the default
+  # levels.
+  @token_info_paths ["/decimals", "/total_supply"]
+
+  defp log_level({:ok, %Tesla.Env{status: status, url: url}}) when status >= 400 do
+    if URI.parse(url).path in @token_info_paths, do: :warning, else: :default
+  end
+
+  defp log_level(_response), do: :default
 end

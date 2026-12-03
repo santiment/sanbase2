@@ -157,16 +157,46 @@ defmodule Sanbase.Intercom do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
         Jason.decode(body)
 
-      {:ok, %HTTPoison.Response{} = response} ->
-        Logger.error(
-          "Error fetching intercom events for url: #{url}. Response: #{inspect(response)}"
+      # Users that were never synced to Intercom have no contact there.
+      # They have no events, so this is not an error.
+      {:ok, %HTTPoison.Response{status_code: 404}} ->
+        {:ok, %{"events" => []}}
+
+      # Log only the status and Intercom's error codes: the response struct
+      # also holds the request with its Authorization header, and the body
+      # is not guaranteed to be free of user data.
+      {:ok, %HTTPoison.Response{status_code: status, body: body}} ->
+        Logger.warning(
+          "Error fetching intercom events for url: #{url}. Status: #{status}. Errors: #{intercom_errors(body)}"
         )
 
-        {:error, response}
+        {:error, status}
 
-      {:error, reason} ->
-        Logger.error("Error fetching intercom events for url: #{url}. Reason: #{inspect(reason)}")
-        {:error, reason}
+      {:error, %HTTPoison.Error{} = error} ->
+        Logger.error(
+          "Error fetching intercom events for url: #{url}. Reason: #{HTTPoison.Error.message(error)}"
+        )
+
+        {:error, error}
+    end
+  end
+
+  # Intercom errors look like
+  # {"type": "error.list", "errors": [{"code": "...", "message": "..."}]}.
+  # Anything else is left out of the logs.
+  defp intercom_errors(body) do
+    case Jason.decode(body) do
+      {:ok, %{"type" => "error.list", "errors" => errors}} when is_list(errors) ->
+        errors
+        |> Enum.map(fn
+          %{} = error -> "#{error["code"]}: #{error["message"]}"
+          _ -> "unknown"
+        end)
+        |> Enum.join("; ")
+        |> String.slice(0, 500)
+
+      _ ->
+        "(not an Intercom error list, body not logged)"
     end
   end
 

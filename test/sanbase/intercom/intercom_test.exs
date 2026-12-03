@@ -42,6 +42,30 @@ defmodule Sanbase.IntercomTest do
     end
   end
 
+  test "an Intercom error list is logged as its codes and messages" do
+    body =
+      ~s({"type":"error.list","request_id":"abc","errors":[{"code":"unauthorized","message":"Access Token Invalid"}]})
+
+    with_mock HTTPoison,
+      get: fn _url, _headers -> {:ok, %HTTPoison.Response{status_code: 401, body: body}} end do
+      log = capture_log(fn -> assert Sanbase.Intercom.get_events_for_user(1) == [] end)
+
+      assert log =~ "Errors: unauthorized: Access Token Invalid"
+    end
+  end
+
+  test "a body that is not an Intercom error list is not logged" do
+    with_mock HTTPoison,
+      get: fn _url, _headers ->
+        {:ok, %HTTPoison.Response{status_code: 502, body: "<html>user@example.com</html>"}}
+      end do
+      log = capture_log(fn -> assert Sanbase.Intercom.get_events_for_user(1) == [] end)
+
+      assert log =~ "Status: 502"
+      refute log =~ "user@example.com"
+    end
+  end
+
   test "events from all pages are collected" do
     page_2 = "https://api.intercom.io/events/page2"
 

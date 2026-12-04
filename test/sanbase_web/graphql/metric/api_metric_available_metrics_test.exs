@@ -103,21 +103,25 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
 
   test "available metrics for selector with a slug and a null contract returns the metrics",
        context do
-    # Unique slug so the per-module available metrics cache is not shared with other tests
-    slug = "test-slug-#{System.unique_integer([:positive])}"
+    project = insert(:random_project, twitter_link: "https://twitter.com/example")
 
-    Enum.each(
-      Sanbase.Metric.Helper.metric_modules(),
-      &Mimic.stub(&1, :available_metrics, fn _selector, _opts -> {:ok, ["price_usd"]} end)
-    )
+    # Only the Twitter adapter runs for real; it matches a contract address before a slug
+    Sanbase.Metric.Helper.metric_modules()
+    |> List.delete(Sanbase.Twitter.MetricAdapter)
+    |> Enum.each(&Mimic.stub(&1, :available_metrics, fn _selector, _opts -> {:ok, []} end))
+
+    slug_only = get_available_metrics_for_selector(context.conn, %{slug: project.slug})
 
     query = """
     {
-      getAvailableMetricsForSelector(selector: {slug: "#{slug}", contractAddress: null})
+      getAvailableMetricsForSelector(selector: {slug: "#{project.slug}", contractAddress: null})
     }
     """
 
-    assert execute_query(context.conn, query, "getAvailableMetricsForSelector") == ["price_usd"]
+    result = execute_query(context.conn, query, "getAvailableMetricsForSelector")
+
+    assert "twitter_followers" in slug_only
+    assert Enum.sort(result) == Enum.sort(slug_only)
   end
 
   test "available metrics with selector slug", context do

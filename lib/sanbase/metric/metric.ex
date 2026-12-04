@@ -893,6 +893,11 @@ defmodule Sanbase.Metric do
   end
 
   def available_metrics_for_selector(selector, opts) do
+    # The adapters match `%{contract_address: _}` before `%{slug: _}`, so a null
+    # contract address next to a slug must not reach them.
+    selector =
+      Map.reject(selector, fn {k, v} -> k in [:slug, :contract_address] and is_nil(v) end)
+
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     lookback_days = Keyword.get(opts, :lookback_days)
     # `ordered: true` so each result zips back to its module even on `{:exit, :timeout}`

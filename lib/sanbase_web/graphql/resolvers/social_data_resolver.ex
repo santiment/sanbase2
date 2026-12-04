@@ -232,7 +232,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
         _root,
         %{selector: %{word: word}, source: source, size: size, from: from, to: to},
         _resolution
-      ) do
+      )
+      when is_binary(word) do
     size = Enum.min([size, 30])
     SocialData.word_context([word], source, size, from, to)
   end
@@ -241,9 +242,14 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
         _root,
         %{selector: %{words: words}, source: source, size: size, from: from, to: to},
         _resolution
-      ) do
+      )
+      when is_list(words) do
     size = Enum.min([size, 30])
     SocialData.word_context(words, source, size, from, to)
+  end
+
+  def words_context(_root, _args, _resolution) do
+    {:error, "Missing required `selector` argument with a `word` or `words` field"}
   end
 
   def word_context(

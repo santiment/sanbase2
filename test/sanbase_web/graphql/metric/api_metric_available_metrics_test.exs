@@ -73,6 +73,19 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     assert error_msg == "Missing required `selector` argument"
   end
 
+  test "get available metrics for selector without slug, contract or address returns an error",
+       context do
+    query = """
+    {
+      getAvailableMetricsForSelector(selector: {text: "lido"})
+    }
+    """
+
+    error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+    assert error_msg =~ "The provided selector %{text: \"lido\"} is not supported"
+    assert error_msg =~ "slug, contractAddress, address"
+  end
+
   test "available metrics with selector slug", context do
     available_metrics = Sanbase.Metric.available_metrics()
 

@@ -122,6 +122,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
           metrics = metrics |> Enum.uniq() |> Enum.sort(:asc)
 
           {:nocache, {:ok, metrics}}
+
+        {:error, _} = error ->
+          error
       end
     end
   end

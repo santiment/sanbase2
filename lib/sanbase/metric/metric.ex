@@ -880,6 +880,16 @@ defmodule Sanbase.Metric do
     {:ok, metrics}
   end
 
+  def available_metrics_for_selector(selector, _opts)
+      when not is_map(selector) or
+             (not is_map_key(selector, :slug) and not is_map_key(selector, :contract_address)) do
+    {:error,
+     Sanbase.Metric.Utils.unsupported_selector_error(
+       if(is_map(selector), do: selector, else: %{}),
+       "The selector must have one of the following fields: slug, contractAddress, address"
+     )}
+  end
+
   def available_metrics_for_selector(selector, opts) do
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     lookback_days = Keyword.get(opts, :lookback_days)

@@ -92,6 +92,15 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfoTest do
     end
   end
 
+  test "returns an error when the request fails" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    Tesla.Mock.mock(fn %{method: :get} -> {:error, :timeout} end)
+
+    assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+    assert error =~ "Reason: :timeout"
+  end
+
   test "returns an error when the invalid slugs match none of the projects" do
     p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
 

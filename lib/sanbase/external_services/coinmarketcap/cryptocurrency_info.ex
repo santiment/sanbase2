@@ -39,6 +39,13 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
 
       {:ok, %Tesla.Env{} = resp} ->
         handle_error_response(projects, resp)
+
+      {:error, reason} ->
+        error_msg =
+          "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Reason: #{inspect(reason)}"
+
+        Logger.error(error_msg)
+        {:error, error_msg}
     end
   end
 

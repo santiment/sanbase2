@@ -54,16 +54,22 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
     %Tesla.Env{status: status, body: body} = resp
     projects_count = Enum.count(projects)
 
-    case parse_invalid_slugs_error(body) do
-      [] ->
-        error_msg =
-          "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Status: #{status}"
+    cleaned_projects =
+      case parse_invalid_slugs_error(body) do
+        [] -> projects
+        invalid_slugs -> clean_invalid_slugs(projects, invalid_slugs)
+      end
 
-        Logger.warning(error_msg)
-        {:error, error_msg}
+    # Retry only if some invalid slugs were removed, otherwise the same request
+    # would be sent again forever.
+    if cleaned_projects == projects do
+      error_msg =
+        "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Status: #{status}"
 
-      invalid_slugs when is_list(invalid_slugs) ->
-        fetch_data(clean_invalid_slugs(projects, invalid_slugs))
+      Logger.warning(error_msg)
+      {:error, error_msg}
+    else
+      fetch_data(cleaned_projects)
     end
   end
 

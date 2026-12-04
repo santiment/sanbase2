@@ -101,6 +101,25 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     end
   end
 
+  test "available metrics for selector with a slug and a null contract returns the metrics",
+       context do
+    # Unique slug so the per-module available metrics cache is not shared with other tests
+    slug = "test-slug-#{System.unique_integer([:positive])}"
+
+    Enum.each(
+      Sanbase.Metric.Helper.metric_modules(),
+      &Mimic.stub(&1, :available_metrics, fn _selector, _opts -> {:ok, ["price_usd"]} end)
+    )
+
+    query = """
+    {
+      getAvailableMetricsForSelector(selector: {slug: "#{slug}", contractAddress: null})
+    }
+    """
+
+    assert execute_query(context.conn, query, "getAvailableMetricsForSelector") == ["price_usd"]
+  end
+
   test "available metrics with selector slug", context do
     available_metrics = Sanbase.Metric.available_metrics()
 

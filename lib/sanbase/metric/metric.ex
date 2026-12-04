@@ -882,9 +882,9 @@ defmodule Sanbase.Metric do
 
   def available_metrics_for_selector(selector, _opts)
       when not is_map(selector) or
-             (not is_map_key(selector, :slug) and not is_map_key(selector, :contract_address)) or
-             (is_map_key(selector, :slug) and selector.slug == nil) or
-             (is_map_key(selector, :contract_address) and selector.contract_address == nil) do
+             (not (is_map_key(selector, :slug) and selector.slug != nil) and
+                not (is_map_key(selector, :contract_address) and
+                       selector.contract_address != nil)) do
     {:error,
      Sanbase.Metric.Utils.unsupported_selector_error(
        if(is_map(selector), do: selector, else: %{}),

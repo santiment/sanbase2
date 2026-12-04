@@ -92,6 +92,17 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfoTest do
     end
   end
 
+  test "returns an error when a successful response has an invalid body" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    for body <- ["<html>Not JSON</html>", Jason.encode!(%{status: %{error_code: 0}})] do
+      Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: body} end)
+
+      assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+      assert error =~ "Invalid response body"
+    end
+  end
+
   test "returns an error when the request fails" do
     p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
 

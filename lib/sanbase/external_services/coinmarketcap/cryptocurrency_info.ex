@@ -31,11 +31,21 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
     |> get()
     |> case do
       {:ok, %Tesla.Env{status: 200, body: body}} ->
-        Logger.info(
-          "[CMC] Successfully fetched cryptocurrency info for: #{projects_count} projects."
-        )
+        case parse_json(body) do
+          {:ok, data} ->
+            Logger.info(
+              "[CMC] Successfully fetched cryptocurrency info for: #{projects_count} projects."
+            )
 
-        {:ok, parse_json(body)}
+            {:ok, data}
+
+          :error ->
+            error_msg =
+              "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Invalid response body"
+
+            Logger.error(error_msg)
+            {:error, error_msg}
+        end
 
       {:ok, %Tesla.Env{} = resp} ->
         handle_error_response(projects, resp)
@@ -107,11 +117,15 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
   end
 
   defp parse_json(json) do
-    json
-    |> Jason.decode!()
-    |> Map.fetch!("data")
-    |> Enum.map(fn {_, %{"slug" => slug, "logo" => logo}} ->
-      %__MODULE__{slug: slug, logo: logo}
-    end)
+    case Jason.decode(json) do
+      {:ok, %{"data" => data}} when is_map(data) ->
+        {:ok,
+         for {_, %{"slug" => slug, "logo" => logo}} <- data do
+           %__MODULE__{slug: slug, logo: logo}
+         end}
+
+      _ ->
+        :error
+    end
   end
 end

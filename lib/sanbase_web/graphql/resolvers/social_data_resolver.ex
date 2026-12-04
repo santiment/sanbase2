@@ -215,12 +215,17 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
         _root,
         %{selector: %{words: words}} = args,
         _resolution
-      ) do
+      )
+      when is_list(words) do
     treat_as_lucene = Map.get(args, :treat_word_as_lucene_query, false)
 
     SocialData.SocialDominance.words_social_dominance(words,
       treat_word_as_lucene_query: treat_as_lucene
     )
+  end
+
+  def words_social_dominance(_root, _args, _resolution) do
+    {:error, "Missing required `selector` argument with a `words` field"}
   end
 
   def words_context(

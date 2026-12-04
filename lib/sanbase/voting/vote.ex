@@ -211,29 +211,47 @@ defmodule Sanbase.Vote do
 
   def entity_key(_), do: nil
 
+  @user_votes_stats_entities [
+    {:insight_votes, :post},
+    {:watchlist_votes, :watchlist},
+    {:chart_configuration_votes, :chart_configuration},
+    {:alert_votes, :user_trigger},
+    {:dashboard_votes, :dashboard},
+    {:query_votes, :query}
+  ]
+
+  @doc ~s"""
+  Return the number of votes other users gave to the entities owned by `user_id`,
+  per entity type and in total. A vote row counts with its `count`, so a user who
+  votes 3 times on an insight adds 3. Votes on the user's own entities are not
+  counted.
+  """
+  @spec user_total_votes(non_neg_integer()) :: {:ok, map()}
   def user_total_votes(user_id) do
+    [{first_key, first_assoc} | rest] = @user_votes_stats_entities
+
     query =
-      from(
-        v in __MODULE__,
-        where: v.user_id == ^user_id,
-        select: %{
-          insight_votes: fragment("COUNT(CASE WHEN post_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          watchlist_votes:
-            fragment("COUNT(CASE WHEN watchlist_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          chart_configuration_votes:
-            fragment("COUNT(CASE WHEN chart_configuration_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          alert_votes: fragment("COUNT(CASE WHEN user_trigger_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          dashboard_votes:
-            fragment("COUNT(CASE WHEN dashboard_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          query_votes: fragment("COUNT(CASE WHEN query_id IS NOT NULL THEN 1 ELSE 0 END)")
-        }
-      )
+      Enum.reduce(rest, received_votes_query(user_id, first_key, first_assoc), fn
+        {key, assoc}, acc -> union_all(acc, ^received_votes_query(user_id, key, assoc))
+      end)
 
-    votes = Repo.one(query)
-    # Put the total_votes as a separate field
-    votes = Map.put(votes, :total_votes, Enum.sum(Map.values(votes)))
+    received = query |> Repo.all() |> Map.new()
 
-    {:ok, votes}
+    votes =
+      Map.new(@user_votes_stats_entities, fn {key, _assoc} ->
+        {key, Map.get(received, Atom.to_string(key)) || 0}
+      end)
+
+    {:ok, Map.put(votes, :total_votes, Enum.sum(Map.values(votes)))}
+  end
+
+  defp received_votes_query(user_id, key, assoc) do
+    from(
+      v in __MODULE__,
+      join: e in assoc(v, ^assoc),
+      where: e.user_id == ^user_id and v.user_id != ^user_id,
+      select: {type(^Atom.to_string(key), :string), sum(v.count)}
+    )
   end
 
   # Private functions

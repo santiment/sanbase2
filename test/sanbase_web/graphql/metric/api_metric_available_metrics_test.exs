@@ -86,6 +86,21 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     assert error_msg =~ "slug, contractAddress, address"
   end
 
+  test "get available metrics for selector with a null slug or contract returns an error",
+       context do
+    for selector <- ["{slug: null}", "{contractAddress: null}"] do
+      query = """
+      {
+        getAvailableMetricsForSelector(selector: #{selector})
+      }
+      """
+
+      error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+      assert error_msg =~ "is not supported"
+      assert error_msg =~ "slug, contractAddress, address"
+    end
+  end
+
   test "available metrics with selector slug", context do
     available_metrics = Sanbase.Metric.available_metrics()
 

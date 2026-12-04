@@ -19,7 +19,11 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     # before the column existed - those fall back to matching by user and
     # creation time, see with_subscriptions/1.
     field(:subscription_ids, {:array, :integer}, default: [])
+    # Who granted the trial and through which tool. `nil` for trials granted before
+    # these were recorded, and for ones created without them (the generic admin).
+    field(:source, Ecto.Enum, values: [:admin_panel, :mcp])
     belongs_to(:user, User)
+    belongs_to(:granted_by, User)
 
     timestamps()
   end
@@ -96,6 +100,24 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end)
   end
 
+  @doc """
+  The plans a promo trial can be granted on outside the admin panel, with their product
+  preloaded: the promo trial plans whose access and API call limits follow from the plan
+  alone.
+
+  Left out are `BUNDLE` (its limits come from the subscription's items, which a trial
+  does not have), the bespoke `CUSTOM_*` contracts, the unlimited `CUSTOM` plan and the
+  purchasing power parity copies of plans that are listed anyway.
+  """
+  @spec grantable_plans() :: [%Plan{}]
+  def grantable_plans() do
+    promo_trial_plans_query()
+    |> where([p], not coalesce(p.is_ppp, false))
+    |> preload([p, prod], product: prod)
+    |> Sanbase.Repo.all()
+    |> Enum.filter(&(Plan.type(&1.name) == :standard and &1.name != "CUSTOM"))
+  end
+
   defp promo_trial_plans_query do
     from(p in Plan,
       join: prod in assoc(p, :product),
@@ -106,33 +128,47 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     )
   end
 
-  def create_promo_trial(%{"plans" => plans, "trial_days" => trial_days, "user_id" => user_id}) do
-    create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id})
+  @doc """
+  Grant a promo trial: one Stripe trial subscription per plan, cancelled just before the
+  trial ends so the user is never charged, and a `promo_trials` record linking them.
+
+  Options:
+    * `:granted_by` - the `%User{}` granting the trial, recorded on the promo trial and
+      in the Stripe subscription's metadata.
+    * `:source` - the tool it was granted with, `:admin_panel` or `:mcp`.
+  """
+  def create_promo_trial(attrs, opts \\ [])
+
+  def create_promo_trial(
+        %{"plans" => plans, "trial_days" => trial_days, "user_id" => user_id},
+        opts
+      ) do
+    create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id}, opts)
   end
 
-  def create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id})
+  def create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id}, opts)
       when is_list(plans) do
     user_id = maybe_convert_to_integer(user_id)
     {:ok, user} = User.by_id(user_id)
     plans = Enum.map(plans, &maybe_convert_to_integer/1)
     trial_days = maybe_convert_to_integer(trial_days)
 
-    create_promo_subscriptions(user, plans, trial_days)
+    create_promo_subscriptions(user, plans, trial_days, opts)
   end
 
-  def create_promo_trial(%{plan_id: plan_id, trial_days: trial_days, user_id: user_id}) do
+  def create_promo_trial(%{plan_id: plan_id, trial_days: trial_days, user_id: user_id}, opts) do
     plan_id = maybe_convert_to_integer(plan_id)
     {:ok, user} = User.by_id(user_id)
     trial_days = maybe_convert_to_integer(trial_days)
 
-    create_promo_subscription(user, plan_id, trial_days)
+    create_promo_subscription(user, plan_id, trial_days, opts)
   end
 
-  defp create_promo_subscriptions(%User{} = user, plans, trial_days) when is_list(plans) do
+  defp create_promo_subscriptions(%User{} = user, plans, trial_days, opts) when is_list(plans) do
     with {:ok, user} <- Billing.create_or_update_stripe_customer(user),
-         {:ok, subscriptions} <- promo_subscribe(user, plans, trial_days),
+         {:ok, subscriptions} <- promo_subscribe(user, plans, trial_days, opts),
          {:ok, _promo_trial} <-
-           insert_promo_trial_record(user.id, plans, trial_days, subscriptions) do
+           insert_promo_trial_record(user.id, plans, trial_days, subscriptions, opts) do
       {:ok, subscriptions}
     else
       {:error, error} ->
@@ -140,11 +176,11 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp create_promo_subscription(%User{} = user, plan_id, trial_days) do
+  defp create_promo_subscription(%User{} = user, plan_id, trial_days, opts) do
     with {:ok, user} <- Billing.create_or_update_stripe_customer(user),
-         {:ok, subscription} <- promo_subscribe(user, plan_id, trial_days),
+         {:ok, subscription} <- promo_subscribe(user, plan_id, trial_days, opts),
          {:ok, _promo_trial} <-
-           insert_promo_trial_record(user.id, [plan_id], trial_days, [subscription]) do
+           insert_promo_trial_record(user.id, [plan_id], trial_days, [subscription], opts) do
       {:ok, subscription}
     else
       {:error, error} ->
@@ -152,11 +188,15 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp insert_promo_trial_record(user_id, plans, trial_days, subscriptions) do
+  defp insert_promo_trial_record(user_id, plans, trial_days, subscriptions, opts) do
     plan_ids = Enum.map(plans, &to_string/1)
     subscription_ids = subscriptions |> List.wrap() |> Enum.map(& &1.id)
 
-    %__MODULE__{}
+    # Set rather than cast: who granted it is never taken from the attrs.
+    %__MODULE__{
+      granted_by_id: granted_by_id(opts),
+      source: Keyword.get(opts, :source)
+    }
     |> changeset(%{
       user_id: user_id,
       trial_days: trial_days,
@@ -166,10 +206,17 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     |> Sanbase.Repo.insert()
   end
 
-  defp promo_subscribe(user, plan_ids, trial_days) when is_list(plan_ids) do
+  defp granted_by_id(opts) do
+    case Keyword.get(opts, :granted_by) do
+      %User{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  defp promo_subscribe(user, plan_ids, trial_days, opts) when is_list(plan_ids) do
     subscriptions =
       Plan.by_ids(plan_ids)
-      |> Enum.map(&subscribe_to_plan(user, &1, trial_days))
+      |> Enum.map(&subscribe_to_plan(user, &1, trial_days, opts))
 
     groups = Enum.group_by(subscriptions, fn {ok_or_error, _} -> ok_or_error end)
 
@@ -180,14 +227,17 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp promo_subscribe(user, plan_id, trial_days) do
+  defp promo_subscribe(user, plan_id, trial_days, opts) do
     plan = Plan.by_id(plan_id)
 
-    subscribe_to_plan(user, plan, trial_days)
+    subscribe_to_plan(user, plan, trial_days, opts)
   end
 
-  defp subscribe_to_plan(user, plan, trial_days) do
-    subscription_data = promotional_subsciption_data(user, plan, trial_days)
+  defp subscribe_to_plan(user, plan, trial_days, opts) do
+    subscription_data =
+      user
+      |> promotional_subsciption_data(plan, trial_days)
+      |> put_grant_metadata(opts)
 
     with {:ok, stripe_sub} <- StripeApi.create_subscription(subscription_data),
          {:ok, subscription} <- Subscription.create_subscription_db(stripe_sub, user, plan) do
@@ -205,6 +255,29 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
       cancel_at: trial_end_unix - 60
     }
   end
+
+  # So who granted a trial can be seen from the Stripe dashboard as well.
+  defp put_grant_metadata(subscription_data, opts) do
+    metadata =
+      %{
+        "promo_trial_source" => opts |> Keyword.get(:source) |> maybe_to_string(),
+        "granted_by_user_id" => opts |> granted_by_id() |> maybe_to_string(),
+        "granted_by_email" =>
+          case Keyword.get(opts, :granted_by) do
+            %User{email: email} -> email
+            nil -> nil
+          end
+      }
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+    case metadata == %{} do
+      true -> subscription_data
+      false -> Map.put(subscription_data, :metadata, metadata)
+    end
+  end
+
+  defp maybe_to_string(nil), do: nil
+  defp maybe_to_string(value), do: to_string(value)
 
   # ---------------------------------------------------------------------------
   # Managing already granted promo trials
@@ -230,7 +303,7 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
       |> order_by([pt], desc: pt.id)
       |> limit(^page_size)
       |> offset(^((page - 1) * page_size))
-      |> preload(:user)
+      |> preload([:user, :granted_by])
       |> Sanbase.Repo.all()
 
     {with_subscriptions(promo_trials), total}

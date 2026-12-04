@@ -4179,7 +4179,9 @@ CREATE TABLE public.promo_trials (
     plans character varying(255)[] NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL
+    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL,
+    granted_by_id bigint,
+    source character varying(255)
 );
 
 
@@ -9922,6 +9924,13 @@ CREATE UNIQUE INDEX project_social_volume_query_project_id_index ON public.proje
 
 
 --
+-- Name: promo_trials_granted_by_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX promo_trials_granted_by_id_index ON public.promo_trials USING btree (granted_by_id);
+
+
+--
 -- Name: queries_cache_query_id_user_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -11573,6 +11582,14 @@ ALTER TABLE ONLY public.project_social_volume_query
 
 
 --
+-- Name: promo_trials promo_trials_granted_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.promo_trials
+    ADD CONSTRAINT promo_trials_granted_by_id_fkey FOREIGN KEY (granted_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
 -- Name: promo_trials promo_trials_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12718,6 +12735,7 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261102120000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261102130000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261102134701);
 INSERT INTO public."schema_migrations" (version) VALUES (20261104135841);
+INSERT INTO public."schema_migrations" (version) VALUES (20261105085842);
 INSERT INTO public."schema_migrations" (version) VALUES (20261105115831);
 INSERT INTO public."schema_migrations" (version) VALUES (20261112100000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261112100001);

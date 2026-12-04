@@ -371,13 +371,13 @@ defmodule Sanbase.WatchlistFunction do
   end
 
   def evaluate(%__MODULE__{name: "trending_projects"}, _opts) do
-    projects = Project.List.currently_trending_projects()
-
-    {:ok,
-     %{
-       projects: projects,
-       total_projects_count: length(projects)
-     }}
+    with {:ok, projects} <- Project.List.currently_trending_projects() do
+      {:ok,
+       %{
+         projects: projects,
+         total_projects_count: length(projects)
+       }}
+    end
   end
 
   def evaluate(%__MODULE__{name: "empty"}, _opts) do

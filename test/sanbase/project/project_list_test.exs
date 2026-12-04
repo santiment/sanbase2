@@ -42,7 +42,7 @@ defmodule Sanbase.ProjectListTest do
         {:ok, [%{word: "btc"}]}
       end)
 
-      assert Project.List.currently_trending_projects() == []
+      assert Project.List.currently_trending_projects() == {:ok, []}
     end
 
     test "all projects" do
@@ -216,10 +216,24 @@ defmodule Sanbase.ProjectListTest do
          ]}
       end)
 
-      currently_trending_projects = Project.List.currently_trending_projects()
+      {:ok, currently_trending_projects} = Project.List.currently_trending_projects()
 
       assert currently_trending_projects |> length() == 1
       assert currently_trending_projects |> hd() |> Map.get(:slug) == project.slug
+    end
+
+    test "currently trending projects returns an error when trending words fail" do
+      Mimic.stub(Sanbase.SocialData.TrendingWords, :get_currently_trending_words, fn _, _ ->
+        {:error, "The query took too long to complete."}
+      end)
+
+      assert Project.List.currently_trending_projects() ==
+               {:error, "The query took too long to complete."}
+
+      watchlist_function = %Sanbase.WatchlistFunction{name: "trending_projects", args: %{}}
+
+      assert Sanbase.WatchlistFunction.evaluate(watchlist_function, []) ==
+               {:error, "The query took too long to complete."}
     end
   end
 

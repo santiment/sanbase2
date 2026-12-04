@@ -53,6 +53,26 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     assert error_msg =~ "Invalid nameRegexFilter"
   end
 
+  test "get available metrics for selector without a selector returns an error", context do
+    query = """
+    {
+      getAvailableMetricsForSelector
+    }
+    """
+
+    error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+    assert error_msg == "Missing required `selector` argument"
+
+    query = """
+    {
+      getAvailableMetricsForSelector(selector: null)
+    }
+    """
+
+    error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+    assert error_msg == "Missing required `selector` argument"
+  end
+
   test "available metrics with selector slug", context do
     available_metrics = Sanbase.Metric.available_metrics()
 

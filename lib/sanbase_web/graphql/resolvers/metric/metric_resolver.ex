@@ -97,6 +97,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
     end
   end
 
+  def get_available_metrics_for_selector(_root, args, _resolution)
+      when not is_map_key(args, :selector) or args.selector == nil do
+    {:error, "Missing required `selector` argument"}
+  end
+
   def get_available_metrics_for_selector(_root, args, resolution) do
     user_metric_access_level = resolution_to_metric_access_level(resolution)
     lookback_days = resolution_to_available_metrics_lookback_days(resolution)

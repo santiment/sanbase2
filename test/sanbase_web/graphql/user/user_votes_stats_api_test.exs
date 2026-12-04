@@ -125,13 +125,33 @@ defmodule SanbaseWeb.Graphql.UserVotesStatsApiTest do
              Map.merge(@zero_stats, %{"insightVotes" => 1, "totalVotes" => 1})
   end
 
-  test "votes the user gave to their own entities are not counted", context do
+  test "votes the user gave to their own entities are counted", context do
+    # Matches the votes.totalVotes of each entity, which includes the owner's votes
     %{author: author, voter: voter} = context
 
     insight = insert(:published_post, user: author)
 
     vote_n_times(author, %{post_id: insight.id}, 2)
     vote(voter, %{post_id: insight.id})
+
+    assert current_user_votes_stats(context.author_conn) ==
+             Map.merge(@zero_stats, %{"insightVotes" => 3, "totalVotes" => 3})
+  end
+
+  test "votes on deleted or hidden entities are not counted", context do
+    %{author: author, voter: voter} = context
+
+    visible = insert(:published_post, user: author)
+    deleted = insert(:published_post, user: author, is_deleted: true)
+    hidden = insert(:published_post, user: author, is_hidden: true)
+    deleted_watchlist = insert(:watchlist, user: author, is_deleted: true)
+    hidden_dashboard = insert(:dashboard, user: author, is_hidden: true)
+
+    vote(voter, %{post_id: visible.id})
+    vote_n_times(voter, %{post_id: deleted.id}, 2)
+    vote_n_times(voter, %{post_id: hidden.id}, 3)
+    vote(voter, %{watchlist_id: deleted_watchlist.id})
+    vote(voter, %{dashboard_id: hidden_dashboard.id})
 
     assert current_user_votes_stats(context.author_conn) ==
              Map.merge(@zero_stats, %{"insightVotes" => 1, "totalVotes" => 1})

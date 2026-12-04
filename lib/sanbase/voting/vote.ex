@@ -221,10 +221,11 @@ defmodule Sanbase.Vote do
   ]
 
   @doc ~s"""
-  Return the number of votes other users gave to the entities owned by `user_id`,
-  per entity type and in total. A vote row counts with its `count`, so a user who
-  votes 3 times on an insight adds 3. Votes on the user's own entities are not
-  counted.
+  Return the number of votes the entities owned by `user_id` received, per entity
+  type and in total. A vote row counts with its `count`, so a user who votes 3 times
+  on an insight adds 3. Deleted and hidden entities are left out. As with each
+  entity's own `votes.totalVotes`, the owner's votes on their entities are counted,
+  so the totals match the sum over the user's entities.
   """
   @spec user_total_votes(non_neg_integer()) :: {:ok, map()}
   def user_total_votes(user_id) do
@@ -249,7 +250,7 @@ defmodule Sanbase.Vote do
     from(
       v in __MODULE__,
       join: e in assoc(v, ^assoc),
-      where: e.user_id == ^user_id and v.user_id != ^user_id,
+      where: e.user_id == ^user_id and e.is_deleted != true and e.is_hidden != true,
       select: {type(^Atom.to_string(key), :string), sum(v.count)}
     )
   end

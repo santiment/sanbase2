@@ -658,65 +658,84 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
              end) =~ "test error"
     end
 
-    test "a trialing Sanbase PRO subscription cannot change plan at all", context do
+    test "a trialing Sanbase PRO subscription cannot be moved up", context do
       subscription = insert_trialing(:subscription_pro_sanbase, context.user)
 
-      for plan <- [
-            context.plans.plan_pro_sanbase_yearly,
-            context.plans.plan_basic_sanbase,
-            context.plans.plan_pro_plus_sanbase,
-            context.plans.plan_max_sanbase,
-            context.plans.plan_free_sanbase
-          ] do
+      for plan <- [context.plans.plan_pro_plus_sanbase, context.plans.plan_max_sanbase] do
         assert_trial_plan_change_refused(context.conn, subscription, plan)
       end
 
       refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
     end
 
-    test "a trialing SanAPI subscription cannot change plan at all", context do
-      for {factory, targets} <- [
-            {:subscription_pro,
-             [
-               context.plans.plan_pro_yearly,
-               context.plans.plan_essential,
-               context.plans.plan_business_pro_monthly,
-               context.plans.plan_business_max_monthly,
-               context.plans.plan_free
-             ]},
-            {:subscription_essential,
-             [
-               context.plans.plan_essential_yearly,
-               context.plans.plan_pro,
-               context.plans.plan_pro_yearly,
-               context.plans.plan_free
-             ]}
-          ] do
-        subscription =
-          insert(factory,
-            user: context.user,
-            stripe_id: "stripe_id_#{factory}",
-            status: :trialing,
-            trial_end: DateTime.utc_now() |> DateTime.add(10, :day) |> DateTime.truncate(:second)
-          )
+    test "a trialing subscription can be downgraded, keeping the trial and charging nothing",
+         context do
+      subscription = insert_trialing(:subscription_pro_sanbase, context.user)
+      basic = context.plans.plan_basic_sanbase
 
-        for plan <- targets do
-          assert_trial_plan_change_refused(context.conn, subscription, plan)
-        end
-      end
+      query = update_subscription_mutation(subscription.id, basic.id)
+      execute_mutation(context.conn, query, "updateSubscription")
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: basic.id}])
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :update_subscription, [
+               :_,
+               %{trial_end: "now"}
+             ])
     end
 
-    test "a promo trial on a plan that is never trialled cannot change plan either", context do
+    test "a trialing subscription on a plan that is never trialled can change interval",
+         context do
+      # A Business trial is given by hand and can be on any Business plan.
+      subscription = insert_trialing(:subscription_business_max_monthly, context.user)
+      yearly = context.plans.plan_business_max_yearly
+
+      query = update_subscription_mutation(subscription.id, yearly.id)
+      execute_mutation(context.conn, query, "updateSubscription")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :update_subscription, [
+               :_,
+               %{trial_end: "now"}
+             ])
+    end
+
+    test "a trialing BUSINESS_MAX subscription can be downgraded to BUSINESS_PRO", context do
       subscription = insert_trialing(:subscription_business_max_monthly, context.user)
 
       for plan <- [
-            context.plans.plan_business_max_yearly,
-            context.plans.plan_business_pro_monthly
+            context.plans.plan_business_pro_monthly,
+            context.plans.plan_business_pro_yearly
+          ] do
+        query = update_subscription_mutation(subscription.id, plan.id)
+        execute_mutation(context.conn, query, "updateSubscription")
+
+        assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: plan.id}])
+      end
+    end
+
+    test "a trialing SanAPI PRO subscription cannot be moved to Business", context do
+      subscription = insert_trialing(:subscription_pro, context.user)
+
+      for plan <- [
+            context.plans.plan_business_pro_monthly,
+            context.plans.plan_business_max_monthly
           ] do
         assert_trial_plan_change_refused(context.conn, subscription, plan)
       end
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a trialing BUSINESS_PRO subscription cannot be moved up to BUSINESS_MAX", context do
+      subscription = insert_trialing(:subscription_business_pro_monthly, context.user)
+
+      assert_trial_plan_change_refused(
+        context.conn,
+        subscription,
+        context.plans.plan_business_max_monthly
+      )
 
       refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
     end
@@ -731,13 +750,19 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
           trial_end: DateTime.utc_now() |> DateTime.add(3, :day) |> DateTime.truncate(:second)
         )
 
-      assert_trial_plan_change_refused(
-        context.conn,
-        subscription,
-        context.plans.plan_pro_sanbase_yearly
-      )
+      assert_trial_plan_change_refused(context.conn, subscription, context.plans.plan_max_sanbase)
 
       refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a trialing subscription can move between trialled plans", context do
+      subscription = insert_trialing(:subscription_pro_sanbase, context.user)
+      yearly = context.plans.plan_pro_sanbase_yearly
+
+      query = update_subscription_mutation(subscription.id, yearly.id)
+      execute_mutation(context.conn, query, "updateSubscription")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
     end
 
     test "a subscription whose trial has ended can change interval", context do
@@ -1149,7 +1174,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
 
     capture_log(fn ->
       assert execute_mutation_with_error(conn, query) =~
-               "Plan changes are not available during the free trial",
+               "is not available during the free trial",
              "#{plan.name} (#{plan.interval}) must be refused"
     end)
   end

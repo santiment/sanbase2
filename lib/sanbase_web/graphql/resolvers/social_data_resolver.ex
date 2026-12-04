@@ -194,9 +194,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
 
   def words_social_volume(
         _root,
-        %{selector: %{words: _words} = selector, from: from, to: to, interval: interval} = args,
+        %{selector: %{words: words} = selector, from: from, to: to, interval: interval} = args,
         _resolution
-      ) do
+      )
+      when is_list(words) do
     treat_as_lucene = Map.get(args, :treat_word_as_lucene_query, false)
     is_market_metric = Map.get(args, :is_market_metric, false)
 

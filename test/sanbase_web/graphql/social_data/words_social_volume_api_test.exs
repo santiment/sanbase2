@@ -174,7 +174,7 @@ defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
   end
 
   test "returns an error when the selector has no words", context do
-    for selector <- ["", "selector: { word: \"btc\" }"] do
+    for selector <- ["", "selector: { word: \"btc\" }", "selector: { words: null }"] do
       query = """
       {
         wordsSocialVolume(

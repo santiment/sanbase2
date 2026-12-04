@@ -172,4 +172,24 @@ defmodule SanbaseWeb.Graphql.WordsSocialVolumeApiTest do
              }
            }
   end
+
+  test "returns an error when the selector has no words", context do
+    for selector <- ["", "selector: { word: \"btc\" }"] do
+      query = """
+      {
+        wordsSocialVolume(
+          #{selector}
+          from: "2024-09-28T00:00:00Z"
+          to: "2024-09-30T00:00:00Z"
+          interval: "1d"
+        ){
+          word
+        }
+      }
+      """
+
+      error_msg = execute_query_with_error(context.conn, query, "wordsSocialVolume")
+      assert error_msg == "Missing required `selector` argument with a `words` field"
+    end
+  end
 end

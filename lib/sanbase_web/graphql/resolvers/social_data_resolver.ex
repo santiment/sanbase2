@@ -206,6 +206,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
     )
   end
 
+  def words_social_volume(_root, _args, _resolution) do
+    {:error, "Missing required `selector` argument with a `words` field"}
+  end
+
   def words_social_dominance(
         _root,
         %{selector: %{words: words}} = args,

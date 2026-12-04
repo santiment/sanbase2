@@ -77,6 +77,16 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.LogoFetcherTest do
   end
 
   describe "when unsuccessful" do
+    test "skips the projects when fetching the cryptocurrency info fails" do
+      bitcoin = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+      mock(fn %{method: :get} -> %Tesla.Env{status: 500, body: "Internal error"} end)
+
+      assert :ok = LogoFetcher.run()
+      LogoFetcher.run(bitcoin.slug)
+      assert Repo.get(Project, bitcoin.id).logo_url == nil
+    end
+
     test "can handle invalid logo links" do
       bitcoin = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
 

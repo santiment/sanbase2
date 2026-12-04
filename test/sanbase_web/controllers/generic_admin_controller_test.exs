@@ -88,6 +88,22 @@ defmodule SanbaseWeb.GenericAdminControllerTest do
     assert html_response(conn, 200) =~ "You need to provide a resource!"
   end
 
+  test "searching an unknown resource returns 404 rather than raising" do
+    conn =
+      get(sign_in(:role_admin_panel_viewer), ~p"/admin/generic/search", %{
+        "resource" => "no_such_resource",
+        "search" => %{"filters" => %{"0" => %{"field" => "id", "value" => "1"}}}
+      })
+
+    assert html_response(conn, 404) =~ "resource"
+  end
+
+  test "listing an unknown resource returns 404 rather than raising" do
+    conn = get(sign_in(:role_admin_panel_viewer), ~p"/admin/generic?resource=no_such_resource")
+
+    assert html_response(conn, 404) =~ "resource"
+  end
+
   describe "show_action" do
     defp show_action_path(action, id),
       do: ~p"/admin/generic/show_action?#{[action: action, resource: "users", id: id]}"

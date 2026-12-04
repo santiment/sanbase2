@@ -588,12 +588,15 @@ defmodule Sanbase.Project.List do
   def currently_trending_projects(opts \\ [])
 
   def currently_trending_projects(opts) do
-    {:ok, trending_words} =
-      Sanbase.SocialData.TrendingWords.get_currently_trending_words(10, :all)
+    with {:ok, trending_words} <-
+           Sanbase.SocialData.TrendingWords.get_currently_trending_words(10, :all) do
+      projects =
+        trending_words
+        |> Enum.map(&String.downcase(&1.word))
+        |> by_name_ticker_slug(opts)
 
-    trending_words
-    |> Enum.map(&String.downcase(&1.word))
-    |> by_name_ticker_slug(opts)
+      {:ok, projects}
+    end
   end
 
   # Private functions

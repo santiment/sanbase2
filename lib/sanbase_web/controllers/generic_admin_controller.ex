@@ -213,12 +213,18 @@ defmodule SanbaseWeb.GenericAdminController do
   end
 
   def index(%Plug.Conn{} = conn, %{"resource" => resource} = params) do
-    page = params["page"] || 0
-    page_size = params["page_size"] || 10
+    case module_from_resource(conn, resource) do
+      nil ->
+        conn |> put_status(:not_found) |> render("error.html", message: "Unknown resource.")
 
-    render(%Plug.Conn{} = conn, "index.html",
-      table: resource_to_table_params(conn, resource, %{page: page, page_size: page_size})
-    )
+      _module ->
+        page = params["page"] || 0
+        page_size = params["page_size"] || 10
+
+        render(%Plug.Conn{} = conn, "index.html",
+          table: resource_to_table_params(conn, resource, %{page: page, page_size: page_size})
+        )
+    end
   end
 
   def index(%Plug.Conn{} = conn, _) do
@@ -266,7 +272,16 @@ defmodule SanbaseWeb.GenericAdminController do
         %Plug.Conn{} = conn,
         %{"resource" => resource, "search" => %{"filters" => filters}} = params
       ) do
-    module = module_from_resource(conn, resource)
+    case module_from_resource(conn, resource) do
+      nil ->
+        conn |> put_status(:not_found) |> render("error.html", message: "Unknown resource.")
+
+      module ->
+        do_search(conn, resource, module, filters, params)
+    end
+  end
+
+  defp do_search(%Plug.Conn{} = conn, resource, module, filters, params) do
     preloads = resource_module_map(conn)[resource][:preloads] || []
     page = to_integer(params["page"] || 0)
     page_size = to_integer(params["page_size"] || 10)

@@ -75,4 +75,61 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfoTest do
 
     assert Enum.map(data, & &1.slug) == ["bitcoin", "ethereum"]
   end
+
+  test "returns an error when the error response is not about invalid slugs" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    for body <- [
+          Jason.encode!(%{
+            status: %{error_code: 500, error_message: "An internal server error occurred. "}
+          }),
+          "<html>Bad Gateway</html>"
+        ] do
+      Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 500, body: body} end)
+
+      assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+      assert error =~ "Status: 500"
+    end
+  end
+
+  test "returns an error when a successful response has an invalid body" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    for body <- ["<html>Not JSON</html>", Jason.encode!(%{status: %{error_code: 0}})] do
+      Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 200, body: body} end)
+
+      assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+      assert error =~ "Invalid response body"
+    end
+  end
+
+  test "returns an error when the request fails" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    Tesla.Mock.mock(fn %{method: :get} -> {:error, :timeout} end)
+
+    assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+    assert error =~ "Reason: :timeout"
+  end
+
+  test "returns an error when the invalid slugs match none of the projects" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    body =
+      Jason.encode!(%{
+        status: %{error_code: 400, error_message: "Invalid value for \"slug\": \"not-a-project\""}
+      })
+
+    calls = start_supervised!({Agent, fn -> 0 end})
+
+    Tesla.Mock.mock(fn %{method: :get} ->
+      calls_so_far = Agent.get_and_update(calls, &{&1, &1 + 1})
+      if calls_so_far > 5, do: raise("fetch_data keeps retrying the same request")
+      %Tesla.Env{status: 400, body: body}
+    end)
+
+    assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+    assert error =~ "Status: 400"
+    assert Agent.get(calls, & &1) == 1
+  end
 end

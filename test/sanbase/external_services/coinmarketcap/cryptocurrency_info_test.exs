@@ -75,4 +75,20 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfoTest do
 
     assert Enum.map(data, & &1.slug) == ["bitcoin", "ethereum"]
   end
+
+  test "returns an error when the error response is not about invalid slugs" do
+    p1 = insert(:project, %{ticker: "BTC", slug: "bitcoin"})
+
+    for body <- [
+          Jason.encode!(%{
+            status: %{error_code: 500, error_message: "An internal server error occurred. "}
+          }),
+          "<html>Bad Gateway</html>"
+        ] do
+      Tesla.Mock.mock(fn %{method: :get} -> %Tesla.Env{status: 500, body: body} end)
+
+      assert {:error, error} = CryptocurrencyInfo.fetch_data([p1])
+      assert error =~ "Status: 500"
+    end
+  end
 end

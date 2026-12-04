@@ -68,14 +68,19 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
   end
 
   defp parse_invalid_slugs_error(error) do
-    %{"status" => %{"error_message" => error_message}} = Jason.decode!(error)
+    case Jason.decode(error) do
+      {:ok, %{"status" => %{"error_message" => ~s|Invalid values for "slug": | <> slugs}}} ->
+        split_invalid_slugs(slugs)
 
-    slugs =
-      case error_message do
-        ~s|Invalid values for "slug": | <> slugs -> slugs
-        ~s|Invalid value for "slug": | <> slug -> slug
-      end
+      {:ok, %{"status" => %{"error_message" => ~s|Invalid value for "slug": | <> slug}}} ->
+        split_invalid_slugs(slug)
 
+      _ ->
+        []
+    end
+  end
+
+  defp split_invalid_slugs(slugs) do
     slugs
     |> String.trim_leading("\"")
     |> String.trim_trailing("\"")

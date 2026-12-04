@@ -272,7 +272,16 @@ defmodule SanbaseWeb.GenericAdminController do
         %Plug.Conn{} = conn,
         %{"resource" => resource, "search" => %{"filters" => filters}} = params
       ) do
-    module = module_from_resource(conn, resource)
+    case module_from_resource(conn, resource) do
+      nil ->
+        conn |> put_status(:not_found) |> render("error.html", message: "Unknown resource.")
+
+      module ->
+        do_search(conn, resource, module, filters, params)
+    end
+  end
+
+  defp do_search(%Plug.Conn{} = conn, resource, module, filters, params) do
     preloads = resource_module_map(conn)[resource][:preloads] || []
     page = to_integer(params["page"] || 0)
     page_size = to_integer(params["page_size"] || 10)

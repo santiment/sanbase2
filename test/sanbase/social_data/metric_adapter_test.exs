@@ -35,4 +35,24 @@ defmodule Sanbase.SocialData.MetricAdapterTest do
       assert error =~ "does not have a first datetime defined"
     end
   end
+
+  describe "bullish/bearish/neutral sentiment metrics" do
+    @sentiment_bb_metrics for type <- ["bearish", "bullish", "neutral"],
+                              source <- ["total", "telegram", "reddit"],
+                              do: "sentiment_#{type}_#{source}"
+
+    test "are released" do
+      for metric <- @sentiment_bb_metrics do
+        assert {:ok, %{status: "released"}} = MetricAdapter.metadata(metric)
+      end
+    end
+
+    test "are not filtered out as experimental metrics" do
+      experimental = Sanbase.Metric.experimental_metrics()
+
+      for metric <- @sentiment_bb_metrics do
+        refute metric in experimental
+      end
+    end
+  end
 end

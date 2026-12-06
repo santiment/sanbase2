@@ -369,4 +369,39 @@ defmodule Sanbase.Billing.Plan.Bundle.EntitlementTest do
     |> Subscription.bundle_entitlement_changeset(entitlement_attrs)
     |> Repo.update()
   end
+
+  describe "cache_key/1" do
+    test "is nil without an entitlement" do
+      assert Entitlement.cache_key(nil) == nil
+    end
+
+    test "holds the packages and versions, never the access maps or call limits" do
+      entitlement = %Entitlement{
+        packages: ["social", "market"],
+        metric_access: %{"accessible" => Enum.map(1..2000, &"metric_#{&1}")},
+        api_call_limits: %{"month" => 1_000_000},
+        package_snapshot_version: 3,
+        schema_version: 1
+      }
+
+      assert Entitlement.cache_key(entitlement) == {["market", "social"], 3, 1}
+    end
+
+    test "differs per packages, snapshot version and schema version" do
+      base = %Entitlement{packages: ["social"], package_snapshot_version: 3, schema_version: 1}
+
+      keys =
+        Enum.map(
+          [
+            base,
+            %{base | packages: ["market"]},
+            %{base | package_snapshot_version: 4},
+            %{base | schema_version: 2}
+          ],
+          &Entitlement.cache_key/1
+        )
+
+      assert keys == Enum.uniq(keys)
+    end
+  end
 end

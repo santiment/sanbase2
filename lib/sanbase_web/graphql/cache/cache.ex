@@ -7,6 +7,9 @@ defmodule SanbaseWeb.Graphql.Cache do
 
   alias __MODULE__, as: CacheMod
   alias SanbaseWeb.Graphql.CachexProvider, as: CacheProvider
+  alias Sanbase.Billing.Subscription
+  alias Sanbase.Billing.Subscription.Grant
+  alias Sanbase.Billing.Plan.Bundle.Entitlement
 
   @ttl 300
   @max_ttl_offset 120
@@ -144,8 +147,9 @@ defmodule SanbaseWeb.Graphql.Cache do
         # `metric` from the parent's args.
         args_from_source = generate_source_args(resolution.source)
 
-        # `include_subscription_in_key: true` puts the current product and plan in the key,
-        # for results depending on the user's subscription such as metric restrictions.
+        # `include_subscription_in_key: true` puts the plan, products, bundle entitlement
+        # and grant in the key, for results depending on the user's subscription such as
+        # metric restrictions.
         args_from_subscription = generate_subscription_args(resolution.context, opts)
         # A private watchlist in the selector is resolved only for its owner, so such
         # results depend on the current user. Results for public watchlists are shared.
@@ -176,14 +180,14 @@ defmodule SanbaseWeb.Graphql.Cache do
     end
   end
 
-  defp generate_user_details_args(%{auth: %{current_user: user}}, opts) do
+  defp generate_user_details_args(%{auth: %{current_user: %{} = user}}, opts) do
     case Keyword.get(opts, :include_user_details_in_key, false) do
       false ->
         []
 
       true ->
         [
-          access_to_experiemental_metrics: user.metric_access_level,
+          metric_access_level: user.metric_access_level,
           available_metrics_lookback_days: user.available_metrics_lookback_days
         ]
     end
@@ -215,7 +219,20 @@ defmodule SanbaseWeb.Graphql.Cache do
         []
 
       true ->
-        [plan: get_in(context, [:auth, :plan]), product_id: get_in(context, [:product_id])]
+        subscription = get_in(context, [:auth, :subscription])
+
+        # Everything the access restrictions are computed from (see
+        # `Sanbase.Billing.Plan.Restrictions.get/6`): the plan name alone is not enough,
+        # as the same plan name gives different access per product, and every BUNDLE
+        # subscription and every grant is customer-specific.
+        [
+          plan: get_in(context, [:auth, :plan]),
+          requested_product_id: context[:requested_product_id],
+          subscription_product_id: context[:subscription_product_id],
+          bundle_entitlement:
+            Subscription.bundle_entitlement(subscription) |> Entitlement.cache_key(),
+          grant: Subscription.grant(subscription) |> Grant.cache_key()
+        ]
     end
   end
 

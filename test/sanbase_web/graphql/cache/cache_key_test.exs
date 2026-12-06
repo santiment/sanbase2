@@ -86,6 +86,31 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
     end
   end
 
+  describe "include_plan_in_key: true" do
+    test "differs per plan only" do
+      resolver = resolver(include_plan_in_key: true)
+      cached = resolve(resolver, subscription_context())
+
+      refute resolve(resolver, subscription_context(plan: "FREE")) == cached
+
+      # Nothing else of the subscription is part of the key
+      for overrides <- [
+            [requested_product_id: 2],
+            [subscription_product_id: 2],
+            [subscription: %Subscription{grant: %Grant{full_history_packages: ["market"]}}]
+          ] do
+        assert resolve(resolver, subscription_context(overrides)) == cached
+      end
+    end
+
+    test "without any option the plan is not part of the key" do
+      resolver = resolver([])
+
+      assert resolve(resolver, subscription_context()) ==
+               resolve(resolver, subscription_context(plan: "FREE"))
+    end
+  end
+
   defp user_context(user), do: %{auth: %{current_user: user}}
 
   describe "include_user_details_in_key: true" do
@@ -103,6 +128,24 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
 
       assert Enum.uniq([released, alpha, lookback]) == [released, alpha, lookback]
       assert resolve(resolver, user_context(%User{metric_access_level: "alpha"})) == alpha
+    end
+
+    test "released users without a lookback override share the anonymous entry" do
+      resolver = resolver(include_user_details_in_key: true)
+
+      anonymous = resolve(resolver, %{auth: %{}})
+
+      assert resolve(resolver, user_context(%User{metric_access_level: "released"})) == anonymous
+      # An unknown level is treated as released by the resolvers
+      assert resolve(resolver, user_context(%User{metric_access_level: "unknown"})) == anonymous
+
+      for user <- [
+            %User{metric_access_level: "alpha"},
+            %User{metric_access_level: "beta"},
+            %User{metric_access_level: "released", available_metrics_lookback_days: 7}
+          ] do
+        refute resolve(resolver, user_context(user)) == anonymous
+      end
     end
 
     test "a nil current user is treated as anonymous instead of raising" do

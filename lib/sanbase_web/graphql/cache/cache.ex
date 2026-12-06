@@ -149,7 +149,7 @@ defmodule SanbaseWeb.Graphql.Cache do
 
         # `include_subscription_in_key: true` puts the plan, products, bundle entitlement
         # and grant in the key, for results depending on the user's subscription such as
-        # metric restrictions.
+        # metric restrictions. `include_plan_in_key: true` puts only the plan name.
         args_from_subscription = generate_subscription_args(resolution.context, opts)
         # A private watchlist in the selector is resolved only for its owner, so such
         # results depend on the current user. Results for public watchlists are shared.
@@ -186,10 +186,18 @@ defmodule SanbaseWeb.Graphql.Cache do
         []
 
       true ->
-        [
-          metric_access_level: user.metric_access_level,
-          available_metrics_lookback_days: user.available_metrics_lookback_days
-        ]
+        case {user.metric_access_level, user.available_metrics_lookback_days} do
+          # Alpha and beta users see more metrics, and a lookback override changes
+          # what counts as available, so these get their own cache entries.
+          {level, lookback_days} when level in ["alpha", "beta"] or not is_nil(lookback_days) ->
+            [metric_access_level: level, available_metrics_lookback_days: lookback_days]
+
+          # Everyone else (released, or an unknown level, which is treated as
+          # released) gets the same result as an anonymous user, so they share its
+          # cache entries. This option never separates one such user from another.
+          _ ->
+            []
+        end
     end
   end
 
@@ -216,7 +224,7 @@ defmodule SanbaseWeb.Graphql.Cache do
   defp generate_subscription_args(context, opts) do
     case Keyword.get(opts, :include_subscription_in_key, false) do
       false ->
-        []
+        generate_plan_args(context, opts)
 
       true ->
         subscription = get_in(context, [:auth, :subscription])
@@ -233,6 +241,19 @@ defmodule SanbaseWeb.Graphql.Cache do
             Subscription.bundle_entitlement(subscription) |> Entitlement.cache_key(),
           grant: Subscription.grant(subscription) |> Grant.cache_key()
         ]
+    end
+  end
+
+  # `include_plan_in_key: true` puts ONLY the effective plan name in the key. It is
+  # for resolvers whose result depends on nothing but `context.auth.plan` (e.g.
+  # masking for FREE users). A resolver that calls Restrictions or AccessChecker, or
+  # reads the product, bundle entitlement or grant in any way, MUST use
+  # `include_subscription_in_key: true` instead, or one customer's result is served
+  # to another. When both are given, the subscription key (which holds the plan) wins.
+  defp generate_plan_args(context, opts) do
+    case Keyword.get(opts, :include_plan_in_key, false) do
+      false -> []
+      true -> [plan: get_in(context, [:auth, :plan])]
     end
   end
 

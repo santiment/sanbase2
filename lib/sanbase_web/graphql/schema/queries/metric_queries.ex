@@ -50,7 +50,12 @@ defmodule SanbaseWeb.Graphql.Schema.MetricQueries do
       """
       arg(:name_regex_filter, :string, default_value: nil)
 
-      cache_resolve(&MetricResolver.get_available_metrics/3, ttl: 300)
+      # The result depends on the user's metric access level (alpha/beta metrics
+      # are filtered out for the rest), so it must be part of the cache key.
+      cache_resolve(&MetricResolver.get_available_metrics/3,
+        ttl: 300,
+        include_user_details_in_key: true
+      )
     end
 
     field :get_available_metrics_for_selector, list_of(:string) do

@@ -138,8 +138,31 @@ defmodule Sanbase.Metric do
     Registry.hidden_metrics_mapset()
   end
 
+  # Every statuses list get_metrics_by_status/1 is called with, so the cached sets can
+  # be expired when the statuses change.
+  @cached_statuses_lists [["alpha"], ["beta"], ["alpha", "beta"]]
+
+  @doc ~s"""
+  Expire the cached alpha/beta metric sets, so they are rebuilt from the current
+  registry statuses on the next call instead of after the cache TTL.
+  Called by `Sanbase.Metric.Registry.refresh_stored_terms/0`.
+
+  Only these sets are expired. Lists already filtered with the old statuses, such as
+  the available metrics per selector and the GraphQL results built from them, stay
+  cached until their own TTL expires.
+  """
+  @spec expire_metrics_by_status_cache() :: :ok
+  def expire_metrics_by_status_cache() do
+    Enum.each(@cached_statuses_lists, fn statuses ->
+      Sanbase.Cache.clear(metrics_by_status_cache_key(statuses))
+    end)
+  end
+
+  defp metrics_by_status_cache_key(statuses),
+    do: {__MODULE__, :get_metrics_by_statuses, statuses} |> Sanbase.Cache.hash()
+
   defp get_metrics_by_status(statuses) when is_list(statuses) do
-    cache_key = {__MODULE__, :get_metrics_by_statuses, statuses} |> Sanbase.Cache.hash()
+    cache_key = metrics_by_status_cache_key(statuses)
 
     {:ok, metrics_mapset} =
       Sanbase.Cache.get_or_store(cache_key, fn ->
@@ -868,7 +891,8 @@ defmodule Sanbase.Metric do
 
   def available_metrics_for_selector(selector, opts \\ [])
 
-  def available_metrics_for_selector(%{address: _address}, _opts) do
+  def available_metrics_for_selector(%{address: _address}, opts) do
+    user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     hidden = hidden_metrics()
 
     metrics =
@@ -877,7 +901,7 @@ defmodule Sanbase.Metric do
       |> Enum.map(fn {k, _v} -> k end)
       |> Enum.reject(&(&1 in hidden))
 
-    {:ok, metrics}
+    maybe_remove_experimental_metrics({:ok, metrics}, user_metric_access_level)
   end
 
   def available_metrics_for_selector(selector, opts) do
@@ -1378,7 +1402,8 @@ defmodule Sanbase.Metric do
   defp maybe_remove_experimental_metrics({:ok, metrics}, "beta"),
     do: {:ok, Enum.reject(metrics, &(&1 in alpha_metrics()))}
 
-  defp maybe_remove_experimental_metrics({:ok, metrics}, "released"),
+  # "released" and any unknown or missing access level (fail closed): only released metrics
+  defp maybe_remove_experimental_metrics({:ok, metrics}, _released_or_unknown),
     do: {:ok, Enum.reject(metrics, &(&1 in experimental_metrics()))}
 
   defp maybe_remove_experimental_metrics(result, _), do: result

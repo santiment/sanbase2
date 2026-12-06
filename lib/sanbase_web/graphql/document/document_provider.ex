@@ -102,10 +102,16 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
       true ->
         context = bp_root.execution.context
 
-        # Add keys that can affect the data the user can have access to
+        # Add keys that can affect the data the user can have access to. The user's
+        # metric access level and lookback days filter fields like availableMetrics
+        # (alpha/beta metrics are hidden from the rest), so they are part of it, too.
+        current_user = get_in(context, [:auth, :current_user])
+
         additional_keys_hash =
-          {context.permissions, context.requested_product_id, context.auth.subscription,
-           context.auth.plan, context.auth.auth_method}
+          {context.permissions, context.requested_product_id,
+           subscription_cache_key(context.auth.subscription), context.auth.plan,
+           context.auth.auth_method, current_user && current_user.metric_access_level,
+           current_user && current_user.available_metrics_lookback_days}
           |> Sanbase.Cache.hash()
 
         # The ttl/max_ttl_offset might be rewritten in case `caching_params`
@@ -203,6 +209,16 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
   # A private watchlist is accessible only by its owner, so a result built from it
   # depends on the user and must not be cached for everyone. Public watchlists give
   # the same result to everyone, so it can be cached.
+  # The subscription identified by its id and last update time instead of the whole
+  # struct: the key is built on every request of a cached query, so it must be cheap.
+  # Any change to the subscription (plan, status, bundle entitlement, grant) goes
+  # through a Repo update that bumps updated_at, which keeps one entry per subscription
+  # version as before.
+  defp subscription_cache_key(nil), do: nil
+
+  defp subscription_cache_key(%Sanbase.Billing.Subscription{} = subscription),
+    do: {subscription.id, subscription.updated_at}
+
   defp maybe_do_not_cache_watchlists([]), do: :ok
 
   defp maybe_do_not_cache_watchlists(references) do

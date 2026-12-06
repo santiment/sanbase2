@@ -87,6 +87,10 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
   use Absinthe.Phase
 
   alias SanbaseWeb.Graphql.Cache
+  alias Sanbase.Billing.Subscription
+  alias Sanbase.Billing.Subscription.Grant
+  alias Sanbase.Billing.Plan.Bundle.Entitlement
+
   @compile inline: [add_cache_key_to_blueprint: 2, queries_in_request: 1]
 
   @cached_queries SanbaseWeb.Graphql.AbsintheBeforeSend.cached_queries()
@@ -206,19 +210,19 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
 
   defp sanitize_blueprint(data), do: data
 
+  # Only what the response depends on, and nothing identifying the user, so users on
+  # the same plan share the cached response.
+  defp subscription_cache_key(nil), do: nil
+
+  defp subscription_cache_key(%Subscription{} = subscription) do
+    {subscription.plan_id, subscription.status,
+     subscription |> Subscription.bundle_entitlement() |> Entitlement.cache_key(),
+     subscription |> Subscription.grant() |> Grant.cache_key()}
+  end
+
   # A private watchlist is accessible only by its owner, so a result built from it
   # depends on the user and must not be cached for everyone. Public watchlists give
   # the same result to everyone, so it can be cached.
-  # The subscription identified by its id and last update time instead of the whole
-  # struct: the key is built on every request of a cached query, so it must be cheap.
-  # Any change to the subscription (plan, status, bundle entitlement, grant) goes
-  # through a Repo update that bumps updated_at, which keeps one entry per subscription
-  # version as before.
-  defp subscription_cache_key(nil), do: nil
-
-  defp subscription_cache_key(%Sanbase.Billing.Subscription{} = subscription),
-    do: {subscription.id, subscription.updated_at}
-
   defp maybe_do_not_cache_watchlists([]), do: :ok
 
   defp maybe_do_not_cache_watchlists(references) do

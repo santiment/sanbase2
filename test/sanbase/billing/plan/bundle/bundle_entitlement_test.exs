@@ -384,10 +384,10 @@ defmodule Sanbase.Billing.Plan.Bundle.EntitlementTest do
         schema_version: 1
       }
 
-      assert Entitlement.cache_key(entitlement) == {["market", "social"], 3, 1}
+      assert Entitlement.cache_key(entitlement) == {["market", "social"], 3, 1, nil, 0}
     end
 
-    test "differs per packages, snapshot version and schema version" do
+    test "differs per packages, versions and data windows" do
       base = %Entitlement{packages: ["social"], package_snapshot_version: 3, schema_version: 1}
 
       keys =
@@ -396,7 +396,9 @@ defmodule Sanbase.Billing.Plan.Bundle.EntitlementTest do
             base,
             %{base | packages: ["market"]},
             %{base | package_snapshot_version: 4},
-            %{base | schema_version: 2}
+            %{base | schema_version: 2},
+            %{base | historical_data_in_days: 365},
+            %{base | realtime_data_cut_off_in_days: 30}
           ],
           &Entitlement.cache_key/1
         )

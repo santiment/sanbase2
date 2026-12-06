@@ -183,7 +183,10 @@ defmodule Sanbase.PricePair.MetricAdapter do
     quote_asset = metric_to_quote_asset(metric)
     opts = update_opts([])
 
-    Sanbase.Cache.get_or_store({__MODULE__, :available_slugs_for_metric, 600}, fn ->
+    # The quote asset must be part of the key: each price pair metric has its own slugs
+    cache_key = {__MODULE__, :available_slugs_for_metric, quote_asset} |> Sanbase.Cache.hash()
+
+    Sanbase.Cache.get_or_store({cache_key, 600}, fn ->
       PricePair.available_slugs(quote_asset, opts)
     end)
   end

@@ -138,8 +138,8 @@ defmodule Sanbase.Metric do
     Registry.hidden_metrics_mapset()
   end
 
-  # Every statuses list get_metrics_by_status/1 is called with
-  @cached_statuses_lists [["alpha"], ["beta"], ["alpha", "beta"]]
+  @experimental_statuses ["alpha", "beta"]
+  @experimental_metrics_cache_key {__MODULE__, :experimental_metrics_by_status}
 
   @doc ~s"""
   Expire the cached alpha/beta metric sets, so they are rebuilt from the current
@@ -148,48 +148,34 @@ defmodule Sanbase.Metric do
   """
   @spec expire_metrics_by_status_cache() :: :ok
   def expire_metrics_by_status_cache() do
-    Enum.each(@cached_statuses_lists, fn statuses ->
-      Sanbase.Cache.clear(metrics_by_status_cache_key(statuses))
-    end)
+    Sanbase.Cache.clear(@experimental_metrics_cache_key)
   end
 
-  defp metrics_by_status_cache_key(statuses),
-    do: {__MODULE__, :get_metrics_by_statuses, statuses} |> Sanbase.Cache.hash()
-
-  defp get_metrics_by_status(statuses) when is_list(statuses) do
-    cache_key = metrics_by_status_cache_key(statuses)
-
-    {:ok, metrics_mapset} =
-      Sanbase.Cache.get_or_store(cache_key, fn ->
-        # Get all the alpha and beta metrics from the registry
-        # This is precomputed and fast
-
-        registry_mapset =
-          Enum.reduce(statuses, MapSet.new(), fn status, acc ->
-            MapSet.union(acc, MapSet.new(Registry.metrics_by_status(status)))
-          end)
-
-        # Few metrics live outside the registry, so per-metric metadata is cheap enough.
-        others_mapset =
-          Enum.reduce(
-            Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter],
-            MapSet.new(),
-            fn module, acc ->
-              experimental_metrics =
-                module.available_metrics()
-                |> Enum.filter(fn metric ->
-                  {:ok, m} = module.metadata(metric)
-                  m.status in statuses
-                end)
-
-              MapSet.union(acc, MapSet.new(experimental_metrics))
-            end
-          )
-
-        {:ok, MapSet.union(registry_mapset, others_mapset)}
+  # All not released metrics in a single cache entry: %{status => MapSet of metrics}
+  defp experimental_metrics_by_status() do
+    {:ok, metrics_by_status} =
+      Sanbase.Cache.get_or_store(@experimental_metrics_cache_key, fn ->
+        {:ok, Map.new(@experimental_statuses, &{&1, metrics_with_status(&1)})}
       end)
 
-    metrics_mapset
+    metrics_by_status
+  end
+
+  defp metrics_with_status(status) do
+    # This is precomputed and fast
+    registry_mapset = MapSet.new(Registry.metrics_by_status(status))
+
+    # Few metrics live outside the registry, so per-metric metadata is cheap enough.
+    (Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter])
+    |> Enum.reduce(registry_mapset, fn module, acc ->
+      module.available_metrics()
+      |> Enum.filter(fn metric ->
+        {:ok, m} = module.metadata(metric)
+        m.status == status
+      end)
+      |> MapSet.new()
+      |> MapSet.union(acc)
+    end)
   end
 
   @doc ~s"""
@@ -198,7 +184,7 @@ defmodule Sanbase.Metric do
   """
   @spec experimental_metrics() :: MapSet.t()
   def experimental_metrics() do
-    get_metrics_by_status(["alpha", "beta"])
+    experimental_metrics_by_status() |> Map.values() |> Enum.reduce(&MapSet.union/2)
   end
 
   @doc ~s"""
@@ -206,18 +192,14 @@ defmodule Sanbase.Metric do
   They are available only to users with alpha access level.
   """
   @spec alpha_metrics() :: MapSet.t()
-  def alpha_metrics() do
-    get_metrics_by_status(["alpha"])
-  end
+  def alpha_metrics(), do: Map.fetch!(experimental_metrics_by_status(), "alpha")
 
   @doc ~s"""
   Metrics with beta status are not released for all users.
   They are available only to users with alpha or beta access level.
   """
   @spec beta_metrics() :: MapSet.t()
-  def beta_metrics() do
-    get_metrics_by_status(["beta"])
-  end
+  def beta_metrics(), do: Map.fetch!(experimental_metrics_by_status(), "beta")
 
   @doc ~s"""
   Check if a metric has incomplete data.
@@ -1395,11 +1377,13 @@ defmodule Sanbase.Metric do
   defp maybe_remove_experimental_metrics({:ok, metrics}, "alpha"), do: {:ok, metrics}
 
   defp maybe_remove_experimental_metrics({:ok, metrics}, "beta"),
-    do: {:ok, Enum.reject(metrics, &(&1 in alpha_metrics()))}
+    do: {:ok, reject_metrics(metrics, alpha_metrics())}
 
   # "released" and any unknown level: only released metrics
   defp maybe_remove_experimental_metrics({:ok, metrics}, _released_or_unknown),
-    do: {:ok, Enum.reject(metrics, &(&1 in experimental_metrics()))}
+    do: {:ok, reject_metrics(metrics, experimental_metrics())}
 
   defp maybe_remove_experimental_metrics(result, _), do: result
+
+  defp reject_metrics(metrics, mapset), do: Enum.reject(metrics, &(&1 in mapset))
 end

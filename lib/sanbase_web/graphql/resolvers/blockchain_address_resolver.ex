@@ -64,8 +64,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.BlockchainAddressResolver do
   def current_user_address_details(
         %{address: address, infrastructure: infrastructure},
         _args,
-        %{context: %{loader: loader, auth: %{current_user: user}}}
+        %{context: %{loader: loader, auth: %{current_user: user}} = context}
       ) do
+    SanbaseWeb.Graphql.Cache.do_not_cache_whole_query(context)
+
     elem = %{user_id: user.id, address: address, infrastructure: infrastructure}
 
     loader

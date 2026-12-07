@@ -24,6 +24,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
   def votes(parent, _args, %{context: %{loader: loader} = context}) do
     user = get_in(context, [:auth, :current_user]) || %User{id: nil}
 
+    # The result includes the votes of the current user
+    if user.id, do: SanbaseWeb.Graphql.Cache.do_not_cache_whole_query(context)
+
     case Vote.entity_key(parent) do
       {entity_id, selector_key} ->
         {votes_query, _voted_at_query} = Map.fetch!(@dataloader_queries, selector_key)
@@ -34,7 +37,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
     end
   end
 
-  def voted_at(parent, _args, %{context: %{loader: loader, auth: %{current_user: user}}}) do
+  def voted_at(parent, _args, %{context: %{loader: loader, auth: %{current_user: user}} = context}) do
+    SanbaseWeb.Graphql.Cache.do_not_cache_whole_query(context)
+
     case Vote.entity_key(parent) do
       {entity_id, selector_key} ->
         {_votes_query, voted_at_query} = Map.fetch!(@dataloader_queries, selector_key)

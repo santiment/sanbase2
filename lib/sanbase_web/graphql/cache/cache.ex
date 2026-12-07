@@ -119,6 +119,18 @@ defmodule SanbaseWeb.Graphql.Cache do
   @doc "The the value for a given key form the cache"
   def get(key), do: CacheProvider.get(@cache_name, key)
 
+  @doc ~s"""
+  Do not store the response of the current request in the whole-query cache. Its key
+  does not identify the user, so a resolver must call this when its result is specific
+  to the current user. Does nothing for requests that are not cached as a whole.
+  """
+  @spec do_not_cache_whole_query(map()) :: :ok
+  def do_not_cache_whole_query(context) do
+    if Map.has_key?(context, :query_cache_key), do: Process.put(:do_not_cache_query, true)
+
+    :ok
+  end
+
   @doc false
   def from(captured_mfa, opts) when is_function(captured_mfa) do
     # Public so it can be used by the resolve macros. You should not use it.
@@ -152,6 +164,7 @@ defmodule SanbaseWeb.Graphql.Cache do
         # results depend on the current user. Results for public watchlists are shared.
         args_from_user_details =
           generate_user_details_args(resolution.context, opts) ++
+            generate_user_id_args(resolution.context, opts) ++
             generate_watchlist_selector_args(resolution.context, args)
 
         cache_key =
@@ -195,6 +208,20 @@ defmodule SanbaseWeb.Graphql.Cache do
   end
 
   defp generate_user_details_args(_context, _opts), do: []
+
+  # `include_user_id_in_key: true` is for results that belong to the current user.
+  # Such a result must not end up in the whole-query cache either.
+  defp generate_user_id_args(context, opts) do
+    with true <- Keyword.get(opts, :include_user_id_in_key, false),
+         user_id when not is_nil(user_id) <-
+           get_in(context, [:auth, :current_user, Access.key(:id)]) do
+      do_not_cache_whole_query(context)
+
+      [user_id: user_id]
+    else
+      _ -> []
+    end
+  end
 
   defp generate_watchlist_selector_args(context, args) do
     references =

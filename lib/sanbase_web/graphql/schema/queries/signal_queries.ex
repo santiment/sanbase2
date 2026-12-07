@@ -31,8 +31,7 @@ defmodule SanbaseWeb.Graphql.Schema.SignalQueries do
       arg(:from, non_null(:datetime))
       arg(:to, non_null(:datetime))
 
-      # Signals the user cannot access are masked per plan/product/bundle, so the
-      # subscription must be part of the cache key.
+      # Signals the user cannot access are masked
       cache_resolve(&SignalResolver.get_raw_signals/3,
         ttl: 30,
         max_ttl_offset: 30,

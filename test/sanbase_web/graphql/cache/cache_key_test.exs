@@ -1,8 +1,7 @@
 defmodule SanbaseWeb.Graphql.CacheKeyTest do
   @moduledoc ~s"""
-  The cache key of `cache_resolve` must contain everything the cached result depends
-  on, or one user's result is served to another. Each resolver call here returns a
-  unique value, so a call served from the cache returns the value of an earlier one.
+  Each resolver call returns a unique value, so a call served from the cache returns
+  the value of an earlier one.
   """
   use SanbaseWeb.ConnCase, async: false
 

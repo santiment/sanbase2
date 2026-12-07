@@ -86,18 +86,10 @@ defmodule Sanbase.Billing.Subscription.Grant do
   def all_packages, do: @all_packages
 
   @doc ~s"""
-  A small term identifying what data a grant gives access to, for use in cache keys
-  of results that depend on it. `nil` when there is no grant, which keeps the cache
-  key of the overwhelming majority of callers exactly what it was before.
+  A small term identifying the data a grant gives access to, for cache keys.
 
-  A grant belongs to one customer: a cached result computed with it must not be
-  served to others on the same plan, and the reverse.
-
-  The key is the packages and the snapshot version, never the metric list: it is
-  built on every cached request, so it must be cheap. `full_history_metrics` is
-  always the expansion of `full_history_packages` against snapshot
-  `package_snapshot_version` (see `Sanbase.Billing.Subscription.Grants`), so the two
-  identify it. Writing the metric list any other way must change this key, too.
+  The metric list is left out to keep it cheap: it is always the expansion of the
+  packages against the snapshot version, so these identify it.
   """
   @spec cache_key(t() | nil) :: {list(String.t()), integer() | nil} | nil
   def cache_key(nil), do: nil

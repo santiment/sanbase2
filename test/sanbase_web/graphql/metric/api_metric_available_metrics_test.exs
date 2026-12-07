@@ -94,16 +94,12 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
       {:ok, _} = Sanbase.Metric.Registry.update(alpha_metric, %{status: "alpha"})
       {:ok, _} = Sanbase.Metric.Registry.update(beta_metric, %{status: "beta"})
 
-      # Refresh the registry so the changes are visible. This also expires the cached
-      # alpha/beta metric sets built from the statuses.
+      # Refresh the registry so the changes are visible
       :ok = Sanbase.Metric.Registry.refresh_stored_terms()
 
       on_exit(fn ->
-        # The status updates are rolled back with the test's sandbox transaction, but the
-        # registry data in :persistent_term would keep them. This runs before the sandbox
-        # owner is stopped (on_exit callbacks run in reverse order), so the update is not
-        # rolled back yet. A connection of its own does not see the uncommitted update and
-        # refreshes the registry from the unmodified data.
+        # :persistent_term outlives the sandbox rollback. A connection of its own does
+        # not see the uncommitted status updates, so this restores the original data.
         :ok = Ecto.Adapters.SQL.Sandbox.checkout(Sanbase.Repo)
         :ok = Sanbase.Metric.Registry.refresh_stored_terms()
       end)
@@ -257,11 +253,9 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
   end
 
   describe "allProjects availableMetricsExtended (whole-query cache)" do
-    # availableMetrics itself is forbidden on multi-project queries, but
-    # availableMetricsExtended is not, and allProjects responses are cached whole
+    # allProjects responses are cached whole
     test "an alpha user's cached response does not leak to a regular user" do
-      # The document cache stores results only when API call exporting is enabled,
-      # which is always the case outside of the test env.
+      # The document cache stores results only when API call exporting is enabled
       before_send = SanbaseWeb.Graphql.AbsintheBeforeSend
       Application.put_env(before_send, :api_call_exporting_enabled, true)
       on_exit(fn -> Application.delete_env(before_send, :api_call_exporting_enabled) end)

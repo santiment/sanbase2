@@ -138,18 +138,13 @@ defmodule Sanbase.Metric do
     Registry.hidden_metrics_mapset()
   end
 
-  # Every statuses list get_metrics_by_status/1 is called with, so the cached sets can
-  # be expired when the statuses change.
+  # Every statuses list get_metrics_by_status/1 is called with
   @cached_statuses_lists [["alpha"], ["beta"], ["alpha", "beta"]]
 
   @doc ~s"""
   Expire the cached alpha/beta metric sets, so they are rebuilt from the current
-  registry statuses on the next call instead of after the cache TTL.
-  Called by `Sanbase.Metric.Registry.refresh_stored_terms/0`.
-
-  Only these sets are expired. Lists already filtered with the old statuses, such as
-  the available metrics per selector and the GraphQL results built from them, stay
-  cached until their own TTL expires.
+  registry statuses. Results already filtered with the old sets stay cached until
+  their own TTL expires.
   """
   @spec expire_metrics_by_status_cache() :: :ok
   def expire_metrics_by_status_cache() do
@@ -1402,7 +1397,7 @@ defmodule Sanbase.Metric do
   defp maybe_remove_experimental_metrics({:ok, metrics}, "beta"),
     do: {:ok, Enum.reject(metrics, &(&1 in alpha_metrics()))}
 
-  # "released" and any unknown or missing access level (fail closed): only released metrics
+  # "released" and any unknown level: only released metrics
   defp maybe_remove_experimental_metrics({:ok, metrics}, _released_or_unknown),
     do: {:ok, Enum.reject(metrics, &(&1 in experimental_metrics()))}
 

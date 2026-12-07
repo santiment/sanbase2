@@ -263,8 +263,7 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
 
       social_metric = @packaged_metrics["social"]
 
-      # Both customers have the plan name BUNDLE and the same product. The first answer
-      # must not be served from the cache to the second.
+      # Both customers have the plan name BUNDLE and the same product
       assert metric_is_accessible?(social.conn, social_metric) == true
       assert metric_is_accessible?(market.conn, social_metric) == false
     end

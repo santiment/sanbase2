@@ -147,9 +147,6 @@ defmodule SanbaseWeb.Graphql.Cache do
         # `metric` from the parent's args.
         args_from_source = generate_source_args(resolution.source)
 
-        # `include_subscription_in_key: true` puts the plan, products, bundle entitlement
-        # and grant in the key, for results depending on the user's subscription such as
-        # metric restrictions. `include_plan_in_key: true` puts only the plan name.
         args_from_subscription = generate_subscription_args(resolution.context, opts)
         # A private watchlist in the selector is resolved only for its owner, so such
         # results depend on the current user. Results for public watchlists are shared.
@@ -187,14 +184,10 @@ defmodule SanbaseWeb.Graphql.Cache do
 
       true ->
         case {user.metric_access_level, user.available_metrics_lookback_days} do
-          # Alpha and beta users see more metrics, and a lookback override changes
-          # what counts as available, so these get their own cache entries.
           {level, lookback_days} when level in ["alpha", "beta"] or not is_nil(lookback_days) ->
             [metric_access_level: level, available_metrics_lookback_days: lookback_days]
 
-          # Everyone else (released, or an unknown level, which is treated as
-          # released) gets the same result as an anonymous user, so they share its
-          # cache entries. This option never separates one such user from another.
+          # Everyone else gets the same result as an anonymous user
           _ ->
             []
         end
@@ -229,10 +222,7 @@ defmodule SanbaseWeb.Graphql.Cache do
       true ->
         subscription = get_in(context, [:auth, :subscription])
 
-        # Everything the access restrictions are computed from (see
-        # `Sanbase.Billing.Plan.Restrictions.get/6`): the plan name alone is not enough,
-        # as the same plan name gives different access per product, and every BUNDLE
-        # subscription and every grant is customer-specific.
+        # Everything the access restrictions are computed from
         [
           plan: get_in(context, [:auth, :plan]),
           requested_product_id: context[:requested_product_id],
@@ -244,12 +234,8 @@ defmodule SanbaseWeb.Graphql.Cache do
     end
   end
 
-  # `include_plan_in_key: true` puts ONLY the effective plan name in the key. It is
-  # for resolvers whose result depends on nothing but `context.auth.plan` (e.g.
-  # masking for FREE users). A resolver that calls Restrictions or AccessChecker, or
-  # reads the product, bundle entitlement or grant in any way, MUST use
-  # `include_subscription_in_key: true` instead, or one customer's result is served
-  # to another. When both are given, the subscription key (which holds the plan) wins.
+  # Only for results that depend on nothing but the plan name. Anything using the
+  # access restrictions must use `include_subscription_in_key: true` instead.
   defp generate_plan_args(context, opts) do
     case Keyword.get(opts, :include_plan_in_key, false) do
       false -> []

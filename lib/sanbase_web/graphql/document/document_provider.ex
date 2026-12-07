@@ -106,9 +106,7 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
       true ->
         context = bp_root.execution.context
 
-        # Add keys that can affect the data the user can have access to. The user's
-        # metric access level and lookback days filter fields like availableMetrics
-        # (alpha/beta metrics are hidden from the rest), so they are part of it, too.
+        # Add keys that can affect the data the user can have access to
         current_user = get_in(context, [:auth, :current_user])
 
         additional_keys_hash =

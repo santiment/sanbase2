@@ -17,8 +17,6 @@ defmodule Sanbase.PricePair.MetricAdapterTest do
 
     Mimic.stub(Sanbase.PricePair, :available_slugs, available_slugs)
 
-    # Each call after the first one would be served the first one's cached slugs
-    # if the quote asset was not part of the cache key
     for {metric, quote_asset} <- [
           {"price_btc", "BTC"},
           {"price_usd", "USD"},

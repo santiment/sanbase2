@@ -78,17 +78,10 @@ defmodule Sanbase.Billing.Plan.Bundle.Entitlement do
   def current_schema_version, do: @current_schema_version
 
   @doc ~s"""
-  A small term identifying what data an entitlement gives access to, for use in
-  cache keys of results that depend on it. `nil` when there is no entitlement.
+  A small term identifying the data an entitlement gives access to, for cache keys.
 
-  The key is the packages, the snapshot and schema versions and the two data
-  windows, never the access maps: it is built on every cached request, so it must be
-  cheap. The access
-  maps are always resolved from the packages against snapshot
-  `package_snapshot_version` (see `Sanbase.Billing.Plan.Bundle.Resolver.resolve/2`),
-  so these identify them. Writing the access maps any other way must change this
-  key, too. `api_call_limits` is left out as it does not change what data is
-  accessible.
+  The access maps are left out to keep it cheap: they are always resolved from the
+  packages and the snapshot version, so these identify them.
   """
   @spec cache_key(t() | nil) :: tuple() | nil
   def cache_key(nil), do: nil

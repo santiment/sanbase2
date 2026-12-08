@@ -109,4 +109,34 @@ defmodule Sanbase.Insight.PostTest do
     assert old_image_record
     assert is_nil(old_image_record.post_id)
   end
+
+  test "links images whose file names contain spaces" do
+    user = insert(:user)
+
+    storage_dir = Application.get_env(:waffle, :storage_dir)
+
+    storage_dir =
+      if String.ends_with?(storage_dir, "/"), do: storage_dir, else: storage_dir <> "/"
+
+    image_url = storage_dir <> "1796675891767_Screenshot 2026-12-07 143257.png"
+
+    image =
+      PostImage.create!(%{
+        file_name: "1796675891767_Screenshot 2026-12-07 143257.png",
+        image_url: image_url,
+        content_hash: "hash-spaces",
+        hash_algorithm: "sha256"
+      })
+
+    text = ~s(<figure class="md-block-image"><img src="#{image_url}" /></figure><p>Text</p>)
+
+    post =
+      %Post{user_id: user.id}
+      |> Post.create_changeset(%{title: "Images with spaces", text: text})
+      |> Repo.insert!()
+
+    assert [linked] = post |> Repo.preload(:images, force: true) |> Map.get(:images)
+    assert linked.id == image.id
+    assert Repo.get!(PostImage, image.id).post_id == post.id
+  end
 end

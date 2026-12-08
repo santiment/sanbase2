@@ -58,6 +58,41 @@ defmodule Sanbase.Clickhouse.JsonSafeTest do
     assert {:ok, _} = Jason.encode(converted)
   end
 
+  test "scalar map keys come out as Jason encodes them, without extra quotes" do
+    types = [
+      "Map(Date, UInt64)",
+      "Map(DateTime('UTC'), UInt64)",
+      "Map(UInt64, UInt64)",
+      "Map(Float64, UInt64)",
+      "Map(Bool, UInt64)"
+    ]
+
+    row = [
+      %{~D[2024-01-01] => 5},
+      %{~U[2024-01-01 10:00:00Z] => 6},
+      %{1 => 7},
+      %{1.5 => 8},
+      %{true => 9}
+    ]
+
+    assert [converted] = JsonSafe.rows([row], types)
+
+    assert converted == [
+             %{"2024-01-01" => 5},
+             %{"2024-01-01 10:00:00Z" => 6},
+             %{"1" => 7},
+             %{"1.5" => 8},
+             %{"true" => 9}
+           ]
+
+    assert Jason.encode!(converted) == Jason.encode!(row)
+  end
+
+  test "tuple map keys become their JSON text" do
+    assert [[%{~s(["a",1]) => 1}]] =
+             JsonSafe.rows([[%{{"a", 1} => 1}]], ["Map(Tuple(String, UInt8), UInt8)"])
+  end
+
   test "converts by shape when the column types are unknown" do
     assert [[[1, "a"], %{"1" => "x"}, "base64:" <> _]] =
              JsonSafe.rows([[{1, "a"}, %{1 => "x"}, <<255>>]], nil)

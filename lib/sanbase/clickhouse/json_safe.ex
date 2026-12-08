@@ -68,8 +68,15 @@ defmodule Sanbase.Clickhouse.JsonSafe do
 
   defp value(value, _type), do: value
 
+  # Scalar keys use `to_string/1`, as Jason does for keys, so a Date key stays
+  # "2024-01-01" and not "\"2024-01-01\"". Lists and maps (from tuple or array
+  # keys) have no `String.Chars`, so they become their JSON text.
   defp map_key(key) when is_binary(key), do: key
-  defp map_key(key), do: Jason.encode!(key)
+
+  defp map_key(key) when is_list(key) or (is_map(key) and not is_struct(key)),
+    do: Jason.encode!(key)
+
+  defp map_key(key), do: to_string(key)
 
   defp base64(value), do: "base64:" <> Base.encode64(value)
 end

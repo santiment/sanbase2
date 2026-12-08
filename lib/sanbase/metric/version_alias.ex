@@ -33,11 +33,14 @@ defmodule Sanbase.Metric.VersionAlias do
   @version_name_regex ~r/^[a-z][a-z0-9_]*:v\d+(\.\d+)*$/
   @term_key {__MODULE__, :aliases}
   # Changed by every clear. A load that a clear overlapped may have read rows from
-  # before the change, so it does not store them - see `load_aliases/1`.
+  # before the change, so it does not store them - see `store_aliases/2`.
   @generation_key {__MODULE__, :generation}
   # Admin saves clear the cache on every connected node right away; the TTL is a
   # safety net for a node that missed a broadcast or a direct database edit.
   @ttl_seconds 10 * 60
+  # How long a background TTL refresh holds the single-flight lock before another
+  # caller may start a replacement (also the retry backoff when a refresh fails).
+  @refresh_timeout_seconds 30
 
   # In the test build each async test keeps its own copy of the cached rows, so it
   # never reads aliases loaded from another test's sandbox. See
@@ -366,29 +369,105 @@ defmodule Sanbase.Metric.VersionAlias do
   defp looks_like_version_name?(input), do: Regex.match?(@version_name_regex, input)
 
   defp aliases(scope) do
-    now = System.monotonic_time(:second)
+    now = monotonic_seconds()
 
     aliases_by_scope =
       case term_get(@term_key, :undefined) do
-        {aliases_by_scope, loaded_at} when now - loaded_at < @ttl_seconds ->
+        {aliases_by_scope, loaded_at, _refresh_flag} when now - loaded_at < @ttl_seconds ->
           aliases_by_scope
 
-        {stale_aliases, _loaded_at} ->
-          load_aliases(stale_aliases)
+        {stale_aliases, _loaded_at, refresh_flag} ->
+          maybe_refresh_async(refresh_flag, now)
+          stale_aliases
 
         :undefined ->
-          load_aliases(%{})
+          load_aliases()
       end
 
     Map.get(aliases_by_scope, scope, @no_aliases)
   end
 
-  # On failure nothing is stored or erased: a cold cache retries on the next read, and
-  # a stale cache keeps its previous rows. Nothing is stored either when a clear ran
-  # during the load: the rows may predate the change it was for.
-  defp load_aliases(fallback) do
+  # Atomic single-flight refresh: exactly one caller flips the refresh flag and spawns
+  # a task while everyone else keeps reading `stale_aliases`. If the task hangs or fails
+  # (leaving the flag at `now`), another caller may take over after `@refresh_timeout_seconds`.
+  defp maybe_refresh_async(refresh_flag, now) do
+    started_at = :atomics.get(refresh_flag, 1)
+
+    if started_at == 0 or now - started_at >= @refresh_timeout_seconds do
+      case :atomics.compare_exchange(refresh_flag, 1, started_at, now) do
+        :ok ->
+          generation = term_get(@generation_key, nil)
+
+          start_refresh_task(fn ->
+            refresh_aliases(generation, refresh_flag, now)
+          end)
+
+        _already_refreshing ->
+          :ok
+      end
+    end
+  end
+
+  defp start_refresh_task(fun) do
+    if Process.whereis(Sanbase.TaskSupervisor) do
+      case Task.Supervisor.start_child(Sanbase.TaskSupervisor, fun) do
+        {:ok, _pid} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Failed to start metric version alias refresh: #{inspect(reason)}")
+      end
+    else
+      spawn(fun)
+      :ok
+    end
+  end
+
+  defp refresh_aliases(generation, refresh_flag, started_at) do
+    if term_get(@generation_key, nil) == generation do
+      case fetch_aliases() do
+        {:ok, aliases_by_scope} ->
+          # Skip if a newer refresh already took over or replaced the cache entry.
+          if :atomics.get(refresh_flag, 1) == started_at and
+               match?({_, _, ^refresh_flag}, term_get(@term_key, :undefined)) do
+            store_aliases(aliases_by_scope, generation)
+          end
+
+        :error ->
+          :ok
+      end
+    end
+  end
+
+  # Synchronous load for a cold cache. On failure nothing is stored so the next read
+  # retries.
+  defp load_aliases() do
     generation = term_get(@generation_key, nil)
 
+    case fetch_aliases() do
+      {:ok, aliases_by_scope} ->
+        store_aliases(aliases_by_scope, generation)
+        aliases_by_scope
+
+      :error ->
+        %{}
+    end
+  end
+
+  # Nothing is stored when a clear ran during the load: the rows may predate the change
+  # it was for.
+  defp store_aliases(aliases_by_scope, generation) do
+    if term_get(@generation_key, nil) == generation do
+      term_put(@term_key, {aliases_by_scope, monotonic_seconds(), :atomics.new(1, signed: true)})
+
+      # A clear changes the generation before it erases, so one that ran between the
+      # check and the put is seen here - drop what may be stale.
+      if term_get(@generation_key, nil) != generation,
+        do: term_erase(@term_key)
+    end
+  end
+
+  defp fetch_aliases() do
     rows_by_scope =
       Repo.all(from(a in __MODULE__, where: a.scope in ^@scopes, preload: :plan_access))
       |> Enum.group_by(& &1.scope)
@@ -401,16 +480,7 @@ defmodule Sanbase.Metric.VersionAlias do
         scope -> {scope, index(global_rows ++ Map.get(rows_by_scope, scope, []))}
       end)
 
-    if term_get(@generation_key, nil) == generation do
-      term_put(@term_key, {aliases_by_scope, System.monotonic_time(:second)})
-
-      # A clear changes the generation before it erases, so one that ran between the
-      # check and the put is seen here - drop what may be stale.
-      if term_get(@generation_key, nil) != generation,
-        do: term_erase(@term_key)
-    end
-
-    aliases_by_scope
+    {:ok, aliases_by_scope}
   rescue
     e ->
       Logger.error("Failed to load metric version aliases: #{Exception.message(e)}")
@@ -424,7 +494,16 @@ defmodule Sanbase.Metric.VersionAlias do
         )
       end
 
-      fallback
+      :error
+  end
+
+  # Strictly positive monotonic seconds, so 0 in the atomic refresh flag always means idle.
+  defp monotonic_seconds() do
+    System.convert_time_unit(
+      System.monotonic_time() - :erlang.system_info(:start_time),
+      :native,
+      :second
+    ) + 1
   end
 
   # Later rows win, and the name of an overridden row is dropped with it.

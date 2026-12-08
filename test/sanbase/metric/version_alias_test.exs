@@ -161,46 +161,144 @@ defmodule Sanbase.Metric.VersionAliasTest do
 
       # The next read loads and caches as usual
       assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
-      assert {%{}, _loaded_at} = :persistent_term.get({VersionAlias, :aliases})
+      assert {%{}, _loaded_at, _refresh_flag} = :persistent_term.get({VersionAlias, :aliases})
     end
 
-    test "reloads after the TTL expires" do
+    test "returns stale rows immediately after TTL expiry and reloads once in the background" do
       assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
 
       Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
       assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
 
-      {cached, loaded_at} = :persistent_term.get({VersionAlias, :aliases})
-      :persistent_term.put({VersionAlias, :aliases}, {cached, loaded_at - 600})
+      {cached, loaded_at, flag} = :persistent_term.get({VersionAlias, :aliases})
+      :persistent_term.put({VersionAlias, :aliases}, {cached, loaded_at - 600, flag})
+
+      test_pid = self()
+
+      gated_load = fn query ->
+        send(test_pid, {:load_started, self()})
+
+        receive do
+          :proceed -> Mimic.call_original(Sanbase.Repo, :all, [query])
+        end
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: gated_load]}], fn ->
+        # Concurrent readers all get stale rows right away; only one spawns a refresh
+        results =
+          1..10
+          |> Enum.map(fn _ -> Task.async(fn -> VersionAlias.to_maps(["7.0"]) end) end)
+          |> Task.await_many()
+
+        assert Enum.all?(results, &match?([%{version_name: "7.0"}], &1))
+
+        assert_receive {:load_started, refresh_pid}
+        refute_receive {:load_started, _}
+
+        ref = Process.monitor(refresh_pid)
+        send(refresh_pid, :proceed)
+        assert_receive {:DOWN, ^ref, :process, ^refresh_pid, :normal}
+      end)
 
       assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
-      assert {%{}, refreshed_at} = :persistent_term.get({VersionAlias, :aliases})
+      assert {%{}, refreshed_at, _new_flag} = :persistent_term.get({VersionAlias, :aliases})
       assert refreshed_at >= loaded_at
     end
 
-    test "keeps the previous cached rows when a TTL refresh fails" do
+    test "starts a replacement refresh after 30 seconds and ignores the late one" do
+      assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+
+      {cached, loaded_at, flag} = :persistent_term.get({VersionAlias, :aliases})
+      :persistent_term.put({VersionAlias, :aliases}, {cached, loaded_at - 600, flag})
+
+      test_pid = self()
+
+      gated_load = fn query ->
+        result = Mimic.call_original(Sanbase.Repo, :all, [query])
+        send(test_pid, {:load_started, self()})
+
+        receive do
+          :proceed -> result
+        end
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: gated_load]}], fn ->
+        # First refresh reads the DB before the row exists, then hangs
+        assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+        assert_receive {:load_started, first_pid}
+        first_ref = Process.monitor(first_pid)
+
+        # Row is inserted later; first refresh has been running for 30s
+        Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
+        :atomics.put(flag, 1, :atomics.get(flag, 1) - 30)
+
+        # Next read spawns a replacement refresh that reads the new row
+        assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+        assert_receive {:load_started, second_pid}
+        second_ref = Process.monitor(second_pid)
+
+        # Second refresh finishes first and updates the cache
+        send(second_pid, :proceed)
+        assert_receive {:DOWN, ^second_ref, :process, ^second_pid, :normal}
+        assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+
+        # First refresh finishes late with its older snapshot and does not overwrite the cache
+        send(first_pid, :proceed)
+        assert_receive {:DOWN, ^first_ref, :process, ^first_pid, :normal}
+        assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+      end)
+    end
+
+    test "keeps the previous cached rows when a TTL refresh fails and retries after 30s" do
       Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
       assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
 
       Repo.insert!(%VersionAlias{version_num: "8.0", version_name: "eight:v1"})
 
-      {cached, loaded_at} = :persistent_term.get({VersionAlias, :aliases})
-      expired = {cached, loaded_at - 600}
+      {cached, loaded_at, flag} = :persistent_term.get({VersionAlias, :aliases})
+      expired = {cached, loaded_at - 600, flag}
       :persistent_term.put({VersionAlias, :aliases}, expired)
 
-      fail = fn _query -> raise DBConnection.ConnectionError, message: "db down" end
+      test_pid = self()
+
+      fail = fn _query ->
+        send(test_pid, {:load_failed, self()})
+        raise DBConnection.ConnectionError, message: "db down"
+      end
 
       log =
         capture_log(fn ->
           Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: fail]}], fn ->
             assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+            assert_receive {:load_failed, fail_pid}
+            ref = Process.monitor(fail_pid)
+            assert_receive {:DOWN, ^ref, :process, ^fail_pid, :normal}
+
+            # Within the 30s backoff window, another read keeps using stale rows without retrying
+            assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+            refute_receive {:load_failed, _}
           end)
         end)
 
       assert log =~ "Failed to load metric version aliases: db down"
       assert :persistent_term.get({VersionAlias, :aliases}) == expired
 
-      # Once the database is reachable again, the next read loads the new rows
+      # After 30s, the next read retries in the background and picks up the new rows
+      :atomics.put(flag, 1, :atomics.get(flag, 1) - 30)
+
+      notify_load = fn query ->
+        result = Mimic.call_original(Sanbase.Repo, :all, [query])
+        send(test_pid, {:load_done, self()})
+        result
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: notify_load]}], fn ->
+        assert [%{version_name: "8.0"}] = VersionAlias.to_maps(["8.0"])
+        assert_receive {:load_done, retry_pid}
+        ref = Process.monitor(retry_pid)
+        assert_receive {:DOWN, ^ref, :process, ^retry_pid, :normal}
+      end)
+
       assert [%{version_name: "eight:v1"}] = VersionAlias.to_maps(["8.0"])
     end
   end

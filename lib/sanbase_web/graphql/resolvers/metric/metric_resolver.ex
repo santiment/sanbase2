@@ -955,7 +955,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
          "The requested version is Experimental and only users with alpha access can access it."}
 
       version =~ "Experimental" ->
-        true
+        with :ok <- MetricVersionAccess.check_team_only(metric, version, resolution.context),
+             do: true
 
       true ->
         with :ok <- MetricVersionAccess.check(metric, version, resolution.context), do: true

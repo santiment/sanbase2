@@ -112,7 +112,9 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Components do
           All plans
         </span>
       <% experimental?(@version) -> %>
-        <span class="text-sm text-base-content/60">Alpha users</span>
+        <span class="text-sm text-base-content/60">
+          {if @version.team_only, do: "Alpha users, team only", else: "Alpha users"}
+        </span>
       <% @entries == [] -> %>
         <span class="badge badge-warning badge-sm">No plans</span>
       <% true -> %>

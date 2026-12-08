@@ -159,6 +159,56 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionTeamOnlyTest do
     end
   end
 
+  describe "an Experimental version" do
+    @experimental "Experimental (Weighted Age)"
+
+    setup do
+      # A migrated test database already has this row; one loaded from structure.sql
+      # does not.
+      row =
+        Sanbase.Repo.get_by(VersionAlias, scope: "global", version_num: @experimental) ||
+          create_alias!(%{
+            version_num: @experimental,
+            version_name: "experimental_weighted_age:v1"
+          })
+
+      {:ok, _} = VersionAlias.update(row, %{team_only: true})
+
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["1.0", @experimental]} end)
+      Sanbase.Cache.clear_all()
+      :ok
+    end
+
+    test "needs both alpha access and the team" do
+      alpha_team = alpha(team_user())
+      alpha_outsider = alpha(outsider())
+
+      assert allowed?(apikey_conn(alpha_team, nil), @experimental)
+      assert allowed?(apikey_conn(alpha_team, nil), "experimental_weighted_age:v1")
+
+      assert execute_query_with_error(
+               apikey_conn(alpha_outsider, nil),
+               query(@experimental),
+               "getMetric"
+             ) =~
+               "Metric version #{@experimental} is not available to any SanAPI plan."
+
+      # The alpha rule still comes first
+      assert execute_query_with_error(
+               apikey_conn(team_user(), nil),
+               query(@experimental),
+               "getMetric"
+             ) =~
+               "only users with alpha access"
+    end
+
+    test "is listed only for alpha team members" do
+      assert metadata_version_nums(apikey_conn(alpha(team_user()), nil)) == ["1.0", @experimental]
+      assert metadata_version_nums(apikey_conn(alpha(outsider()), nil)) == ["1.0"]
+      assert metadata_version_nums(apikey_conn(team_user(), nil)) == ["1.0"]
+    end
+  end
+
   describe "availableVersions" do
     setup do
       Mimic.stub(Sanbase.Metric, :available_versions, fn _ -> {:ok, ["1.0", "7.0", "8.0"]} end)
@@ -213,6 +263,10 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionTeamOnlyTest do
 
   defp team_user(),
     do: insert(:user, email: "dev#{System.unique_integer([:positive])}@santiment.net")
+
+  defp alpha(user) do
+    user |> Ecto.Changeset.change(metric_access_level: "alpha") |> Sanbase.Repo.update!()
+  end
 
   # The user factory gives every user an @santiment.net email.
   defp outsider(),

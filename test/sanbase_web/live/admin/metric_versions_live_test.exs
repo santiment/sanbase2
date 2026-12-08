@@ -189,13 +189,31 @@ defmodule SanbaseWeb.Admin.MetricVersionsLiveTest do
 
       refute has_element?(view, "#team-only-badge")
 
+      # Ticked but not saved: the notice follows the box, the note says it is not saved
+      view
+      |> form("#version-details-form", version_alias: %{team_only: "true"})
+      |> render_change()
+
+      assert has_element?(view, "#team-only-unsaved", "available to everyone")
+      assert has_element?(view, "#team-only-access")
+
       view
       |> form("#version-details-form", version_alias: %{team_only: "true"})
       |> render_submit()
 
+      refute has_element?(view, "#team-only-unsaved")
+
       assert %VersionAlias{team_only: true} = VersionAlias.get("7.0")
       assert has_element?(view, "#team-only-badge")
       assert has_element?(view, "#team-only-access")
+
+      # Unticked, not saved yet: the notice goes away at once
+      view
+      |> form("#version-details-form", version_alias: %{team_only: "false"})
+      |> render_change()
+
+      refute has_element?(view, "#team-only-access")
+      assert has_element?(view, "#team-only-unsaved", "stays team only")
 
       with_plans =
         create_alias!(%{
@@ -224,6 +242,140 @@ defmodule SanbaseWeb.Admin.MetricVersionsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
 
       refute has_element?(view, "#version-details-form input[name='version_alias[team_only]']")
+      refute has_element?(view, "#unlock-version-num")
+    end
+
+    test "the version number is changed only after unlocking it", %{conn: conn} do
+      version =
+        create_alias!(%{
+          version_num: "7.5",
+          version_name: "seven_five:v1",
+          plan_access: [%{product: "SANAPI", plan: "BUSINESS_PRO"}]
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      num_input = "#version-details-form input[name='version_alias[version_num]']"
+      assert has_element?(view, num_input <> "[disabled]")
+
+      refute has_element?(view, "#version-num-warning")
+      view |> element("#unlock-version-num") |> render_click()
+      refute has_element?(view, num_input <> "[disabled]")
+      assert has_element?(view, "#version-num-warning", "starts getting different values")
+
+      view
+      |> form("#version-details-form", version_alias: %{version_num: "7.6"})
+      |> render_change()
+
+      assert has_element?(view, "#version-num-change-warning", "from 7.5 to 7.6")
+      assert has_element?(view, "#save-details[data-confirm*='will get different data']")
+
+      view
+      |> form("#version-details-form", version_alias: %{version_num: "7.6"})
+      |> render_submit()
+
+      # The name and the plan access moved with the number
+      assert {:ok, "7.6"} == VersionAlias.to_version_num("seven_five:v1")
+      assert %VersionAlias{plan_access: [%{plan: "BUSINESS_PRO"}]} = VersionAlias.get("7.6")
+      assert VersionAlias.get("7.5") == nil
+
+      # Locked again after saving
+      assert has_element?(view, num_input <> "[disabled]")
+    end
+
+    test "locking drops a typed number and keeps the other edits", %{conn: conn, version: version} do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      view |> element("#unlock-version-num") |> render_click()
+
+      view
+      |> form("#version-details-form",
+        version_alias: %{version_num: "7.6", description: "Edited"}
+      )
+      |> render_change()
+
+      view |> element("#unlock-version-num") |> render_click()
+
+      refute has_element?(view, "#version-num-change-warning")
+      assert has_element?(view, "#version-details-form textarea", "Edited")
+
+      view |> form("#version-details-form") |> render_submit()
+
+      assert %VersionAlias{version_num: "7.0", description: "Edited"} = VersionAlias.get("7.0")
+    end
+
+    test "the name is changed only after unlocking it, with a warning", %{
+      conn: conn,
+      version: version
+    } do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      name_input = "#version-details-form input[name='version_alias[version_name]']"
+      assert has_element?(view, name_input <> "[disabled]")
+      refute has_element?(view, "#version-name-warning")
+      refute has_element?(view, "#save-details[data-confirm]")
+
+      view |> element("#unlock-version-name") |> render_click()
+      refute has_element?(view, name_input <> "[disabled]")
+      assert has_element?(view, "#version-name-warning", "Renaming breaks existing API calls")
+      refute has_element?(view, "#version-name-change-warning")
+
+      view
+      |> form("#version-details-form", version_alias: %{version_name: "seven:v2"})
+      |> render_change()
+
+      assert has_element?(view, "#version-name-change-warning", "seven:v1 to seven:v2")
+
+      assert has_element?(view, "#save-details[data-confirm*='will get an error']")
+
+      # Other edits save without asking
+      view
+      |> form("#version-details-form",
+        version_alias: %{version_name: "seven:v1", description: "x"}
+      )
+      |> render_change()
+
+      refute has_element?(view, "#version-name-change-warning")
+      refute has_element?(view, "#save-details[data-confirm]")
+
+      view
+      |> form("#version-details-form", version_alias: %{version_name: "seven:v2"})
+      |> render_submit()
+
+      assert {:ok, "7.0"} == VersionAlias.to_version_num("seven:v2")
+      assert has_element?(view, name_input <> "[disabled]")
+    end
+
+    test "a number or name sent while locked is ignored", %{conn: conn, version: version} do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      render_hook(view, "save_details", %{
+        "version_alias" => %{
+          "version_num" => "7.6",
+          "version_name" => "seven:v2",
+          "description" => "Edited"
+        }
+      })
+
+      assert %VersionAlias{version_name: "seven:v1", description: "Edited"} =
+               VersionAlias.get("7.0")
+
+      assert VersionAlias.get("7.6") == nil
+    end
+
+    test "a number that another version has is refused", %{conn: conn, version: version} do
+      create_alias!(%{version_num: "8.0", version_name: "eight:v1"})
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      view |> element("#unlock-version-num") |> render_click()
+
+      html =
+        view
+        |> form("#version-details-form", version_alias: %{version_num: "8.0"})
+        |> render_submit()
+
+      assert html =~ "already has a name"
+      assert %VersionAlias{version_name: "seven:v1"} = VersionAlias.get("7.0")
     end
 
     test "deletes the version", %{conn: conn, version: version} do

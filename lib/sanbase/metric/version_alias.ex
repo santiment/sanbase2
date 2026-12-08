@@ -30,7 +30,7 @@ defmodule Sanbase.Metric.VersionAlias do
 
   @type t :: %__MODULE__{}
 
-  @name_regex ~r/^[a-z][a-z0-9_]*:v\d+(\.\d+)*$/
+  @version_name_regex ~r/^[a-z][a-z0-9_]*:v\d+(\.\d+)*$/
   @term_key {__MODULE__, :aliases}
   # Changed by every clear. A load that a clear overlapped may have read rows from
   # before the change, so it does not store them - see `load_aliases/0`.
@@ -74,7 +74,8 @@ defmodule Sanbase.Metric.VersionAlias do
     field(:version_name, :string)
     field(:description, :string)
     field(:exposed_in, :string, default: "all")
-    # Seen and used only by @santiment.net users, who still need the plan access.
+    # Seen and used only by @santiment.net users, who still need the plan access (or,
+    # for an Experimental version, alpha access).
     field(:team_only, :boolean, default: false)
 
     has_many(:plan_access, VersionPlanAccess)
@@ -93,11 +94,13 @@ defmodule Sanbase.Metric.VersionAlias do
     |> validate_inclusion(:exposed_in, Map.keys(@exposures))
     |> validate_default_version_exposed()
     |> validate_team_only()
-    |> validate_format(:version_name, @name_regex,
+    |> validate_format(:version_name, @version_name_regex,
       message: "must look like modern_pit:v1 - lowercase, digits, underscores, then :vN or :vN.N"
     )
     |> validate_change(:version_num, fn :version_num, num ->
-      if name?(num), do: [version_num: "looks like a name, not a version"], else: []
+      if looks_like_version_name?(num),
+        do: [version_num: "looks like a name, not a version"],
+        else: []
     end)
     |> unique_constraint([:scope, :version_num],
       error_key: :version_num,
@@ -119,24 +122,12 @@ defmodule Sanbase.Metric.VersionAlias do
     end
   end
 
-  # The default version is available to everyone, and Experimental versions never
-  # reach the version access rules, so neither can be limited to the team.
+  # The default version is available to everyone, so it cannot be limited to the team.
   defp validate_team_only(changeset) do
-    num = get_field(changeset, :version_num)
-
-    cond do
-      get_field(changeset, :team_only) != true ->
-        changeset
-
-      num == Sanbase.Metric.default_version() ->
-        add_error(changeset, :team_only, "cannot be set for the default version")
-
-      is_binary(num) and num =~ "Experimental" ->
-        add_error(changeset, :team_only, "cannot be set for Experimental versions")
-
-      true ->
-        changeset
-    end
+    if get_field(changeset, :team_only) == true and
+         get_field(changeset, :version_num) == Sanbase.Metric.default_version(),
+       do: add_error(changeset, :team_only, "cannot be set for the default version"),
+       else: changeset
   end
 
   # A cleared form field arrives as a change to nil.
@@ -172,7 +163,7 @@ defmodule Sanbase.Metric.VersionAlias do
   @spec to_version_num(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, String.t()}
   def to_version_num(input, scope \\ "global", opts \\ []) when is_binary(input) do
-    if not name?(input) do
+    if not looks_like_version_name?(input) do
       {:ok, input}
     else
       %{by_name: by_name, by_num: by_num} = aliases(scope)
@@ -358,7 +349,9 @@ defmodule Sanbase.Metric.VersionAlias do
   def team_only?(%__MODULE__{team_only: true}), do: true
   def team_only?(_), do: false
 
-  defp name?(input), do: Regex.match?(@name_regex, input)
+  # Only the shape ("modern_pit:v1"), not whether such a name exists. Versions never
+  # have this shape (see `changeset/2`), so anything else is a version number.
+  defp looks_like_version_name?(input), do: Regex.match?(@version_name_regex, input)
 
   defp aliases(scope) do
     aliases_by_scope =

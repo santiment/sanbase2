@@ -256,6 +256,9 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             <div class="mt-1 flex items-center gap-2 text-sm text-base-content/70">
               <span class="font-mono">{@version.version_num}</span>
               <.scope_badge scope={@version.scope} />
+              <span :if={@version.team_only} id="team-only-badge" class="badge badge-info badge-sm">
+                Team only
+              </span>
             </div>
           </div>
           <button
@@ -319,6 +322,19 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
               outer_div_class="md:col-span-2"
               disabled={not @editable?}
             />
+            <div :if={access_configurable?(@version)} class="md:col-span-2">
+              <.input
+                field={@details_form[:team_only]}
+                type="checkbox"
+                label="Team only"
+                disabled={not @editable?}
+              />
+              <p class="text-xs text-base-content/60 -mt-1 mb-2">
+                Only @santiment.net users can see and use this version, and only with a
+                plan ticked below. Everyone else does not see it in the available
+                versions, and requests for it are answered as for a version that does not exist.
+              </p>
+            </div>
             <div :if={@editable?} class="md:col-span-2 flex justify-end">
               <button
                 id="save-details"
@@ -340,6 +356,11 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             <span :if={@access != @saved_access} id="unsaved-access" class="badge badge-warning">
               Unsaved changes
             </span>
+          </div>
+
+          <div :if={@version.team_only} id="team-only-access" class="alert alert-info text-sm">
+            Team only: of the plans ticked below, only @santiment.net users can use this
+            version. Turn off "Team only" above to release it to everyone on these plans.
           </div>
 
           <div :if={experimental?(@version)} class="alert alert-info text-sm">

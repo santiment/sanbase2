@@ -3035,7 +3035,8 @@ CREATE TABLE public.metric_version_aliases (
     description text,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    exposed_in character varying(255) DEFAULT 'all'::character varying NOT NULL
+    exposed_in character varying(255) DEFAULT 'all'::character varying NOT NULL,
+    team_only boolean DEFAULT false NOT NULL
 );
 
 
@@ -12722,3 +12723,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261105115831);
 INSERT INTO public."schema_migrations" (version) VALUES (20261112100000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261112100001);
 INSERT INTO public."schema_migrations" (version) VALUES (20261117100213);
+INSERT INTO public."schema_migrations" (version) VALUES (20261204095923);

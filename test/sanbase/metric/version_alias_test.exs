@@ -210,6 +210,55 @@ defmodule Sanbase.Metric.VersionAliasTest do
     end
   end
 
+  describe "team_only" do
+    test "is off by default, and can be set for any version but the default and Experimental ones" do
+      refute get_field(changeset(%{version_num: "7.0", version_name: "seven:v1"}), :team_only)
+
+      assert changeset(%{version_num: "7.0", version_name: "seven:v1", team_only: true}).valid?
+
+      assert %{team_only: ["cannot be set for the default version"]} =
+               errors_on(
+                 changeset(%{version_num: "1.0", version_name: "original:v1", team_only: true})
+               )
+
+      assert %{team_only: ["cannot be set for Experimental versions"]} =
+               errors_on(
+                 changeset(%{
+                   version_num: "Experimental (Weighted Age)",
+                   version_name: "experimental_weighted_age:v1",
+                   team_only: true
+                 })
+               )
+    end
+
+    test "the name of a team-only version is known only when asked to include them" do
+      create_alias!(%{version_num: "7.0", version_name: "seven:v1", team_only: true})
+      create_alias!(%{version_num: "8.0", version_name: "eight:v1"})
+
+      assert {:error, error} = VersionAlias.to_version_num("seven:v1")
+
+      assert [_, known] =
+               Regex.run(~r/is not a known version name. Known names: (.*)\. Numeric/, error)
+
+      # A migrated test database also has the seeded names
+      assert known =~ "eight:v1"
+      refute known =~ "seven"
+
+      assert {:ok, "7.0"} ==
+               VersionAlias.to_version_num("seven:v1", "global", include_team_only?: true)
+
+      assert {:ok, "8.0"} == VersionAlias.to_version_num("eight:v1")
+      # Numbers pass through either way - the access check decides about them
+      assert {:ok, "7.0"} == VersionAlias.to_version_num("7.0")
+    end
+
+    test "team_only?/1" do
+      assert VersionAlias.team_only?(%VersionAlias{team_only: true})
+      refute VersionAlias.team_only?(%VersionAlias{team_only: false})
+      refute VersionAlias.team_only?(nil)
+    end
+  end
+
   describe "plan access" do
     test "comes with the cached row of the scope" do
       create_alias!(%{

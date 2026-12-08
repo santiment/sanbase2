@@ -11,6 +11,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
       denied, so a version without an alias row is available to no plan.
     * `team_only` - only Santiment team members (an `@santiment.net` email, see
       `team_member?/1`) may use the version, and they still need the plan access.
+      Experimental versions skip the plan access for their own alpha-only rule, but
+      not this one - see `check_team_only/3`.
       Everyone else does not see it in the available versions, and is denied it
       with the message a version without an alias row gets while plan access is
       enforced. While it is not, a version without a row is let through but a
@@ -167,15 +169,47 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
       row = VersionAlias.get(version, scope)
 
       cond do
+        hidden?(row, user) -> false
         # Experimental versions have their own alpha-only rule and never reach `check/3`.
         version =~ "Experimental" -> true
         version == Sanbase.Metric.default_version() -> true
-        hidden?(row, user) -> false
         not exposed?(row, caller) -> false
         not enforce? -> true
         true -> allowed?(row, caller) or exempt?(version, user)
       end
     end)
+  end
+
+  @doc """
+  Only the team-only rule, for the versions that skip `check/3` - Experimental ones,
+  which have their own alpha-only rule instead of the plan access.
+  """
+  @spec check_team_only(String.t(), String.t(), map()) :: :ok | {:error, String.t()}
+  def check_team_only(metric, version, context) do
+    row = VersionAlias.get(version, Sanbase.Metric.version_scope(metric))
+
+    if hidden?(row, context[:auth][:current_user]) do
+      case caller(context) do
+        :unrestricted -> :ok
+        caller -> deny_hidden(metric, version, caller, context)
+      end
+    else
+      :ok
+    end
+  end
+
+  # Always enforced, and answered as a version without a row is while plan access is
+  # enforced, so the version's name stays hidden. See the moduledoc for what tells it
+  # apart while plan access is not enforced.
+  defp deny_hidden(metric, version, caller, context) do
+    scope = Sanbase.Metric.version_scope(metric)
+    user = context[:auth][:current_user]
+
+    log("Denied", metric, version, "team_only", caller, context)
+
+    {:error,
+     "Metric version #{version} #{requirement(nil, caller)}. " <>
+       "#{caller_description(caller)} #{allowed_version_names(scope, caller, user)}."}
   end
 
   defp check_caller(metric, version, caller, context) do
@@ -184,15 +218,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
     user = context[:auth][:current_user]
 
     cond do
-      # Always enforced, and answered as a version without a row is while plan access
-      # is enforced, so the version's name stays hidden. See the moduledoc for what
-      # tells it apart while plan access is not enforced.
       hidden?(row, user) ->
-        log("Denied", metric, version, "team_only", caller, context)
-
-        {:error,
-         "Metric version #{version} #{requirement(nil, caller)}. " <>
-           "#{caller_description(caller)} #{allowed_version_names(scope, caller, user)}."}
+        deny_hidden(metric, version, caller, context)
 
       not exposed?(row, caller) ->
         log("Not exposed", metric, version, "not_exposed", caller, context)

@@ -211,7 +211,7 @@ defmodule Sanbase.Metric.VersionAliasTest do
   end
 
   describe "team_only" do
-    test "is off by default, and can be set for any version but the default and Experimental ones" do
+    test "is off by default, and can be set for any version but the default one" do
       refute get_field(changeset(%{version_num: "7.0", version_name: "seven:v1"}), :team_only)
 
       assert changeset(%{version_num: "7.0", version_name: "seven:v1", team_only: true}).valid?
@@ -226,14 +226,11 @@ defmodule Sanbase.Metric.VersionAliasTest do
                  changeset(%{version_num: "1.0", version_name: "original:v1", team_only: true})
                )
 
-      assert %{team_only: ["cannot be set for Experimental versions"]} =
-               errors_on(
-                 changeset(%{
-                   version_num: "Experimental (Weighted Age)",
-                   version_name: "experimental_weighted_age:v1",
-                   team_only: true
-                 })
-               )
+      assert changeset(%{
+               version_num: "Experimental (Weighted Age)",
+               version_name: "experimental_weighted_age:v1",
+               team_only: true
+             }).valid?
     end
 
     test "the name of a team-only version is known only when asked to include them" do

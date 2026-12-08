@@ -85,6 +85,25 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionTeamOnlyTest do
       assert denied?(build_conn(), "7.0")
     end
 
+    test "a team-only api_only version does not reveal its name or exposure on Sanbase" do
+      create_alias!(%{
+        version_num: "7.1",
+        version_name: "seven_api:v1",
+        exposed_in: "api_only",
+        team_only: true,
+        plan_access: [%{product: "SANAPI", plan: "ANY"}]
+      })
+
+      error = execute_query_with_error(jwt_conn(outsider()), query("7.1"), "getMetric")
+
+      assert error =~ "Metric version 7.1 is not available to any Sanbase plan."
+      refute error =~ "seven_api"
+      refute error =~ "available only in SanAPI"
+
+      team_error = execute_query_with_error(jwt_conn(team_user()), query("7.1"), "getMetric")
+      assert team_error == "Metric version seven_api:v1 is available only in SanAPI."
+    end
+
     test "its name is unknown to anyone else, and not among the known names" do
       conn = apikey_conn(outsider(), :subscription_business_max_yearly)
 
@@ -173,6 +192,22 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionTeamOnlyTest do
 
     test "in getAccessRestrictions, a named plan does not have it - it is not the caller's" do
       assert restriction_version_nums(jwt_conn(team_user()), "SANAPI", "BUSINESS_MAX") == ["1.0"]
+    end
+
+    test "leaves team-only versions out for outsiders also while plan access enforcement is off" do
+      config = Application.get_env(:sanbase, MetricVersionAccess)
+
+      try do
+        Application.put_env(:sanbase, MetricVersionAccess, enforce: false)
+
+        assert metadata_version_nums(apikey_conn(outsider(), :subscription_business_max_yearly)) ==
+                 ["1.0"]
+
+        assert restriction_version_nums(apikey_conn(outsider(), nil), "SANAPI") == ["1.0"]
+        assert metadata_version_nums(apikey_conn(team_user(), nil)) == ["1.0", "7.0", "8.0"]
+      after
+        Application.put_env(:sanbase, MetricVersionAccess, config)
+      end
     end
   end
 

@@ -83,9 +83,10 @@ defmodule Sanbase.MCP.Dev.ToolsTest do
         assert_receive {:ch_query, Sanbase.ClickhouseRepo.BusinessMaxUser, sql, args}
         assert sql =~ "__sanbase_user_id_running_the_query__ #{frame.assigns.current_user.id}"
 
-        assert sql =~ "max_result_rows=3"
-        assert sql =~ "result_overflow_mode='break'"
-        assert sql =~ "max_execution_time=60"
+        # The ClickHouse users do not allow changing these settings.
+        refute sql =~ "max_result_rows"
+        refute sql =~ "result_overflow_mode"
+        refute sql =~ "max_execution_time"
         assert args |> Map.values() |> Enum.member?("a")
       end)
 
@@ -93,12 +94,10 @@ defmodule Sanbase.MCP.Dev.ToolsTest do
       assert Sanbase.ClickhouseRepo.get_dynamic_repo() == Sanbase.ClickhouseRepo
     end
 
-    test "reports truncation when the byte limit stopped the query", %{frame: frame} do
-      result = %{ch_result(["n"], [[1]]) | summary: %{"result_bytes" => "40000000"}}
-
-      with_ch([{:ok, result}], fn ->
-        assert {:ok, %{"row_count" => 1, "truncated" => true}} =
-                 call(Dev.ExecuteSqlTool, %{sql: "SELECT n FROM t"}, frame)
+    test "is not truncated when the rows fit in max_rows", %{frame: frame} do
+      with_ch([{:ok, ch_result(["n"], [[1], [2]])}], fn ->
+        assert {:ok, %{"row_count" => 2, "truncated" => false}} =
+                 call(Dev.ExecuteSqlTool, %{sql: "SELECT n FROM t", max_rows: 2}, frame)
       end)
     end
 

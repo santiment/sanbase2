@@ -74,8 +74,8 @@ defmodule Sanbase.MCP.Dev.ExecuteSqlTool do
 
   Returns `columns`, `column_types`, `rows` (arrays in column order), `row_count`,
   `truncated`, the ClickHouse `clickhouse_query_id` and the execution `summary`
-  (rows and bytes read, elapsed time). ClickHouse stops producing rows soon after
-  `max_rows`, so a truncated result does not tell how many rows the query has in total.
+  (rows and bytes read, elapsed time). The query runs in full and the rows past
+  `max_rows` are dropped, so add a LIMIT instead of relying on `max_rows`.
   """
 
   use Anubis.Server.Component, type: :tool
@@ -86,8 +86,6 @@ defmodule Sanbase.MCP.Dev.ExecuteSqlTool do
 
   @default_max_rows 200
   @max_rows_limit 5_000
-  @max_result_bytes 32 * 1024 * 1024
-  @max_execution_time_seconds 60
 
   def name(), do: "execute_sql"
 
@@ -133,7 +131,7 @@ defmodule Sanbase.MCP.Dev.ExecuteSqlTool do
         error(frame, ToolError.permanent("`parameters` must be an object."))
 
       true ->
-        case SQL.run(sql, parameters, user, clickhouse_settings: result_limits(max_rows)) do
+        case SQL.run(sql, parameters, user) do
           {:ok, result} ->
             {:reply, Response.json(Response.tool(), format(result, max_rows)), frame}
 
@@ -141,16 +139,6 @@ defmodule Sanbase.MCP.Dev.ExecuteSqlTool do
             error(frame, "Query failed: #{error}")
         end
     end
-  end
-
-  # One extra row detects truncation. 'break' can overshoot by a block; format/2 trims.
-  defp result_limits(max_rows) do
-    [
-      max_result_rows: max_rows + 1,
-      max_result_bytes: @max_result_bytes,
-      result_overflow_mode: "break",
-      max_execution_time: @max_execution_time_seconds
-    ]
   end
 
   defp format(result, max_rows) do
@@ -161,16 +149,11 @@ defmodule Sanbase.MCP.Dev.ExecuteSqlTool do
       column_types: result.column_types,
       rows: rows,
       row_count: length(rows),
-      truncated: length(result.rows) > max_rows or byte_limit_reached?(result.summary),
+      truncated: length(result.rows) > max_rows,
       clickhouse_query_id: result.clickhouse_query_id,
       summary: result.summary
     }
   end
-
-  defp byte_limit_reached?(%{"result_bytes" => bytes}) when is_number(bytes),
-    do: bytes >= @max_result_bytes
-
-  defp byte_limit_reached?(_summary), do: false
 
   defp clamp_max_rows(n) when is_integer(n) and n > 0, do: min(n, @max_rows_limit)
   defp clamp_max_rows(_), do: @default_max_rows

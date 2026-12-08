@@ -129,7 +129,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
         versions
         |> maybe_remove_experimental_versions(user_metric_access_level)
         |> then(&MetricVersionAccess.usable_versions(metric, &1, resolution.context))
-        |> Sanbase.Metric.VersionAlias.to_maps(Metric.version_scope(metric))
+        |> Sanbase.Metric.VersionAlias.to_maps(Metric.version_scope(metric),
+          include_team_only?: MetricVersionAccess.sees_team_only?(resolution.context)
+        )
 
       {:ok, versions_maps}
     end

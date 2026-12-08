@@ -20,6 +20,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
      |> assign(:page_title, "Metric versions")
      |> assign(:can_edit?, Permissions.can?(:edit, roles: socket.assigns.current_user_role_names))
      |> assign(:products, VersionPlanAccess.products())
+     |> assign(:plan_access_enforced?, Sanbase.Billing.Plan.MetricVersionAccess.enforce?())
      |> assign(:show_new?, false)
      |> assign_new_form(%{})
      |> load()}
@@ -190,7 +191,11 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
               <td><.scope_badge scope={version.scope} /></td>
               <td class="text-sm">{exposure_label(version.exposed_in)}</td>
               <td :for={product <- @products}>
-                <.access_summary version={version} product={product} />
+                <.access_summary
+                  version={version}
+                  product={product}
+                  enforced={@plan_access_enforced?}
+                />
               </td>
               <td class="text-right">
                 <.link

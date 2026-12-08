@@ -95,6 +95,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Components do
   @doc "Who can use the version on the product, for the version list."
   attr(:version, VersionAlias, required: true)
   attr(:product, :string, required: true)
+  attr(:enforced, :boolean, default: true, doc: "whether plan access is enforced")
 
   def access_summary(assigns) do
     entries = Enum.filter(assigns.version.plan_access, &(&1.product == assigns.product))
@@ -122,7 +123,12 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Components do
           <span
             :if={@version.team_only}
             class="text-xs font-medium text-info"
-            title="Only @santiment.net users on these plans can use it."
+            title={
+              if @enforced,
+                do: "Only @santiment.net users on these plans can use it.",
+                else:
+                  "Only @santiment.net users can use it. Plan access is not enforced right now, so their plan does not matter."
+            }
           >
             Team only:
           </span>

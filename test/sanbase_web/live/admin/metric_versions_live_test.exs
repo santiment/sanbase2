@@ -237,6 +237,27 @@ defmodule SanbaseWeb.Admin.MetricVersionsLiveTest do
       refute has_element?(view, "#team-only-access")
     end
 
+    test "the team only text says when plan access is not enforced", %{
+      conn: conn,
+      version: version
+    } do
+      config = Application.get_env(:sanbase, Sanbase.Billing.Plan.MetricVersionAccess)
+
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      assert render(view) =~ "only with a plan ticked below"
+      refute render(view) =~ "Plan access is not enforced right now"
+
+      try do
+        Application.put_env(:sanbase, Sanbase.Billing.Plan.MetricVersionAccess, enforce: false)
+
+        {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+        assert render(view) =~ "Plan access is not enforced right now"
+      after
+        Application.put_env(:sanbase, Sanbase.Billing.Plan.MetricVersionAccess, config)
+      end
+    end
+
     test "the default version has no team only toggle", %{conn: conn} do
       version = ensure_alias!(%{version_num: "1.0", version_name: "original:v1"})
       {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")

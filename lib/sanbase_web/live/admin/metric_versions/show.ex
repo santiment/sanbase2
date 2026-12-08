@@ -10,6 +10,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
   import SanbaseWeb.Admin.MetricVersionsLive.Components
 
   alias Sanbase.Admin.Permissions
+  alias Sanbase.Billing.Plan.MetricVersionAccess
   alias Sanbase.Metric.VersionAlias
   alias Sanbase.Metric.VersionPlanAccess
 
@@ -24,6 +25,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
      socket
      |> assign(:can_edit?, Permissions.can?(:edit, roles: socket.assigns.current_user_role_names))
      |> assign(:products, VersionPlanAccess.products())
+     |> assign(:plan_access_enforced?, MetricVersionAccess.enforce?())
      |> load(id)}
   end
 
@@ -119,11 +121,24 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
     Map.drop(params, @unlockable_fields -- MapSet.to_list(socket.assigns.unlocked))
   end
 
-  defp team_only_help(version) do
-    requirement = if experimental?(version), do: "alpha access", else: "a plan ticked below"
+  defp team_only_help(version, enforced?) do
+    who =
+      cond do
+        experimental?(version) ->
+          "Only @santiment.net users can see and use this version, and only with alpha access."
 
-    "Only @santiment.net users can see and use this version, and only with #{requirement}. " <>
-      "Everyone else does not see it in the available versions, and requests for it are " <>
+        enforced? ->
+          "Only @santiment.net users can see and use this version, and only with a plan " <>
+            "ticked below."
+
+        true ->
+          "Only @santiment.net users can see and use this version. Plan access is not " <>
+            "enforced right now (METRIC_VERSION_ACCESS_ENFORCE is off), so any team member " <>
+            "can use it, whatever their plan."
+      end
+
+    who <>
+      " Everyone else does not see it in the available versions, and requests for it are " <>
       "answered as for a version that does not exist."
   end
 
@@ -467,7 +482,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
                 disabled={not @editable?}
               />
               <p class="text-xs text-base-content/60 -mt-1 mb-2">
-                {team_only_help(@version)}
+                {team_only_help(@version, @plan_access_enforced?)}
               </p>
               <p
                 :if={not is_nil(@new_team_only)}
@@ -506,8 +521,14 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
               Team only: of the users with alpha access, only @santiment.net users can use
               this version. Untick "Team only" above to release it to every alpha user.
             <% else %>
-              Team only: of the plans ticked below, only @santiment.net users can use this
-              version. Untick "Team only" above to release it to everyone on these plans.
+              <%= if @plan_access_enforced? do %>
+                Team only: of the plans ticked below, only @santiment.net users can use this
+                version. Untick "Team only" above to release it to everyone on these plans.
+              <% else %>
+                Team only: only @santiment.net users can use this version. Plan access is not
+                enforced right now, so any team member can, whatever their plan, and unticking
+                "Team only" releases it to everyone.
+              <% end %>
             <% end %>
           </div>
 

@@ -6,8 +6,8 @@ defmodule Sanbase.Metric.VersionAlias do
   "Experimental (Weighted Age)"). A version without a row passes through untouched
   as a number, but no plan can use it - access comes from the row's `plan_access`.
 
-  Applied only at the GraphQL boundary (`to_version_num/2` on the way in,
-  `to_maps/2` on the way out) from a single `:persistent_term`; everything in
+  Applied only at the GraphQL boundary (`to_version_num/3` on the way in,
+  `to_maps/3` on the way out) from a single `:persistent_term`; everything in
   between keeps seeing the canonical version.
 
   Every row belongs to a scope (see `Sanbase.Metric.version_scope/1`). A scope sees
@@ -33,8 +33,11 @@ defmodule Sanbase.Metric.VersionAlias do
   @version_name_regex ~r/^[a-z][a-z0-9_]*:v\d+(\.\d+)*$/
   @term_key {__MODULE__, :aliases}
   # Changed by every clear. A load that a clear overlapped may have read rows from
-  # before the change, so it does not store them - see `load_aliases/0`.
+  # before the change, so it does not store them - see `load_aliases/1`.
   @generation_key {__MODULE__, :generation}
+  # Admin saves clear the cache on every connected node right away; the TTL is a
+  # safety net for a node that missed a broadcast or a direct database edit.
+  @ttl_seconds 10 * 60
 
   # In the test build each async test keeps its own copy of the cached rows, so it
   # never reads aliases loaded from another test's sandbox. See
@@ -192,13 +195,22 @@ defmodule Sanbase.Metric.VersionAlias do
        "Numeric versions are always accepted."}
   end
 
-  @doc "Versions decorated for `availableVersions`. The name falls back to the version itself."
-  @spec to_maps([String.t()], String.t()) :: [map()]
-  def to_maps(versions, scope \\ "global") when is_list(versions) do
+  @doc """
+  Versions decorated for `availableVersions`. The name falls back to the version itself.
+
+  The name and description of a team-only version are left out unless
+  `include_team_only?: true` is given, as in `to_version_num/3`.
+  """
+  @spec to_maps([String.t()], String.t(), keyword()) :: [map()]
+  def to_maps(versions, scope \\ "global", opts \\ []) when is_list(versions) do
     %{by_num: by_num} = aliases(scope)
+    include_team_only? = Keyword.get(opts, :include_team_only?, false)
 
     Enum.map(versions, fn version ->
       row = Map.get(by_num, version)
+      # A version that became team-only after it was checked shows no name or
+      # description to a caller outside the team.
+      row = if team_only?(row) and not include_team_only?, do: nil, else: row
 
       %{
         version: version,
@@ -354,18 +366,27 @@ defmodule Sanbase.Metric.VersionAlias do
   defp looks_like_version_name?(input), do: Regex.match?(@version_name_regex, input)
 
   defp aliases(scope) do
+    now = System.monotonic_time(:second)
+
     aliases_by_scope =
       case term_get(@term_key, :undefined) do
-        :undefined -> load_aliases()
-        aliases_by_scope -> aliases_by_scope
+        {aliases_by_scope, loaded_at} when now - loaded_at < @ttl_seconds ->
+          aliases_by_scope
+
+        {stale_aliases, _loaded_at} ->
+          load_aliases(stale_aliases)
+
+        :undefined ->
+          load_aliases(%{})
       end
 
     Map.get(aliases_by_scope, scope, @no_aliases)
   end
 
-  # Nothing is stored on failure, so the next read retries. Nothing is stored either
-  # when a clear ran during the load: the rows may predate the change it was for.
-  defp load_aliases() do
+  # On failure nothing is stored or erased: a cold cache retries on the next read, and
+  # a stale cache keeps its previous rows. Nothing is stored either when a clear ran
+  # during the load: the rows may predate the change it was for.
+  defp load_aliases(fallback) do
     generation = term_get(@generation_key, nil)
 
     rows_by_scope =
@@ -381,7 +402,7 @@ defmodule Sanbase.Metric.VersionAlias do
       end)
 
     if term_get(@generation_key, nil) == generation do
-      term_put(@term_key, aliases_by_scope)
+      term_put(@term_key, {aliases_by_scope, System.monotonic_time(:second)})
 
       # A clear changes the generation before it erases, so one that ran between the
       # check and the put is seen here - drop what may be stale.
@@ -403,7 +424,7 @@ defmodule Sanbase.Metric.VersionAlias do
         )
       end
 
-      %{}
+      fallback
   end
 
   # Later rows win, and the name of an overridden row is dropped with it.

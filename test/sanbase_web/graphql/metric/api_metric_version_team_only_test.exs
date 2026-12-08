@@ -220,6 +220,19 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionTeamOnlyTest do
       :ok
     end
 
+    test "a team member gets its name" do
+      query = """
+      { getMetric(metric: "#{@metric}") { metadata { availableVersions { versionNum versionName } } } }
+      """
+
+      versions =
+        apikey_conn(team_user(), nil)
+        |> execute_query(query, "getMetric")
+        |> get_in(["metadata", "availableVersions"])
+
+      assert %{"versionNum" => "7.0", "versionName" => "seven:v1"} in versions
+    end
+
     test "in the metric metadata, only a team member sees it, with its plan access" do
       assert metadata_version_nums(apikey_conn(team_user(), nil)) == ["1.0", "7.0"]
 

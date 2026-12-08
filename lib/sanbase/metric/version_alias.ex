@@ -88,7 +88,7 @@ defmodule Sanbase.Metric.VersionAlias do
     |> cast(attrs, [:scope, :version_num, :version_name, :description, :exposed_in, :team_only])
     |> update_change(:version_num, &trim/1)
     |> update_change(:version_name, &trim/1)
-    |> validate_required([:scope, :version_num, :version_name, :exposed_in])
+    |> validate_required([:scope, :version_num, :version_name, :exposed_in, :team_only])
     |> validate_inclusion(:scope, @scopes)
     |> validate_inclusion(:exposed_in, Map.keys(@exposures))
     |> validate_default_version_exposed()
@@ -172,27 +172,33 @@ defmodule Sanbase.Metric.VersionAlias do
   @spec to_version_num(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, String.t()}
   def to_version_num(input, scope \\ "global", opts \\ []) when is_binary(input) do
-    %{by_name: by_name, by_num: by_num} = aliases(scope)
+    if not name?(input) do
+      {:ok, input}
+    else
+      %{by_name: by_name, by_num: by_num} = aliases(scope)
+      include_team_only? = Keyword.get(opts, :include_team_only?, false)
 
-    by_name =
-      if Keyword.get(opts, :include_team_only?, false),
-        do: by_name,
-        else: Map.reject(by_name, fn {_name, num} -> team_only?(by_num[num]) end)
+      case Map.fetch(by_name, input) do
+        {:ok, num} ->
+          if include_team_only? or not team_only?(by_num[num]),
+            do: {:ok, num},
+            else: unknown_name_error(input, by_name, by_num, include_team_only?)
 
-    cond do
-      not name?(input) ->
-        {:ok, input}
-
-      Map.has_key?(by_name, input) ->
-        {:ok, by_name[input]}
-
-      true ->
-        known = by_name |> Map.keys() |> Enum.sort() |> Enum.join(", ")
-
-        {:error,
-         "#{inspect(input)} is not a known version name. Known names: #{known}. " <>
-           "Numeric versions are always accepted."}
+        :error ->
+          unknown_name_error(input, by_name, by_num, include_team_only?)
+      end
     end
+  end
+
+  defp unknown_name_error(input, by_name, by_num, include_team_only?) do
+    known =
+      for({name, num} <- by_name, include_team_only? or not team_only?(by_num[num]), do: name)
+      |> Enum.sort()
+      |> Enum.join(", ")
+
+    {:error,
+     "#{inspect(input)} is not a known version name. Known names: #{known}. " <>
+       "Numeric versions are always accepted."}
   end
 
   @doc "Versions decorated for `availableVersions`. The name falls back to the version itself."

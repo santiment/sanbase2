@@ -216,6 +216,11 @@ defmodule Sanbase.Metric.VersionAliasTest do
 
       assert changeset(%{version_num: "7.0", version_name: "seven:v1", team_only: true}).valid?
 
+      assert %{team_only: ["can't be blank"]} =
+               errors_on(
+                 changeset(%{version_num: "7.0", version_name: "seven:v1", team_only: nil})
+               )
+
       assert %{team_only: ["cannot be set for the default version"]} =
                errors_on(
                  changeset(%{version_num: "1.0", version_name: "original:v1", team_only: true})

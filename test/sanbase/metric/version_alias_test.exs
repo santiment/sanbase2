@@ -1,6 +1,7 @@
 defmodule Sanbase.Metric.VersionAliasTest do
   use Sanbase.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Ecto.Changeset, only: [get_field: 2]
   import Ecto.Query, only: [from: 2]
   import Sanbase.MetricVersionAliasHelpers, only: [create_alias!: 1, ensure_alias!: 1]
@@ -160,7 +161,47 @@ defmodule Sanbase.Metric.VersionAliasTest do
 
       # The next read loads and caches as usual
       assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
-      assert %{} = :persistent_term.get({VersionAlias, :aliases})
+      assert {%{}, _loaded_at} = :persistent_term.get({VersionAlias, :aliases})
+    end
+
+    test "reloads after the TTL expires" do
+      assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+
+      Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
+      assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+
+      {cached, loaded_at} = :persistent_term.get({VersionAlias, :aliases})
+      :persistent_term.put({VersionAlias, :aliases}, {cached, loaded_at - 600})
+
+      assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+      assert {%{}, refreshed_at} = :persistent_term.get({VersionAlias, :aliases})
+      assert refreshed_at >= loaded_at
+    end
+
+    test "keeps the previous cached rows when a TTL refresh fails" do
+      Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
+      assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+
+      Repo.insert!(%VersionAlias{version_num: "8.0", version_name: "eight:v1"})
+
+      {cached, loaded_at} = :persistent_term.get({VersionAlias, :aliases})
+      expired = {cached, loaded_at - 600}
+      :persistent_term.put({VersionAlias, :aliases}, expired)
+
+      fail = fn _query -> raise DBConnection.ConnectionError, message: "db down" end
+
+      log =
+        capture_log(fn ->
+          Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: fail]}], fn ->
+            assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+          end)
+        end)
+
+      assert log =~ "Failed to load metric version aliases: db down"
+      assert :persistent_term.get({VersionAlias, :aliases}) == expired
+
+      # Once the database is reachable again, the next read loads the new rows
+      assert [%{version_name: "eight:v1"}] = VersionAlias.to_maps(["8.0"])
     end
   end
 
@@ -252,6 +293,20 @@ defmodule Sanbase.Metric.VersionAliasTest do
       assert {:ok, "8.0"} == VersionAlias.to_version_num("eight:v1")
       # Numbers pass through either way - the access check decides about them
       assert {:ok, "7.0"} == VersionAlias.to_version_num("7.0")
+    end
+
+    test "to_maps/3 shows the name of a team-only version only when asked to include them" do
+      create_alias!(%{
+        version_num: "7.0",
+        version_name: "seven:v1",
+        description: "Seven",
+        team_only: true
+      })
+
+      assert [%{version_name: "7.0", description: nil}] = VersionAlias.to_maps(["7.0"])
+
+      assert [%{version_name: "seven:v1", description: "Seven"}] =
+               VersionAlias.to_maps(["7.0"], "global", include_team_only?: true)
     end
 
     test "team_only?/1" do

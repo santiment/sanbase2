@@ -130,7 +130,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.AccessControlResolver do
         versions
         |> Enum.reject(fn ver -> ver =~ "Experimental" and metric_access_level != "alpha" end)
         |> then(&plan_versions(restriction.name, &1, resolution))
-        |> Sanbase.Metric.VersionAlias.to_maps(Sanbase.Metric.version_scope(restriction.name))
+        |> Sanbase.Metric.VersionAlias.to_maps(Sanbase.Metric.version_scope(restriction.name),
+          include_team_only?: MetricVersionAccess.sees_team_only?(resolution.context)
+        )
 
       {:ok, versions_maps}
     end)

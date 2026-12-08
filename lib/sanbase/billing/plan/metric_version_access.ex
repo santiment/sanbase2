@@ -37,6 +37,15 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   be measured before any customer loses access. `exposed_in` and `team_only` are always
   enforced - every version is exposed everywhere, and to everyone, until an admin
   changes it.
+
+  If the alias rows cannot be read (the cache is empty and the database read fails),
+  every version looks like one without a row: denied while plan access is enforced,
+  allowed while it is not - team-only versions included. That is chosen on purpose:
+  a failing read must not stop the metrics from being served.
+
+  Version names shown to a caller are taken from the row that was checked for them,
+  never read again, so a version an admin makes team-only meanwhile cannot show its
+  new name to someone outside the team.
   """
 
   require Logger
@@ -225,7 +234,7 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
         log("Not exposed", metric, version, "not_exposed", caller, context)
 
         {:error,
-         "Metric version #{VersionAlias.to_version_name(version, scope)} is available " <>
+         "Metric version #{row.version_name} is available " <>
            "only in #{@exposure_label[row.exposed_in]}."}
 
       allowed?(row, caller) ->
@@ -467,15 +476,21 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   # Users see version names, the same ones `availableVersions` returns. The default
   # version is always included, even when the alias table cannot be read.
   defp allowed_version_names(scope, caller, user) do
-    allowed =
-      for row <- VersionAlias.rows(scope),
-          not hidden?(row, user) and exposed?(row, caller) and allowed?(row, caller),
-          do: row.version_num
+    rows = VersionAlias.rows(scope)
 
-    [Sanbase.Metric.default_version() | allowed]
-    |> Enum.uniq()
-    |> Enum.sort_by(&VersionAlias.sort_key/1)
-    |> Enum.map_join(", ", &VersionAlias.to_version_name(&1, scope))
+    # Names come from the same rows the checks ran on - see the moduledoc.
+    allowed =
+      for row <- rows,
+          not hidden?(row, user) and exposed?(row, caller) and allowed?(row, caller),
+          do: {row.version_num, row.version_name}
+
+    default = Sanbase.Metric.default_version()
+    default_name = Enum.find_value(rows, default, &(&1.version_num == default && &1.version_name))
+
+    [{default, default_name} | allowed]
+    |> Enum.uniq_by(fn {num, _name} -> num end)
+    |> Enum.sort_by(fn {num, _name} -> VersionAlias.sort_key(num) end)
+    |> Enum.map_join(", ", fn {_num, name} -> name end)
   end
 
   defp denial_reason(nil), do: "no_alias"
@@ -484,6 +499,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   defp deny(metric, version, row, caller, context) do
     enforce? = enforce?()
     scope = Sanbase.Metric.version_scope(metric)
+    # The name of the row that was checked - see the moduledoc.
+    name = if row, do: row.version_name, else: version
 
     log(
       if(enforce?, do: "Denied", else: "Would deny"),
@@ -496,7 +513,7 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
     if enforce? do
       {:error,
-       "Metric version #{VersionAlias.to_version_name(version, scope)} " <>
+       "Metric version #{name} " <>
          "#{requirement(row, caller)}. #{caller_description(caller)} " <>
          "#{allowed_version_names(scope, caller, context[:auth][:current_user])}."}
     else

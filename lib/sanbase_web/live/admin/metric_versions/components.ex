@@ -116,7 +116,14 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Components do
       <% @entries == [] -> %>
         <span class="badge badge-warning badge-sm">No plans</span>
       <% true -> %>
-        <div class="flex flex-wrap gap-1">
+        <div class="flex flex-wrap items-center gap-1">
+          <span
+            :if={@version.team_only}
+            class="text-xs font-medium text-info"
+            title="Only @santiment.net users on these plans can use it."
+          >
+            Team only:
+          </span>
           <span :for={entry <- sort_entries(@entries)} class="badge badge-ghost badge-sm">
             {access_label(entry)}
           </span>

@@ -131,6 +131,12 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
               label="Description"
               outer_div_class="md:col-span-2"
             />
+            <.input
+              field={@new_form[:team_only]}
+              type="checkbox"
+              label="Team only - only @santiment.net users can see and use it"
+              outer_div_class="md:col-span-2"
+            />
             <div class="md:col-span-2 flex justify-end">
               <button
                 id="create-version"
@@ -165,6 +171,14 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
               <td>
                 <div class="font-medium">{version.version_name}</div>
                 <div class="font-mono text-xs text-base-content/60">{version.version_num}</div>
+                <span
+                  :if={version.team_only}
+                  id={"team-only-#{version.id}"}
+                  class="badge badge-info badge-xs mt-1"
+                  title="Only @santiment.net users can see and use this version."
+                >
+                  Team only
+                </span>
                 <span
                   :if={nobody_can_use?(version)}
                   class="badge badge-warning badge-xs mt-1"

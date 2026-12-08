@@ -13,8 +13,9 @@ defmodule Sanbase.Metric.VersionAlias do
   Every row belongs to a scope (see `Sanbase.Metric.version_scope/1`). A scope sees
   its own rows and the "global" ones; its own win for the same version.
 
-  A row also says where the version can be used (`exposed_in`) and which plans may
-  use it (`plan_access`, see `Sanbase.Metric.VersionPlanAccess`). Both are enforced by
+  A row also says where the version can be used (`exposed_in`), which plans may use
+  it (`plan_access`, see `Sanbase.Metric.VersionPlanAccess`) and whether only the
+  Santiment team may see and use it (`team_only`). All are enforced by
   `Sanbase.Billing.Plan.MetricVersionAccess`.
   """
 
@@ -73,6 +74,8 @@ defmodule Sanbase.Metric.VersionAlias do
     field(:version_name, :string)
     field(:description, :string)
     field(:exposed_in, :string, default: "all")
+    # Seen and used only by @santiment.net users, who still need the plan access.
+    field(:team_only, :boolean, default: false)
 
     has_many(:plan_access, VersionPlanAccess)
 
@@ -82,13 +85,14 @@ defmodule Sanbase.Metric.VersionAlias do
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = version_alias, attrs) do
     version_alias
-    |> cast(attrs, [:scope, :version_num, :version_name, :description, :exposed_in])
+    |> cast(attrs, [:scope, :version_num, :version_name, :description, :exposed_in, :team_only])
     |> update_change(:version_num, &trim/1)
     |> update_change(:version_name, &trim/1)
     |> validate_required([:scope, :version_num, :version_name, :exposed_in])
     |> validate_inclusion(:scope, @scopes)
     |> validate_inclusion(:exposed_in, Map.keys(@exposures))
     |> validate_default_version_exposed()
+    |> validate_team_only()
     |> validate_format(:version_name, @name_regex,
       message: "must look like modern_pit:v1 - lowercase, digits, underscores, then :vN or :vN.N"
     )
@@ -112,6 +116,26 @@ defmodule Sanbase.Metric.VersionAlias do
       add_error(changeset, :exposed_in, "must be all for the default version")
     else
       changeset
+    end
+  end
+
+  # The default version is available to everyone, and Experimental versions never
+  # reach the version access rules, so neither can be limited to the team.
+  defp validate_team_only(changeset) do
+    num = get_field(changeset, :version_num)
+
+    cond do
+      get_field(changeset, :team_only) != true ->
+        changeset
+
+      num == Sanbase.Metric.default_version() ->
+        add_error(changeset, :team_only, "cannot be set for the default version")
+
+      is_binary(num) and num =~ "Experimental" ->
+        add_error(changeset, :team_only, "cannot be set for Experimental versions")
+
+      true ->
+        changeset
     end
   end
 
@@ -139,10 +163,21 @@ defmodule Sanbase.Metric.VersionAlias do
     :ok
   end
 
-  @doc "Name to canonical version. Anything not shaped like a name passes through."
-  @spec to_version_num(String.t(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def to_version_num(input, scope \\ "global") when is_binary(input) do
-    %{by_name: by_name} = aliases(scope)
+  @doc """
+  Name to canonical version. Anything not shaped like a name passes through.
+
+  The names of team-only versions are unknown unless `include_team_only?: true` is
+  given, so a caller outside the team cannot tell they exist.
+  """
+  @spec to_version_num(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def to_version_num(input, scope \\ "global", opts \\ []) when is_binary(input) do
+    %{by_name: by_name, by_num: by_num} = aliases(scope)
+
+    by_name =
+      if Keyword.get(opts, :include_team_only?, false),
+        do: by_name,
+        else: Map.reject(by_name, fn {_name, num} -> team_only?(by_num[num]) end)
 
     cond do
       not name?(input) ->
@@ -311,6 +346,11 @@ defmodule Sanbase.Metric.VersionAlias do
 
   def exposed_in?(%__MODULE__{exposed_in: exposed_in}, product),
     do: product in Map.get(@exposures, exposed_in, [])
+
+  @doc "Whether only the Santiment team may see and use the version. No row is not."
+  @spec team_only?(t() | nil) :: boolean()
+  def team_only?(%__MODULE__{team_only: true}), do: true
+  def team_only?(_), do: false
 
   defp name?(input), do: Regex.match?(@name_regex, input)
 

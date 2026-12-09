@@ -2,8 +2,6 @@ defmodule Sanbase.Accounts.EmailJobs do
   import Sanbase.Utils.DateTime, only: [days_after: 1, seconds_after: 1]
   import Sanbase.Email.Template
 
-  @oban_conf_name :oban_web
-
   def send_automatic_renewal_email(subscription, charge_date_unix) do
     user = Sanbase.Accounts.User.by_id!(subscription.user_id)
     name = Sanbase.Accounts.User.get_name(user)
@@ -91,7 +89,7 @@ defmodule Sanbase.Accounts.EmailJobs do
         opts
       )
 
-    Oban.insert(@oban_conf_name, data)
+    Sanbase.Utils.ObanInstance.insert(data)
   end
 
   def format_date(datetime) do

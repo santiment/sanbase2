@@ -190,9 +190,10 @@ defmodule Sanbase.Cache do
   end
 
   defp all_keys(cache) do
+    # Select the keys only: :ets.tab2list/1 would copy every cached value
+    # into this process just to drop it
     cache
     |> ConCache.ets()
-    |> :ets.tab2list()
-    |> Enum.map(fn {key, _} -> key end)
+    |> :ets.select([{{:"$1", :_}, [], [:"$1"]}])
   end
 end

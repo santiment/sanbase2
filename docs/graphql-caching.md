@@ -17,7 +17,8 @@ current approach works and how to test and observe it.
 
 ### Reads and writes
 
-Values are stored as gzipped `term_to_binary` binaries. A cache key is either
+Values are stored as `term_to_binary` binaries, zstd-compressed from 512
+bytes up (`SanbaseWeb.Graphql.CacheCodec`). A cache key is either
 a plain key (default TTL) or a `{key, ttl_seconds}` tuple (per-entry TTL).
 Expired entries are invisible to reads immediately (`lazy: true`) and swept by
 the Cachex janitor every 10s. Results that must not be cached never are:
@@ -46,12 +47,29 @@ The bench measures the effect: under a 32-writer burst the cache peaks at
 minute:
 
 ```text
-GraphQL cache stats: entries=152340 table_memory_mb=27.4 payload_mb=214.8
+GraphQL cache stats: entries=152340 table_memory_mb=27.4 payload_mb=214.8 hits=9120 misses=2210 hit_ratio=0.805 get_hits=310 get_misses=95 lock_waits=42 lock_timeouts=0 writes=2150 writes_shed=0 writes_oversized=3
 ```
+
+The first three numbers are the current state. The rest are events since the
+previous line (`CacheStats`):
+
+| Counter | Meaning |
+| --- | --- |
+| `hits`, `misses`, `hit_ratio` | Resolver cache (`cache_resolve`), first lookup |
+| `get_hits`, `get_misses` | Whole-document cache lookup |
+| `lock_waits` | Callers that found the key being computed and waited for it |
+| `lock_timeouts` | Callers that waited the full 102s and computed without the lock |
+| `writes` | Values stored |
+| `writes_shed` | Writes dropped: cache over the hard entry limit |
+| `writes_oversized` | Writes dropped: encoded value over the 500 kb cap |
+
+`misses` minus `writes` is the number of results that were computed but not
+cached (errors, `:nocache`, oversized, shed).
 
 When the payload exceeds `max_payload_mb`, it sweeps the oldest entries
 (LRW; our entries are written once, so that is insertion order) back under
-the bound and logs a warning with before/after numbers. The sweep is
+the bound and logs a warning with the entry count before/after (the payload
+after the sweep is in the next stats line). The sweep is
 proportional to the overshoot — just over the bound sheds ~10% of entries,
 1.1× over ~18%, 2× over ~55% — and deliberately uncapped so one tick restores
 the bound. Full sweep math: `CacheMonitor` moduledoc.
@@ -67,12 +85,40 @@ function **in the caller process**, which Absinthe resolvers require (their
 state — Dataloader batching, process-dictionary signals — is process-scoped;
 the `CachexKeyLock` moduledoc has the full analysis).
 
-Lock losers do not queue: they poll the cache at an escalating 10→100ms
-interval and return as soon as the winner's value lands. If the lock is still
-held after 60s (a legitimately long computation), the waiter logs a warning
-and computes the value itself without the lock — a duplicate computation,
-never a user-facing error. Locks leaked by brutally-killed request processes
-are released immediately by a per-lock guard process.
+Lock losers wait and are told the outcome by the holder. Each cache has a
+`Registry` of its waiters (started with the cache, under one supervisor); the
+holder messages them after it released the lock:
+
+| Holder's outcome | Cached | Waiters |
+|---|---|---|
+| `{:ok, _}`, stored | yes | read it from the cache |
+| `{:ok, _}`, not stored (over the size cap, or the write was shed) | no | get the holder's value |
+| `{:error, _}` | no | get the holder's error |
+| `{:nocache, _}` | no | compute it themselves, one at a time |
+| `{:middleware, _, _}` | no | build their own, one at a time |
+
+So N concurrent callers of one key cost one execution, also when the result
+cannot be cached. An uncached outcome is shared only with the callers waiting
+at that moment — nothing is remembered, the next call computes again.
+`:nocache` values are not shared: they may depend on the caller, and every
+caller must set `:do_not_cache_query` itself.
+
+The message is an optimization, not a requirement: a waiter also re-checks
+the cache and the lock every 100ms, which covers a holder that died. If the
+lock is still held after 102s (above the ClickHouse query budget, see
+`docs/timeouts.md`), the waiter logs a warning and computes the value itself
+without the lock — a duplicate computation, never a user-facing error — and
+tells the other waiters its outcome. Locks leaked by brutally-killed request
+processes are released immediately by a per-lock guard process.
+
+### Cache key
+
+`Cache.cache_key/3` hashes the query name and its arguments. Datetime
+arguments are rounded to TTL-sized windows, so `to: now` requests within one
+window share an entry. The key has no other time component: an entry is
+reachable for its whole TTL. This also means the TTL set with
+`caching_params` on a whole-document entry takes full effect. A TTL (base
+plus offset) is capped at 1 hour, whatever the client asks for.
 
 ## Defaults
 
@@ -83,8 +129,8 @@ are released immediately by a per-lock guard process.
 | default TTL | 300s | `CachexProvider` |
 | per-entry size cap | 500kb compressed | `CachexProvider` |
 | `max_payload_mb` | 1024 | `CachexProvider.max_payload_mb/0` |
-| lock poll interval | 10ms doubling to 100ms | `CachexProvider` |
-| lock wait before computing without lock | 60s | `CachexProvider` |
+| waiter re-check interval (safety net) | 100ms | `CachexProvider` |
+| lock wait before computing without lock | 102s | `CachexProvider` |
 
 All overridable per cache via the provider/monitor child opts.
 
@@ -126,6 +172,13 @@ Asserts the cache's core invariants and prints a report per scenario:
 7. **Parallel-friendliness** — lock throughput scaling on distinct keys,
    same-key contention behavior, and a max-mailbox scan across all processes
    (a process bottleneck shows up as a growing mailbox; this design shows 0).
+
+Per-operation costs (codec, hit path, key generation, miss overhead, waiter
+latency) are measured by a second script:
+
+```bash
+mix run --no-start load_test/scripts/graphql_cache_microbench.exs
+```
 
 Tunables: `BENCH_DURATION_MS`, `BENCH_WORKERS`, `BENCH_MAX_ENTRIES`,
 `BENCH_HITRATIO_OPS`. A comparison against the previous (Cachex 3.6)
@@ -170,7 +223,7 @@ What the numbers mean:
 
 - `count()` must plateau near `max_entries`; unbounded growth here is the
   OOM failure signature.
-- `size()` counts only per-entry table overhead (~190 B/entry) — the gzipped
+- `size()` counts only per-entry table overhead (~190 B/entry) — the compressed
   values are refc binaries stored on the shared binary heap, outside the ETS
   table's memory accounting.
 - `payload_bytes()` is the true footprint of cached values — an O(n) walk,

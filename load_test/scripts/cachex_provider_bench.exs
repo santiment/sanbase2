@@ -61,10 +61,9 @@ defmodule CachexProviderBench do
     name
   end
 
-  # The Cachex supervisor is registered under the cache name.
   defp stop_cache(name) do
     name
-    |> Process.whereis()
+    |> Provider.supervisor_name()
     |> Supervisor.stop(:normal)
   end
 

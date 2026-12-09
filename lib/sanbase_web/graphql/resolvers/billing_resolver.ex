@@ -169,7 +169,16 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def pay_now(_root, %{subscription_id: subscription_id}, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    Subscription.pay_now(current_user, subscription_id)
+    case Subscription.pay_now(current_user, subscription_id) do
+      {:ok, subscription} ->
+        {:ok, subscription}
+
+      result ->
+        handle_subscription_error_result(result, "Pay now failed", %{
+          user_id: current_user.id,
+          subscription_id: subscription_id
+        })
+    end
   end
 
   def route_subscription(current_user, plan, payment_instrument, coupon) do

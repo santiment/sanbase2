@@ -150,9 +150,12 @@ defmodule Sanbase.Comments.EntityComment do
         |> paginate(args)
 
       _ ->
-        if can_read_comments?(entity_type, entity_id, querying_user_id),
-          do: entity_comments_query(entity_type, entity_id) |> paginate(args),
-          else: []
+        with {:ok, entity_id} <- Sanbase.Utils.EctoCommon.cast_id(entity_id),
+             true <- can_read_comments?(entity_type, entity_id, querying_user_id) do
+          entity_comments_query(entity_type, entity_id) |> paginate(args)
+        else
+          _ -> []
+        end
     end
   end
 

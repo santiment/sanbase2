@@ -104,6 +104,13 @@ defmodule Sanbase.QueriesTest do
       assert query.sql_query_parameters == %{"slug" => "bitcoin", "limit" => 20}
     end
 
+    test "get dashboard query with a mapping id that is not a UUID", context do
+      %{user: user, dashboard: dashboard} = context
+
+      assert {:error, error} = Sanbase.Queries.get_dashboard_query(dashboard.id, "123", user.id)
+      assert error =~ "Dashboard query mapping with id 123 does not exist"
+    end
+
     test "can update own query", %{user: user, query: query} do
       assert {:ok, updated_query} =
                Queries.update_query(

@@ -149,7 +149,7 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
         subscription_id: event.data.subscription_id
       })
 
-    case Oban.insert(:oban_web, changeset) do
+    case Sanbase.Utils.ObanInstance.insert(changeset) do
       {:ok, _job} ->
         :ok
 

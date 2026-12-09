@@ -24,12 +24,11 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.LogoFetcher do
     projects
     |> Enum.chunk_every(100)
     |> Enum.each(fn projects ->
-      {:ok, remote_projects} = CryptocurrencyInfo.fetch_data(projects)
-      logo_map = remote_projects |> Enum.into(%{}, fn ci -> {ci.slug, ci.logo} end)
-
-      Enum.each(projects, fn project ->
-        update_project_logos(project, logo_map, dir_path)
-      end)
+      with {:ok, logo_map} <- fetch_logo_map(projects) do
+        Enum.each(projects, fn project ->
+          update_project_logos(project, logo_map, dir_path)
+        end)
+      end
     end)
 
     File.rm_rf!(dir_path)
@@ -44,11 +43,18 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.LogoFetcher do
     Logger.info("#{@log_tag} Started fetching logos from coinmarketcap.")
     dir_path = Sanbase.Utils.Temp.mkdir!("logotemp")
 
-    {:ok, remote_projects} = CryptocurrencyInfo.fetch_data([project])
-    logo_map = remote_projects |> Enum.into(%{}, fn ci -> {ci.slug, ci.logo} end)
-    update_project_logos(project, logo_map, dir_path)
+    with {:ok, logo_map} <- fetch_logo_map([project]) do
+      update_project_logos(project, logo_map, dir_path)
+    end
 
     File.rm_rf!(dir_path)
+  end
+
+  # On error the projects are skipped; CryptocurrencyInfo already logged the reason
+  defp fetch_logo_map(projects) do
+    with {:ok, remote_projects} <- CryptocurrencyInfo.fetch_data(projects) do
+      {:ok, Map.new(remote_projects, fn ci -> {ci.slug, ci.logo} end)}
+    end
   end
 
   defp update_project_logos(project, logo_map, dir_path) do

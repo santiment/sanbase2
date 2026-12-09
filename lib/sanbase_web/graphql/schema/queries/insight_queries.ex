@@ -39,6 +39,8 @@ defmodule SanbaseWeb.Graphql.Schema.InsightQueries do
     """
     field :all_insights, list_of(:post) do
       meta(access: :free)
+      # The resolver rejects non-positive values with its own message
+      meta(validated_args: [:page, :page_size])
 
       arg(:page, :integer, default_value: 1)
       arg(:page_size, :integer, default_value: 20)
@@ -55,6 +57,8 @@ defmodule SanbaseWeb.Graphql.Schema.InsightQueries do
     @desc "Fetch a list of all posts for given user ID."
     field :all_insights_for_user, list_of(:post) do
       meta(access: :free)
+      # The resolver rejects non-positive values with its own message
+      meta(validated_args: [:page, :page_size])
 
       arg(:user_id, non_null(:integer))
       arg(:categories, list_of(:string))
@@ -86,6 +90,8 @@ defmodule SanbaseWeb.Graphql.Schema.InsightQueries do
 
     field :all_insights_by_search_term, list_of(:post) do
       meta(access: :free)
+      # The resolver rejects non-positive values with its own message
+      meta(validated_args: [:page, :page_size])
 
       arg(:search_term, non_null(:string))
       arg(:is_pulse, :boolean)

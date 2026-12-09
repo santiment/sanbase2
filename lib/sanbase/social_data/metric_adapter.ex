@@ -66,11 +66,6 @@ defmodule Sanbase.SocialData.MetricAdapter do
 
   @default_complexity_weight 1
 
-  @status_map Enum.filter(@sentiment_timeseries_metrics, fn metric ->
-                String.contains?(metric, ["bearish", "bullish", "neutral"])
-              end)
-              |> Map.new(fn metric -> {metric, "alpha"} end)
-
   @impl Sanbase.Metric.Behaviour
   def has_incomplete_data?(_), do: false
 
@@ -355,7 +350,7 @@ defmodule Sanbase.SocialData.MetricAdapter do
        is_timebound: false,
        docs: Enum.map(docs_links(metric), fn link -> %{link: link} end),
        is_label_fqn_metric: false,
-       status: Map.get(@status_map, metric, "released")
+       status: "released"
      }}
   end
 

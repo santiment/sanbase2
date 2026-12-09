@@ -46,7 +46,12 @@ is_local_host() {
 
 # Host part of a postgres/ecto URL: scheme://user:pass@HOST:port/db
 url_host() {
-  echo "$1" | sed -E 's#^[a-z]+://##; s#^[^@/]*@##; s#[:/?].*$##'
+  local rest
+  rest=$(echo "$1" | sed -E 's#^[a-z]+://##; s#^[^@/]*@##')
+  case "$rest" in
+  \[*) echo "$rest" | sed -E 's#^(\[[^]]*\]).*#\1#' ;;
+  *) echo "$rest" | sed -E 's#[:/?].*$##' ;;
+  esac
 }
 
 check_database_url() {

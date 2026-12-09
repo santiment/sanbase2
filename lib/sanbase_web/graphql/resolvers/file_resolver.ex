@@ -19,8 +19,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.FileResolver do
       images
       |> Enum.map(fn %{filename: file_name} = arg ->
         # Prepend the timestamp in milliseconds to the name to avoid name collision
-        # when uploading images with the same hash and name
-        arg = %{arg | filename: milliseconds_str() <> "_" <> file_name}
+        # when uploading images with the same hash and name. The name is made
+        # URL-safe so the stored URL has no spaces or `#`/`?`/`+` characters.
+        arg = %{arg | filename: milliseconds_str() <> "_" <> FileStore.safe_file_name(file_name)}
         save_image_content(arg)
       end)
 

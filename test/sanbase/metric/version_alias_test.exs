@@ -1,6 +1,7 @@
 defmodule Sanbase.Metric.VersionAliasTest do
   use Sanbase.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Ecto.Changeset, only: [get_field: 2]
   import Ecto.Query, only: [from: 2]
   import Sanbase.MetricVersionAliasHelpers, only: [create_alias!: 1, ensure_alias!: 1]
@@ -160,7 +161,145 @@ defmodule Sanbase.Metric.VersionAliasTest do
 
       # The next read loads and caches as usual
       assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
-      assert %{} = :persistent_term.get({VersionAlias, :aliases})
+      assert {%{}, _loaded_at, _refresh_flag} = :persistent_term.get({VersionAlias, :aliases})
+    end
+
+    test "returns stale rows immediately after TTL expiry and reloads once in the background" do
+      assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+
+      Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
+      assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+
+      {cached, loaded_at, flag} = :persistent_term.get({VersionAlias, :aliases})
+      :persistent_term.put({VersionAlias, :aliases}, {cached, loaded_at - 600, flag})
+
+      test_pid = self()
+
+      gated_load = fn query ->
+        send(test_pid, {:load_started, self()})
+
+        receive do
+          :proceed -> Mimic.call_original(Sanbase.Repo, :all, [query])
+        end
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: gated_load]}], fn ->
+        # Concurrent readers all get stale rows right away; only one spawns a refresh
+        results =
+          1..10
+          |> Enum.map(fn _ -> Task.async(fn -> VersionAlias.to_maps(["7.0"]) end) end)
+          |> Task.await_many()
+
+        assert Enum.all?(results, &match?([%{version_name: "7.0"}], &1))
+
+        assert_receive {:load_started, refresh_pid}
+        refute_receive {:load_started, _}
+
+        ref = Process.monitor(refresh_pid)
+        send(refresh_pid, :proceed)
+        assert_receive {:DOWN, ^ref, :process, ^refresh_pid, :normal}
+      end)
+
+      assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+      assert {%{}, refreshed_at, _new_flag} = :persistent_term.get({VersionAlias, :aliases})
+      assert refreshed_at >= loaded_at
+    end
+
+    test "starts a replacement refresh after 30 seconds and ignores the late one" do
+      assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+
+      {cached, loaded_at, flag} = :persistent_term.get({VersionAlias, :aliases})
+      :persistent_term.put({VersionAlias, :aliases}, {cached, loaded_at - 600, flag})
+
+      test_pid = self()
+
+      gated_load = fn query ->
+        result = Mimic.call_original(Sanbase.Repo, :all, [query])
+        send(test_pid, {:load_started, self()})
+
+        receive do
+          :proceed -> result
+        end
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: gated_load]}], fn ->
+        # First refresh reads the DB before the row exists, then hangs
+        assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+        assert_receive {:load_started, first_pid}
+        first_ref = Process.monitor(first_pid)
+
+        # Row is inserted later; first refresh has been running for 30s
+        Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
+        :atomics.put(flag, 1, :atomics.get(flag, 1) - 30)
+
+        # Next read spawns a replacement refresh that reads the new row
+        assert [%{version_name: "7.0"}] = VersionAlias.to_maps(["7.0"])
+        assert_receive {:load_started, second_pid}
+        second_ref = Process.monitor(second_pid)
+
+        # Second refresh finishes first and updates the cache
+        send(second_pid, :proceed)
+        assert_receive {:DOWN, ^second_ref, :process, ^second_pid, :normal}
+        assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+
+        # First refresh finishes late with its older snapshot and does not overwrite the cache
+        send(first_pid, :proceed)
+        assert_receive {:DOWN, ^first_ref, :process, ^first_pid, :normal}
+        assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+      end)
+    end
+
+    test "keeps the previous cached rows when a TTL refresh fails and retries after 30s" do
+      Repo.insert!(%VersionAlias{version_num: "7.0", version_name: "seven:v1"})
+      assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+
+      Repo.insert!(%VersionAlias{version_num: "8.0", version_name: "eight:v1"})
+
+      {cached, loaded_at, flag} = :persistent_term.get({VersionAlias, :aliases})
+      expired = {cached, loaded_at - 600, flag}
+      :persistent_term.put({VersionAlias, :aliases}, expired)
+
+      test_pid = self()
+
+      fail = fn _query ->
+        send(test_pid, {:load_failed, self()})
+        raise DBConnection.ConnectionError, message: "db down"
+      end
+
+      log =
+        capture_log(fn ->
+          Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: fail]}], fn ->
+            assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+            assert_receive {:load_failed, fail_pid}
+            ref = Process.monitor(fail_pid)
+            assert_receive {:DOWN, ^ref, :process, ^fail_pid, :normal}
+
+            # Within the 30s backoff window, another read keeps using stale rows without retrying
+            assert [%{version_name: "seven:v1"}] = VersionAlias.to_maps(["7.0"])
+            refute_receive {:load_failed, _}
+          end)
+        end)
+
+      assert log =~ "Failed to load metric version aliases: db down"
+      assert :persistent_term.get({VersionAlias, :aliases}) == expired
+
+      # After 30s, the next read retries in the background and picks up the new rows
+      :atomics.put(flag, 1, :atomics.get(flag, 1) - 30)
+
+      notify_load = fn query ->
+        result = Mimic.call_original(Sanbase.Repo, :all, [query])
+        send(test_pid, {:load_done, self()})
+        result
+      end
+
+      Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: notify_load]}], fn ->
+        assert [%{version_name: "8.0"}] = VersionAlias.to_maps(["8.0"])
+        assert_receive {:load_done, retry_pid}
+        ref = Process.monitor(retry_pid)
+        assert_receive {:DOWN, ^ref, :process, ^retry_pid, :normal}
+      end)
+
+      assert [%{version_name: "eight:v1"}] = VersionAlias.to_maps(["8.0"])
     end
   end
 
@@ -207,6 +346,71 @@ defmodule Sanbase.Metric.VersionAliasTest do
 
       # A version without a row is exposed everywhere
       assert VersionAlias.exposed_in?(nil, "SANBASE")
+    end
+  end
+
+  describe "team_only" do
+    test "is off by default, and can be set for any version but the default one" do
+      refute get_field(changeset(%{version_num: "7.0", version_name: "seven:v1"}), :team_only)
+
+      assert changeset(%{version_num: "7.0", version_name: "seven:v1", team_only: true}).valid?
+
+      assert %{team_only: ["can't be blank"]} =
+               errors_on(
+                 changeset(%{version_num: "7.0", version_name: "seven:v1", team_only: nil})
+               )
+
+      assert %{team_only: ["cannot be set for the default version"]} =
+               errors_on(
+                 changeset(%{version_num: "1.0", version_name: "original:v1", team_only: true})
+               )
+
+      assert changeset(%{
+               version_num: "Experimental (Weighted Age)",
+               version_name: "experimental_weighted_age:v1",
+               team_only: true
+             }).valid?
+    end
+
+    test "the name of a team-only version is known only when asked to include them" do
+      create_alias!(%{version_num: "7.0", version_name: "seven:v1", team_only: true})
+      create_alias!(%{version_num: "8.0", version_name: "eight:v1"})
+
+      assert {:error, error} = VersionAlias.to_version_num("seven:v1")
+
+      assert [_, known] =
+               Regex.run(~r/is not a known version name. Known names: (.*)\. Numeric/, error)
+
+      # A migrated test database also has the seeded names
+      assert known =~ "eight:v1"
+      refute known =~ "seven"
+
+      assert {:ok, "7.0"} ==
+               VersionAlias.to_version_num("seven:v1", "global", include_team_only?: true)
+
+      assert {:ok, "8.0"} == VersionAlias.to_version_num("eight:v1")
+      # Numbers pass through either way - the access check decides about them
+      assert {:ok, "7.0"} == VersionAlias.to_version_num("7.0")
+    end
+
+    test "to_maps/3 shows the name of a team-only version only when asked to include them" do
+      create_alias!(%{
+        version_num: "7.0",
+        version_name: "seven:v1",
+        description: "Seven",
+        team_only: true
+      })
+
+      assert [%{version_name: "7.0", description: nil}] = VersionAlias.to_maps(["7.0"])
+
+      assert [%{version_name: "seven:v1", description: "Seven"}] =
+               VersionAlias.to_maps(["7.0"], "global", include_team_only?: true)
+    end
+
+    test "team_only?/1" do
+      assert VersionAlias.team_only?(%VersionAlias{team_only: true})
+      refute VersionAlias.team_only?(%VersionAlias{team_only: false})
+      refute VersionAlias.team_only?(nil)
     end
   end
 

@@ -10,10 +10,14 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
   import SanbaseWeb.Admin.MetricVersionsLive.Components
 
   alias Sanbase.Admin.Permissions
+  alias Sanbase.Billing.Plan.MetricVersionAccess
   alias Sanbase.Metric.VersionAlias
   alias Sanbase.Metric.VersionPlanAccess
 
   @no_access %{enabled: false, billing_interval: "any", accessible_if_trial: true}
+
+  # Fields that running API clients depend on, editable only after unlocking them.
+  @unlockable_fields ["version_num", "version_name"]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -21,17 +25,36 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
      socket
      |> assign(:can_edit?, Permissions.can?(:edit, roles: socket.assigns.current_user_role_names))
      |> assign(:products, VersionPlanAccess.products())
+     |> assign(:plan_access_enforced?, MetricVersionAccess.enforce?())
      |> load(id)}
   end
 
   @impl true
   def handle_event("validate_details", %{"version_alias" => params}, socket) do
-    {:noreply, assign_details_form(socket, params, :validate)}
+    {:noreply, assign_details_form(socket, details_params(socket, params), :validate)}
+  end
+
+  # Locking a field drops its typed value and keeps the other unsaved edits.
+  def handle_event("toggle_unlock", %{"field" => field}, socket)
+      when field in @unlockable_fields do
+    with_edit_permission(socket, fn ->
+      unlocked = socket.assigns.unlocked
+
+      unlocked =
+        if MapSet.member?(unlocked, field),
+          do: MapSet.delete(unlocked, field),
+          else: MapSet.put(unlocked, field)
+
+      socket = assign(socket, :unlocked, unlocked)
+      params = details_params(socket, socket.assigns.details_form.params)
+
+      {:noreply, assign_details_form(socket, params, :validate)}
+    end)
   end
 
   def handle_event("save_details", %{"version_alias" => params}, socket) do
     with_edit_permission(socket, fn ->
-      case VersionAlias.update(socket.assigns.version, params) do
+      case VersionAlias.update(socket.assigns.version, details_params(socket, params)) do
         {:ok, version} ->
           {:noreply, socket |> put_flash(:info, "Saved.") |> load(version.id)}
 
@@ -91,6 +114,78 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
     end
   end
 
+  # The number and the name change only while their edit is unlocked. The toggles sit
+  # in the form, so the change event a toggle sends may still carry the value - it is
+  # dropped here, as is one in an event sent without the page.
+  defp details_params(socket, params) do
+    Map.drop(params, @unlockable_fields -- MapSet.to_list(socket.assigns.unlocked))
+  end
+
+  defp team_only_help(version, enforced?) do
+    who =
+      cond do
+        experimental?(version) ->
+          "Only @santiment.net users can see and use this version, and only with alpha access."
+
+        enforced? ->
+          "Only @santiment.net users can see and use this version, and only with a plan " <>
+            "ticked below."
+
+        true ->
+          "Only @santiment.net users can see and use this version. Plan access is not " <>
+            "enforced right now (METRIC_VERSION_ACCESS_ENFORCE is off), so any team member " <>
+            "can use it, whatever their plan."
+      end
+
+    who <>
+      " Everyone else does not see it in the available versions, and requests for it are " <>
+      "answered as for a version that does not exist."
+  end
+
+  defp team_only_unsaved_note(version) do
+    saved = if version.team_only, do: "team only", else: "available to everyone with access"
+    "Not saved yet - until you click Save details, the version stays #{saved}."
+  end
+
+  attr(:id, :string, required: true)
+  attr(:field, :string, required: true)
+  attr(:unlocked, :boolean, required: true)
+  attr(:label, :string, required: true)
+
+  defp unlock_toggle(assigns) do
+    ~H"""
+    <label for={@id} class="flex w-fit cursor-pointer items-center gap-2 text-sm -mt-1 mb-2">
+      <input
+        id={@id}
+        type="checkbox"
+        checked={@unlocked}
+        phx-click="toggle_unlock"
+        phx-value-field={@field}
+        class="toggle toggle-xs toggle-warning"
+      />
+      <span class="text-base-content/70">{@label}</span>
+    </label>
+    """
+  end
+
+  # Changing the number or the name changes what running API clients get, so saving
+  # asks first. nil renders no attribute, so other saves go through without asking.
+  defp save_confirmation(_version, nil, nil), do: nil
+
+  defp save_confirmation(version, new_num, new_name) do
+    [
+      new_num &&
+        "The number changes from #{version.version_num} to #{new_num}: clients that send " <>
+          "#{version.version_name} will get different data.",
+      new_name &&
+        "The name changes from #{version.version_name} to #{new_name}: clients that send " <>
+          "#{version.version_name} will get an error."
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.concat(["Save anyway?"])
+    |> Enum.join("\n\n")
+  end
+
   defp with_edit_permission(socket, fun) do
     if socket.assigns.can_edit? do
       fun.()
@@ -111,6 +206,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
     |> assign(:saved_access, access)
     |> assign(:editable?, socket.assigns.can_edit? and not VersionAlias.locked?(version))
     |> assign(:duplicated_plans, duplicated)
+    |> assign(:unlocked, MapSet.new())
     |> assign(
       :grid_editable?,
       socket.assigns.can_edit? and access_configurable?(version) and duplicated == []
@@ -132,6 +228,11 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
 
     socket
     |> assign(:details_form, to_form(changeset, action: action))
+    |> assign(:new_version_num, Ecto.Changeset.get_change(changeset, :version_num))
+    |> assign(:new_version_name, Ecto.Changeset.get_change(changeset, :version_name))
+    |> assign(:new_team_only, Ecto.Changeset.get_change(changeset, :team_only))
+    # What the form says now, saved or not, so the plan access notice follows the box.
+    |> assign(:team_only?, Ecto.Changeset.get_field(changeset, :team_only) == true)
     |> assign(:removed_by_exposure, removed_by_exposure(version, exposed_in))
   end
 
@@ -256,6 +357,9 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             <div class="mt-1 flex items-center gap-2 text-sm text-base-content/70">
               <span class="font-mono">{@version.version_num}</span>
               <.scope_badge scope={@version.scope} />
+              <span :if={@version.team_only} id="team-only-badge" class="badge badge-info badge-sm">
+                Team only
+              </span>
             </div>
           </div>
           <button
@@ -286,12 +390,63 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             phx-submit="save_details"
             class="grid md:grid-cols-2 gap-x-6"
           >
-            <.input
-              field={@details_form[:version_name]}
-              type="text"
-              label="Version name"
-              disabled={not @editable?}
-            />
+            <div>
+              <.input
+                field={@details_form[:version_num]}
+                type="text"
+                label="Version number"
+                disabled={not (@editable? and MapSet.member?(@unlocked, "version_num"))}
+              />
+              <.unlock_toggle
+                :if={@editable?}
+                id="unlock-version-num"
+                field="version_num"
+                unlocked={MapSet.member?(@unlocked, "version_num")}
+                label="Edit version number"
+              />
+              <div
+                :if={MapSet.member?(@unlocked, "version_num")}
+                id="version-num-warning"
+                class="text-sm text-warning -mt-1 mb-2 space-y-1"
+              >
+                <p>
+                  The number decides which data this version returns. Changing it changes
+                  the underlying data of {@version.version_name}: every client that sends
+                  the name starts getting different values, without changing their queries.
+                </p>
+                <p :if={@new_version_num} id="version-num-change-warning">
+                  Saving moves {@version.version_name}, its plan access and its settings
+                  from {@version.version_num} to {@new_version_num}. Requests for {@version.version_num} no longer get this plan access.
+                </p>
+              </div>
+            </div>
+            <div>
+              <.input
+                field={@details_form[:version_name]}
+                type="text"
+                label="Version name"
+                disabled={not (@editable? and MapSet.member?(@unlocked, "version_name"))}
+              />
+              <.unlock_toggle
+                :if={@editable?}
+                id="unlock-version-name"
+                field="version_name"
+                unlocked={MapSet.member?(@unlocked, "version_name")}
+                label="Edit version name"
+              />
+              <div
+                :if={MapSet.member?(@unlocked, "version_name")}
+                id="version-name-warning"
+                class="text-sm text-warning -mt-1 mb-2 space-y-1"
+              >
+                <p>
+                  Renaming breaks existing API calls: running code that sends {@version.version_name} gets a "not a known version name" error until it is changed to the new name. Requests by number ({@version.version_num}) are not affected.
+                </p>
+                <p :if={@new_version_name} id="version-name-change-warning">
+                  Saving renames {@version.version_name} to {@new_version_name}.
+                </p>
+              </div>
+            </div>
             <div>
               <.input
                 field={@details_form[:exposed_in]}
@@ -319,12 +474,31 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
               outer_div_class="md:col-span-2"
               disabled={not @editable?}
             />
+            <div :if={not default_version?(@version)} class="md:col-span-2">
+              <.input
+                field={@details_form[:team_only]}
+                type="checkbox"
+                label="Team only"
+                disabled={not @editable?}
+              />
+              <p class="text-xs text-base-content/60 -mt-1 mb-2">
+                {team_only_help(@version, @plan_access_enforced?)}
+              </p>
+              <p
+                :if={not is_nil(@new_team_only)}
+                id="team-only-unsaved"
+                class="text-sm text-warning -mt-1 mb-2"
+              >
+                {team_only_unsaved_note(@version)}
+              </p>
+            </div>
             <div :if={@editable?} class="md:col-span-2 flex justify-end">
               <button
                 id="save-details"
                 type="submit"
                 class="btn btn-primary btn-sm"
                 phx-disable-with="Saving..."
+                data-confirm={save_confirmation(@version, @new_version_num, @new_version_name)}
               >
                 Save details
               </button>
@@ -340,6 +514,22 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             <span :if={@access != @saved_access} id="unsaved-access" class="badge badge-warning">
               Unsaved changes
             </span>
+          </div>
+
+          <div :if={@team_only?} id="team-only-access" class="alert alert-info text-sm">
+            <%= if experimental?(@version) do %>
+              Team only: of the users with alpha access, only @santiment.net users can use
+              this version. Untick "Team only" above to release it to every alpha user.
+            <% else %>
+              <%= if @plan_access_enforced? do %>
+                Team only: of the plans ticked below, only @santiment.net users can use this
+                version. Untick "Team only" above to release it to everyone on these plans.
+              <% else %>
+                Team only: only @santiment.net users can use this version. Plan access is not
+                enforced right now, so any team member can, whatever their plan, and unticking
+                "Team only" releases it to everyone.
+              <% end %>
+            <% end %>
           </div>
 
           <div :if={experimental?(@version)} class="alert alert-info text-sm">

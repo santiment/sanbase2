@@ -20,6 +20,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
      |> assign(:page_title, "Metric versions")
      |> assign(:can_edit?, Permissions.can?(:edit, roles: socket.assigns.current_user_role_names))
      |> assign(:products, VersionPlanAccess.products())
+     |> assign(:plan_access_enforced?, Sanbase.Billing.Plan.MetricVersionAccess.enforce?())
      |> assign(:show_new?, false)
      |> assign_new_form(%{})
      |> load()}
@@ -131,6 +132,12 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
               label="Description"
               outer_div_class="md:col-span-2"
             />
+            <.input
+              field={@new_form[:team_only]}
+              type="checkbox"
+              label="Team only - only @santiment.net users can see and use it"
+              outer_div_class="md:col-span-2"
+            />
             <div class="md:col-span-2 flex justify-end">
               <button
                 id="create-version"
@@ -166,6 +173,14 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
                 <div class="font-medium">{version.version_name}</div>
                 <div class="font-mono text-xs text-base-content/60">{version.version_num}</div>
                 <span
+                  :if={version.team_only}
+                  id={"team-only-#{version.id}"}
+                  class="badge badge-info badge-xs mt-1"
+                  title="Only @santiment.net users can see and use this version."
+                >
+                  Team only
+                </span>
+                <span
                   :if={nobody_can_use?(version)}
                   class="badge badge-warning badge-xs mt-1"
                   title="No plan can use this version yet."
@@ -176,7 +191,11 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
               <td><.scope_badge scope={version.scope} /></td>
               <td class="text-sm">{exposure_label(version.exposed_in)}</td>
               <td :for={product <- @products}>
-                <.access_summary version={version} product={product} />
+                <.access_summary
+                  version={version}
+                  product={product}
+                  enforced={@plan_access_enforced?}
+                />
               </td>
               <td class="text-right">
                 <.link

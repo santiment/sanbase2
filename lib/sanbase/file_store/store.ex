@@ -12,6 +12,36 @@ defmodule Sanbase.FileStore do
   @variant_versions [:w400, :w800, :w1200, :w2000]
 
   def allowed_extensions(), do: @extension_whitelist
+
+  @doc ~s"""
+  Make a file name safe to use in a URL without encoding.
+
+  Keeps ASCII letters, digits, `.`, `_` and `-`. Every other run of characters
+  (spaces, `#`, `?`, `+`, `%`, non-ASCII, ...) becomes a single `-`. The
+  extension is lowercased. If nothing safe is left of the base name, `file`
+  is used.
+
+      iex> Sanbase.FileStore.safe_file_name("Screenshot 2026-12-07 #1.PNG")
+      "Screenshot-2026-12-07-1.png"
+  """
+  @spec safe_file_name(String.t()) :: String.t()
+  def safe_file_name(file_name) when is_binary(file_name) do
+    ext = Path.extname(file_name)
+
+    base =
+      file_name
+      |> Path.basename(ext)
+      |> String.replace(~r/[^A-Za-z0-9._-]+/, "-")
+      |> String.replace(~r/-{2,}/, "-")
+      |> String.replace(~r/^[-.]+|[-.]+$/, "")
+
+    base = if base == "", do: "file", else: base
+    ext = ext |> String.downcase() |> String.replace(~r/[^a-z0-9.]/, "")
+    ext = if ext == ".", do: "", else: ext
+
+    base <> ext
+  end
+
   def allowed_file_size(), do: div(max_file_size(), 1024 * 1024)
 
   @doc ~s"""

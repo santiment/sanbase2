@@ -61,6 +61,39 @@ defmodule SanbaseWeb.Graphql.FileUploadTest do
     assert test_file_content == saved_file_content
   end
 
+  test "upload an image whose name has spaces and unsafe characters", %{conn: conn} do
+    mutation = """
+      mutation {
+        uploadImage(images: ["img"]){
+          fileName
+          contentHash
+          imageUrl
+          imageUrlW400
+        }
+      }
+    """
+
+    upload = %Plug.Upload{
+      content_type: "application/octet-stream",
+      filename: "Screenshot 2026-12-07 #1.PNG",
+      path: @test_file_path
+    }
+
+    result =
+      conn
+      |> post("/graphql", %{"query" => mutation, "img" => upload})
+
+    [image_data] = json_response(result, 200)["data"]["uploadImage"]
+
+    assert String.ends_with?(image_data["fileName"], "_Screenshot-2026-12-07-1.png")
+    assert String.ends_with?(image_data["imageUrl"], "_Screenshot-2026-12-07-1.png")
+    refute image_data["imageUrl"] =~ ~r/[\s#%]/
+    assert image_data["imageUrlW400"] != nil
+    assert File.read!(image_data["imageUrl"]) == File.read!(@test_file_path)
+
+    assert %PostImage{} = Repo.get_by(PostImage, image_url: image_data["imageUrl"])
+  end
+
   test "upload of file with not supported extension fails", %{conn: conn} do
     mutation = """
       mutation {

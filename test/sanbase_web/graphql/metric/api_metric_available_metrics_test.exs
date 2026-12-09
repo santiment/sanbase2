@@ -246,6 +246,27 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
       assert "price_usd" in metrics
     end
 
+    test "an alpha user's cached result does not leak to a regular user" do
+      alpha_user = insert(:user, metric_access_level: "alpha")
+      insert(:subscription_pro_sanbase, user: alpha_user)
+      alpha_conn = setup_jwt_auth(build_conn(), alpha_user)
+
+      released_user = insert(:user, metric_access_level: "released")
+      insert(:subscription_pro_sanbase, user: released_user)
+      released_conn = setup_jwt_auth(build_conn(), released_user)
+
+      # The alpha user populates the cache first
+      assert "price_usd_5m" in get_available_metrics2(alpha_conn)
+
+      metrics = get_available_metrics2(released_conn)
+      refute "price_usd_5m" in metrics
+      refute "gini_index" in metrics
+      assert "price_usd" in metrics
+
+      # And the other way around: the alpha user still sees the experimental metrics
+      assert "price_usd_5m" in get_available_metrics2(alpha_conn)
+    end
+
     test "unauthenticated users can see only released metrics" do
       conn = build_conn()
 

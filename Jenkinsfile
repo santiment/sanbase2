@@ -14,7 +14,7 @@ slaveTemplates = new podTemplates()
 
 def numPartitions = 4
 // Repo connections per test partition (each partition has its own Postgres).
-// The partition runs that many minus 4 async test modules at once (config/test.exs).
+// The partition runs that many minus 1 async test modules at once (config/test.exs).
 def testPoolSize = 20
 
 slaveTemplates.dockerTemplate { label ->

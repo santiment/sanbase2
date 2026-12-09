@@ -9,6 +9,15 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
     * `plan_access` - the plans that may use it on each product
       (`Sanbase.Metric.VersionPlanAccess`). Without a matching row the version is
       denied, so a version without an alias row is available to no plan.
+    * `team_only` - only Santiment team members (an `@santiment.net` email, see
+      `team_member?/1`) may use the version, and they still need the plan access.
+      Experimental versions skip the plan access for their own alpha-only rule, but
+      not this one - see `check_team_only/3`.
+      Everyone else does not see it in the available versions, and is denied it
+      with the message a version without an alias row gets while plan access is
+      enforced. While it is not, a version without a row is let through but a
+      team-only one is still denied, so a caller probing version numbers can tell
+      the two apart - they still learn neither its name nor its data.
 
   The default version is always available.
 
@@ -25,8 +34,18 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
   Plan access is behind the `:enforce` flag (`METRIC_VERSION_ACCESS_ENFORCE`). While it
   is off, a request that would be denied is logged and then allowed, so the impact can
-  be measured before any customer loses access. `exposed_in` is always enforced - every
-  version is exposed everywhere until an admin changes it.
+  be measured before any customer loses access. `exposed_in` and `team_only` are always
+  enforced - every version is exposed everywhere, and to everyone, until an admin
+  changes it.
+
+  If the alias rows cannot be read (the cache is empty and the database read fails),
+  every version looks like one without a row: denied while plan access is enforced,
+  allowed while it is not - team-only versions included. That is chosen on purpose:
+  a failing read must not stop the metrics from being served.
+
+  Version names shown to a caller are taken from the row that was checked for them,
+  never read again, so a version an admin makes team-only meanwhile cannot show its
+  new name to someone outside the team.
   """
 
   require Logger
@@ -38,6 +57,7 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   alias Sanbase.Metric.VersionPlanAccess
 
   @products VersionPlanAccess.products()
+  @team_email_domain "@santiment.net"
   @product_label %{"SANAPI" => "SanAPI", "SANBASE" => "Sanbase"}
   @exposure_label %{"api_only" => "SanAPI", "sanbase_only" => "Sanbase"}
 
@@ -73,7 +93,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   subscription) the plan is judged by that subscription's billing interval and trial.
   Without the key the plan is judged at its best - any billing interval, not on
   trial - as it answers what the plan can give. `:user` adds the versions the user
-  is exempt for.
+  is exempt for, and the team-only ones if the user is a team member. Without it
+  team-only versions are left out, as they are for a customer on the plan.
   """
   @spec plan_versions(String.t(), [String.t()], String.t(), String.t(), keyword()) ::
           [String.t()]
@@ -128,6 +149,27 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
   defp apikey_caller(_context), do: :anonymous
 
+  @doc """
+  Whether the user is a Santiment team member: their email is an `@santiment.net`
+  one. Team-only versions are seen and used only by team members.
+  """
+  @spec team_member?(map() | nil) :: boolean()
+  def team_member?(%{email: email}) when is_binary(email),
+    do: email |> String.downcase() |> String.ends_with?(@team_email_domain)
+
+  def team_member?(_), do: false
+
+  @doc """
+  Whether the request may use the names of team-only versions: basic auth, which
+  sees every version, or a team member. Reads only the context, so it costs no subscription
+  lookup.
+  """
+  @spec sees_team_only?(map()) :: boolean()
+  def sees_team_only?(%{auth: %{auth_method: :basic}}), do: true
+  def sees_team_only?(context), do: team_member?(context[:auth][:current_user])
+
+  defp hidden?(row, user), do: VersionAlias.team_only?(row) and not team_member?(user)
+
   defp filter_usable(metric, versions, caller, user) do
     scope = Sanbase.Metric.version_scope(metric)
     enforce? = enforce?()
@@ -136,6 +178,7 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
       row = VersionAlias.get(version, scope)
 
       cond do
+        hidden?(row, user) -> false
         # Experimental versions have their own alpha-only rule and never reach `check/3`.
         version =~ "Experimental" -> true
         version == Sanbase.Metric.default_version() -> true
@@ -146,22 +189,58 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
     end)
   end
 
+  @doc """
+  Only the team-only rule, for the versions that skip `check/3` - Experimental ones,
+  which have their own alpha-only rule instead of the plan access.
+  """
+  @spec check_team_only(String.t(), String.t(), map()) :: :ok | {:error, String.t()}
+  def check_team_only(metric, version, context) do
+    row = VersionAlias.get(version, Sanbase.Metric.version_scope(metric))
+
+    if hidden?(row, context[:auth][:current_user]) do
+      case caller(context) do
+        :unrestricted -> :ok
+        caller -> deny_hidden(metric, version, caller, context)
+      end
+    else
+      :ok
+    end
+  end
+
+  # Always enforced, and answered as a version without a row is while plan access is
+  # enforced, so the version's name stays hidden. See the moduledoc for what tells it
+  # apart while plan access is not enforced.
+  defp deny_hidden(metric, version, caller, context) do
+    scope = Sanbase.Metric.version_scope(metric)
+    user = context[:auth][:current_user]
+
+    log("Denied", metric, version, "team_only", caller, context)
+
+    {:error,
+     "Metric version #{version} #{requirement(nil, caller)}. " <>
+       "#{caller_description(caller)} #{allowed_version_names(scope, caller, user)}."}
+  end
+
   defp check_caller(metric, version, caller, context) do
     scope = Sanbase.Metric.version_scope(metric)
     row = VersionAlias.get(version, scope)
+    user = context[:auth][:current_user]
 
     cond do
+      hidden?(row, user) ->
+        deny_hidden(metric, version, caller, context)
+
       not exposed?(row, caller) ->
         log("Not exposed", metric, version, "not_exposed", caller, context)
 
         {:error,
-         "Metric version #{VersionAlias.to_version_name(version, scope)} is available " <>
+         "Metric version #{row.version_name} is available " <>
            "only in #{@exposure_label[row.exposed_in]}."}
 
       allowed?(row, caller) ->
         :ok
 
-      exempt?(version, context[:auth][:current_user]) ->
+      exempt?(version, user) ->
         log("Exempt", metric, version, denial_reason(row), caller, context)
         :ok
 
@@ -396,16 +475,22 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
   # Users see version names, the same ones `availableVersions` returns. The default
   # version is always included, even when the alias table cannot be read.
-  defp allowed_version_names(scope, caller) do
-    allowed =
-      for row <- VersionAlias.rows(scope),
-          exposed?(row, caller) and allowed?(row, caller),
-          do: row.version_num
+  defp allowed_version_names(scope, caller, user) do
+    rows = VersionAlias.rows(scope)
 
-    [Sanbase.Metric.default_version() | allowed]
-    |> Enum.uniq()
-    |> Enum.sort_by(&VersionAlias.sort_key/1)
-    |> Enum.map_join(", ", &VersionAlias.to_version_name(&1, scope))
+    # Names come from the same rows the checks ran on - see the moduledoc.
+    allowed =
+      for row <- rows,
+          not hidden?(row, user) and exposed?(row, caller) and allowed?(row, caller),
+          do: {row.version_num, row.version_name}
+
+    default = Sanbase.Metric.default_version()
+    default_name = Enum.find_value(rows, default, &(&1.version_num == default && &1.version_name))
+
+    [{default, default_name} | allowed]
+    |> Enum.uniq_by(fn {num, _name} -> num end)
+    |> Enum.sort_by(fn {num, _name} -> VersionAlias.sort_key(num) end)
+    |> Enum.map_join(", ", fn {_num, name} -> name end)
   end
 
   defp denial_reason(nil), do: "no_alias"
@@ -414,6 +499,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   defp deny(metric, version, row, caller, context) do
     enforce? = enforce?()
     scope = Sanbase.Metric.version_scope(metric)
+    # The name of the row that was checked - see the moduledoc.
+    name = if row, do: row.version_name, else: version
 
     log(
       if(enforce?, do: "Denied", else: "Would deny"),
@@ -426,9 +513,9 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
     if enforce? do
       {:error,
-       "Metric version #{VersionAlias.to_version_name(version, scope)} " <>
+       "Metric version #{name} " <>
          "#{requirement(row, caller)}. #{caller_description(caller)} " <>
-         "#{allowed_version_names(scope, caller)}."}
+         "#{allowed_version_names(scope, caller, context[:auth][:current_user])}."}
     else
       :ok
     end

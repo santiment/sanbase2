@@ -65,6 +65,7 @@ defmodule Sanbase.Accounts.User.Name do
   defp valid_length?(value, fieldname) do
     case String.length(value) do
       len when len <= 3 -> {:error, "#{fieldname} must be at least 4 characters long"}
+      len when len > 255 -> {:error, "#{fieldname} must be at most 255 characters long"}
       _ -> true
     end
   end

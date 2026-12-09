@@ -124,8 +124,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.BlockchainAddressResolver do
     end
   end
 
-  def blockchain_address(_root, %{selector: selector}, _resolution) do
-    BlockchainAddress.by_selector(selector)
+  def blockchain_address(_root, %{selector: selector}, resolution) do
+    # Viewing an address must not write to the database. The row is created only
+    # when the client asks for its `id`, which it needs to comment on the address.
+    BlockchainAddress.by_selector(selector, create: id_requested?(resolution))
     |> maybe_handle_graphql_error(fn error ->
       handle_graphql_error(
         "Blockchain Address",
@@ -248,10 +250,15 @@ defmodule SanbaseWeb.Graphql.Resolvers.BlockchainAddressResolver do
     end)
   end
 
-  def comments_count(root, _args, %{context: %{loader: loader}}) do
-    root_address = root_to_blockchain_address(root)
-    id = root_address.id
+  def comments_count(root, args, resolution) do
+    case root_to_blockchain_address(root) do
+      # An address that is not stored has no comments
+      %{id: nil} -> {:ok, 0}
+      %{id: id} -> do_comments_count(id, args, resolution)
+    end
+  end
 
+  defp do_comments_count(id, _args, %{context: %{loader: loader}}) do
     loader
     |> Dataloader.load(SanbaseDataloader, :blockchain_addresses_comments_count, id)
     |> on_load(fn loader ->
@@ -282,6 +289,13 @@ defmodule SanbaseWeb.Graphql.Resolvers.BlockchainAddressResolver do
     page_size = Enum.max([page_size, 1])
 
     %{page: page, page_size: page_size}
+  end
+
+  # `project/1` expands fragments, so `id` is found however the query selects it.
+  defp id_requested?(resolution) do
+    resolution
+    |> Absinthe.Resolution.project()
+    |> Enum.any?(&(&1.schema_node.identifier == :id))
   end
 
   defp root_to_blockchain_address(%{blockchain_address: blockchain_address}),

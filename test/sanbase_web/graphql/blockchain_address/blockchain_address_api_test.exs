@@ -165,6 +165,93 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
     assert error["message"] =~ "infrastructure"
   end
 
+  describe "looking up an address without its id" do
+    setup do
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ -> {:ok, %{}} end)
+      :ok
+    end
+
+    test "does not store a new address", context do
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|,
+          "address infrastructure notes labels { name } commentsCount"
+        )
+
+      assert result["data"]["blockchainAddress"] == %{
+               "address" => "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+               "infrastructure" => "ETH",
+               "notes" => nil,
+               "labels" => [],
+               "commentsCount" => 0
+             }
+
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 0
+    end
+
+    test "returns the stored address when it exists", context do
+      insert(:blockchain_address,
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: context.eth_infrastructure,
+        notes: "stored notes"
+      )
+
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|,
+          "address notes"
+        )
+
+      assert result["data"]["blockchainAddress"]["notes"] == "stored notes"
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 1
+    end
+
+    test "a whitespace-only address returns an error", context do
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "   ", infrastructure: "ETH"}|,
+          "address infrastructure"
+        )
+
+      [error] = result["errors"]
+      assert error["message"] =~ "address"
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 0
+    end
+
+    test "stores the address when the id is requested through a fragment", context do
+      query = """
+      {
+        blockchainAddress(selector: {address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}){
+          ...AddressFields
+        }
+      }
+      fragment AddressFields on BlockchainAddressDbStored { id address }
+      """
+
+      result = context.conn |> post("/graphql", query_skeleton(query)) |> json_response(200)
+
+      assert is_integer(result["data"]["blockchainAddress"]["id"])
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 1
+    end
+  end
+
+  defp blockchain_address_fields(conn, selector_str, fields) do
+    query = """
+    {
+      blockchainAddress(selector: #{selector_str}){
+        #{fields}
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", query_skeleton(query))
+    |> json_response(200)
+  end
+
   defp blockchain_address_raw(conn, selector_str) do
     query = """
     {

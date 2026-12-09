@@ -154,10 +154,13 @@ defmodule SanbaseWeb.Graphql.Schema do
     Map.put(ctx, :loader, dataloader(request_context))
   end
 
-  # Basic auth is read-only and public-data-only: no mutations, no fields scoped to the
-  # current user, no internal basic-auth-only fields.
+  # Invalid arguments are rejected before they reach a resolver. Basic auth is read-only
+  # and public-data-only: no mutations, no fields scoped to the current user, no internal
+  # basic-auth-only fields. It is prepended last so it runs first.
   def middleware(middleware, field, object) do
-    SanbaseWeb.Graphql.Middlewares.BasicAuthReadOnly.maybe_prepend(middleware, field, object)
+    middleware
+    |> SanbaseWeb.Graphql.Middlewares.ArgsValidation.maybe_prepend(field, object)
+    |> SanbaseWeb.Graphql.Middlewares.BasicAuthReadOnly.maybe_prepend(field, object)
   end
 
   def plugins do

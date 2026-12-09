@@ -58,22 +58,38 @@ defmodule Sanbase.BlockchainAddress do
     end
   end
 
-  def by_selector(%{id: id}) when not is_nil(id), do: by_id(id)
+  @doc ~s"""
+  Fetch a blockchain address by `id` or by `address` and `infrastructure`.
 
-  def by_selector(%{infrastructure: infrastructure, address: address})
+  When selected by address and infrastructure, the row is created if it does
+  not exist. Pass `create: false` to only look it up: a missing address is then
+  returned as an unsaved struct with `id: nil`, and nothing is written.
+  """
+  def by_selector(selector, opts \\ [])
+
+  def by_selector(%{id: id}, _opts) when not is_nil(id), do: by_id(id)
+
+  def by_selector(%{infrastructure: infrastructure, address: address}, opts)
       when not is_nil(infrastructure) and is_binary(address) and address != "" do
-    with {:ok, %{id: infrastructure_id}} <- Sanbase.Model.Infrastructure.by_code(infrastructure),
-         {:ok, addr} <-
-           maybe_create(%{
-             address: address,
-             infrastructure_id: infrastructure_id
-           }) do
-      {:ok, addr}
+    with {:ok, %{id: infrastructure_id}} <- Sanbase.Model.Infrastructure.by_code(infrastructure) do
+      attrs = %{address: address, infrastructure_id: infrastructure_id}
+
+      case Keyword.get(opts, :create, true) do
+        true -> maybe_create(attrs)
+        false -> {:ok, get_or_build(attrs)}
+      end
     end
   end
 
-  def by_selector(_selector) do
+  def by_selector(_selector, _opts) do
     {:error, "The selector must provide either an id or both an address and an infrastructure."}
+  end
+
+  defp get_or_build(%{address: address, infrastructure_id: infrastructure_id} = attrs) do
+    case Sanbase.Repo.get_by(__MODULE__, address: address, infrastructure_id: infrastructure_id) do
+      nil -> struct(__MODULE__, attrs)
+      %__MODULE__{} = addr -> addr
+    end
   end
 
   @doc ~s"""

@@ -367,6 +367,27 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       result = execute_mutation(conn, mutation, "changeUsername")
       assert result["username"] == new_username
     end
+
+    test "Change username to one longer than 255 characters", %{conn: conn} do
+      new_username = String.duplicate("a", 256)
+
+      mutation = """
+      mutation {
+        changeUsername(username: "#{new_username}") {
+          username
+        }
+      }
+      """
+
+      error =
+        conn
+        |> post("/graphql", mutation_skeleton(mutation))
+        |> json_response(200)
+        |> Map.get("errors")
+        |> hd()
+
+      assert error["details"]["username"] == ["Username must be at most 255 characters long"]
+    end
   end
 
   test "logout clears session", %{conn: conn} do

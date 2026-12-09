@@ -191,9 +191,9 @@ defmodule Sanbase.Queries do
         parameters_override \\ %{},
         force_parameters_override_to_query \\ false
       ) do
-    query = DashboardQueryMapping.by_id(mapping_id)
-
-    with %DashboardQueryMapping{dashboard: dashboard, query: query} <- Repo.one(query),
+    with {:ok, _} <- Ecto.UUID.cast(mapping_id),
+         %DashboardQueryMapping{dashboard: dashboard, query: query} <-
+           Repo.one(DashboardQueryMapping.by_id(mapping_id)),
          %Dashboard{id: ^dashboard_id} <- dashboard,
          true <- dashboard.is_public or dashboard.user_id == querying_user_id,
          {:ok, query} <-

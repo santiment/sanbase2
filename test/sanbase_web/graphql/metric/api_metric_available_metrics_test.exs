@@ -53,6 +53,77 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
     assert error_msg =~ "Invalid nameRegexFilter"
   end
 
+  test "get available metrics for selector without a selector returns an error", context do
+    query = """
+    {
+      getAvailableMetricsForSelector
+    }
+    """
+
+    error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+    assert error_msg == "Missing required `selector` argument"
+
+    query = """
+    {
+      getAvailableMetricsForSelector(selector: null)
+    }
+    """
+
+    error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+    assert error_msg == "Missing required `selector` argument"
+  end
+
+  test "get available metrics for selector without slug, contract or address returns an error",
+       context do
+    query = """
+    {
+      getAvailableMetricsForSelector(selector: {text: "lido"})
+    }
+    """
+
+    error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+    assert error_msg =~ "The provided selector %{text: \"lido\"} is not supported"
+    assert error_msg =~ "slug, contractAddress, address"
+  end
+
+  test "get available metrics for selector with a null slug or contract returns an error",
+       context do
+    for selector <- ["{slug: null}", "{contractAddress: null}"] do
+      query = """
+      {
+        getAvailableMetricsForSelector(selector: #{selector})
+      }
+      """
+
+      error_msg = execute_query_with_error(context.conn, query, "getAvailableMetricsForSelector")
+      assert error_msg =~ "is not supported"
+      assert error_msg =~ "slug, contractAddress, address"
+    end
+  end
+
+  test "available metrics for selector with a slug and a null contract returns the metrics",
+       context do
+    project = insert(:random_project, twitter_link: "https://twitter.com/example")
+
+    # Only the Twitter adapter runs for real; it matches a contract address before a slug
+    Sanbase.Metric.Helper.metric_modules()
+    |> List.delete(Sanbase.Twitter.MetricAdapter)
+    |> Enum.each(&Mimic.stub(&1, :available_metrics, fn _selector, _opts -> {:ok, []} end))
+
+    slug_only = get_available_metrics_for_selector(context.conn, %{slug: project.slug})
+
+    query = """
+    {
+      getAvailableMetricsForSelector(selector: {slug: "#{project.slug}", contractAddress: null})
+    }
+    """
+
+    result = execute_query(context.conn, query, "getAvailableMetricsForSelector")
+
+    assert "twitter_followers" in slug_only
+    assert Enum.sort(result) == Enum.sort(slug_only)
+  end
+
   test "available metrics with selector slug", context do
     available_metrics = Sanbase.Metric.available_metrics()
 

@@ -208,6 +208,19 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
       assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 1
     end
 
+    test "a whitespace-only address returns an error", context do
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "   ", infrastructure: "ETH"}|,
+          "address infrastructure"
+        )
+
+      [error] = result["errors"]
+      assert error["message"] =~ "address"
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 0
+    end
+
     test "stores the address when the id is requested through a fragment", context do
       query = """
       {

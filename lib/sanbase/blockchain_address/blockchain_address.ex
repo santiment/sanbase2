@@ -76,13 +76,22 @@ defmodule Sanbase.BlockchainAddress do
 
       case Keyword.get(opts, :create, true) do
         true -> maybe_create(attrs)
-        false -> {:ok, get_or_build(attrs)}
+        false -> lookup(attrs)
       end
     end
   end
 
   def by_selector(_selector, _opts) do
     {:error, "The selector must provide either an id or both an address and an infrastructure."}
+  end
+
+  # Validated like the create path, so an invalid address (e.g. whitespace-only)
+  # gets the same error whether or not the row would be created.
+  defp lookup(attrs) do
+    case changeset(%__MODULE__{}, attrs) do
+      %Ecto.Changeset{valid?: true} -> {:ok, get_or_build(attrs)}
+      changeset -> {:error, changeset}
+    end
   end
 
   defp get_or_build(%{address: address, infrastructure_id: infrastructure_id} = attrs) do

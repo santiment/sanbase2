@@ -642,14 +642,12 @@ defmodule Sanbase.Billing.Subscription do
   end
 
   def pay_now(current_user, subscription_id) do
-    subscription = by_id(subscription_id)
-
-    case subscription.user_id != current_user.id do
-      true ->
-        {:error, "User is not authorized to pay for this subscription"}
-
-      false ->
+    case by_id(subscription_id) do
+      %__MODULE__{user_id: user_id} = subscription when user_id == current_user.id ->
         pay_now(subscription)
+
+      _ ->
+        {:error, "User is not authorized to pay for this subscription"}
     end
   end
 

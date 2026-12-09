@@ -315,6 +315,22 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
       end)
     end
 
+    test "returns an error for a slug that does not exist", context do
+      %{dt1: dt1, dt2: dt2} = context
+
+      assert {:error, error} =
+               TrendingWords.get_project_trending_history(
+                 "no-such-slug",
+                 dt1,
+                 dt2,
+                 "1d",
+                 10,
+                 :all
+               )
+
+      assert error =~ "not found"
+    end
+
     test "clickhouse returns error", context do
       %{dt1: dt1, dt2: dt2} = context
       project = insert(:random_project)

@@ -308,27 +308,38 @@ defmodule Sanbase.StripeApi do
     Stripe.SubscriptionItem.delete(stripe_item_id, params)
   end
 
-  def upgrade_downgrade(db_subscription, plan) do
-    with {:ok, params} <- get_upgrade_downgrade_subscription_params(db_subscription, plan),
-         {:ok, params} <- maybe_remove_coupon(params, db_subscription, plan),
+  @doc ~s"""
+  Move a subscription to another plan.
+
+  Options:
+    * `:coupon` - a coupon to add, for example the SAN holder discount. It is
+      added only when the subscription has no discount yet, so an existing
+      discount is never replaced.
+  """
+  def upgrade_downgrade(db_subscription, plan, opts \\ []) do
+    with :ok <- check_not_bundle(db_subscription),
+         # One fetch gives both the item to move and the current discount
+         {:ok, current} <- retrieve_subscription(db_subscription.stripe_id),
+         params = %{items: [%{id: first_item_id(current), plan: plan.stripe_id}]},
+         params = maybe_remove_coupon(params, db_subscription, current),
+         params = maybe_add_coupon(params, current, Keyword.get(opts, :coupon)),
          {:ok, stripe_subscription} <- update_subscription(db_subscription.stripe_id, params) do
       {:ok, stripe_subscription}
     end
   end
 
-  def get_upgrade_downgrade_subscription_params(db_subscription, plan) do
+  defp check_not_bundle(db_subscription) do
     db_subscription = Sanbase.Repo.preload(db_subscription, :plan)
 
     if match?(%Plan{name: name} when is_binary(name), db_subscription.plan) and
          Plan.type(db_subscription.plan.name) == :bundle do
       {:error, "Bundle subscriptions cannot use upgrade/downgrade; use bundle item mutations"}
     else
-      with {:ok, item_id} <- get_subscription_first_item_id(db_subscription.stripe_id) do
-        params = %{items: [%{id: item_id, plan: plan.stripe_id}]}
-        {:ok, params}
-      end
+      :ok
     end
   end
+
+  defp first_item_id(%{items: %{data: [item | _]}}), do: item.id
 
   def create_coupon(%{percent_off: percent_off, duration: duration}) do
     Stripe.Coupon.create(%{percent_off: percent_off, duration: duration})
@@ -385,43 +396,30 @@ defmodule Sanbase.StripeApi do
 
   # Helpers
 
-  defp maybe_remove_coupon(params, db_subscription, _plan) do
-    with {:ok, stripe_subscription} <- retrieve_subscription(db_subscription.stripe_id) do
-      percent_off =
-        get_in(stripe_subscription, [
-          Access.key!(:discount),
-          Access.key!(:coupon),
-          Access.key!(:percent_off)
-        ])
+  # Remove coupon for free basic API subscription
+  defp maybe_remove_coupon(params, db_subscription, stripe_subscription) do
+    percent_off =
+      get_in(stripe_subscription, [
+        Access.key(:discount),
+        Access.key(:coupon),
+        Access.key(:percent_off)
+      ])
 
-      is_basic_plan? = fn plan_id ->
-        plan_id in Sanbase.Billing.Subscription.ProPlus.basic_api_plans()
-      end
+    is_basic_plan? =
+      db_subscription.plan_id in Sanbase.Billing.Subscription.ProPlus.basic_api_plans()
 
-      if is_basic_plan?.(db_subscription.plan_id) and percent_off == 100.0 do
-        {:ok, Map.put(params, :coupon, nil)}
-      else
-        {:ok, params}
-      end
+    if is_basic_plan? and percent_off == 100.0 do
+      Map.put(params, :coupon, nil)
+    else
+      params
     end
   end
 
-  defp get_subscription_first_item_id(stripe_id) do
-    stripe_id
-    |> retrieve_subscription()
-    |> case do
-      {:ok, subscription} ->
-        item_id =
-          subscription.items.data
-          |> hd()
-          |> Map.get(:id)
+  defp maybe_add_coupon(params, _stripe_subscription, nil), do: params
 
-        {:ok, item_id}
+  defp maybe_add_coupon(params, %{discount: nil}, coupon), do: Map.put(params, :coupon, coupon)
 
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
+  defp maybe_add_coupon(params, _stripe_subscription, _coupon), do: params
 
   def delete_customer(user) do
     Stripe.Customer.delete(user.stripe_customer_id)

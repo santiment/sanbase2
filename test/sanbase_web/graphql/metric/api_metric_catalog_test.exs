@@ -6,6 +6,8 @@ defmodule SanbaseWeb.Graphql.ApiMetricCatalogTest do
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
+  alias Sanbase.Clickhouse.MetricAdapter.Registry, as: ClickhouseRegistry
+
   alias Sanbase.Metric.Catalog.Directory
   alias Sanbase.Metric.Category.MetricCategory
   alias Sanbase.Metric.Category.MetricCategoryMapping
@@ -140,6 +142,20 @@ defmodule SanbaseWeb.Graphql.ApiMetricCatalogTest do
 
     assert social["metricsCount"] == 0
     assert social["groups"] == []
+  end
+
+  test "a metric without documentation is listed last", context do
+    Mimic.stub(Sanbase.Metric, :available_metrics, fn ->
+      ["a_metric", "b_metric", "c_metric"]
+    end)
+
+    Mimic.stub(ClickhouseRegistry, :docs_links_map, fn ->
+      %{"b_metric" => [%{link: "https://example.com"}]}
+    end)
+
+    %{"metrics" => metrics} = get_metric_catalog(context.conn, "pageSize: 10")
+
+    assert Enum.map(metrics, & &1["metric"]) == ["b_metric", "a_metric", "c_metric"]
   end
 
   defp get_metric_catalog(conn, args) do

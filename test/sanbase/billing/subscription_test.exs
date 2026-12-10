@@ -119,14 +119,15 @@ defmodule Sanbase.Billing.SubscriptionTest do
       refute Sanbase.MimicHelpers.called?(StripeApi, :create_coupon, [:_])
     end
 
-    test "SAN_HOLDER_1000 coupon is rejected for SanAPI plans", context do
+    test "SAN_HOLDER_1000 coupon is dropped for SanAPI plans", context do
       user = insert(:staked_user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_business_pro_monthly
 
-      result = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
+      {:ok, subscription} = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
 
-      assert {:error, "This discount code is only available for Sanbase plans"} = result
-      refute Sanbase.MimicHelpers.called?(StripeApi, :retrieve_coupon, ["SAN_HOLDER_1000"])
+      assert subscription.status == :active
+      refute Sanbase.MimicHelpers.called?(StripeApi, :retrieve_coupon, [:_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_coupon, [:_])
     end
 
     test "other coupons pass through unchanged", context do
@@ -203,6 +204,7 @@ defmodule Sanbase.Billing.SubscriptionTest do
       test_pid = self()
 
       Sanbase.Mock.prepare_mock(Stripe.Subscription, :retrieve, fn _id, _opts ->
+        send(test_pid, :retrieved)
         {:ok, stripe_subscription}
       end)
       |> Sanbase.Mock.prepare_mock(Stripe.Subscription, :update, fn _id, params, _opts ->
@@ -212,6 +214,10 @@ defmodule Sanbase.Billing.SubscriptionTest do
       |> Sanbase.Mock.run_with_mocks(fn ->
         assert {:ok, _} = Subscription.update_subscription(subscription, plan)
       end)
+
+      # The subscription is fetched from Stripe once per plan change
+      assert_received :retrieved
+      refute_received :retrieved
 
       assert_receive {:update_params, params}
       params

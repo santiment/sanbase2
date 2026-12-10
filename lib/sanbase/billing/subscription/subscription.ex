@@ -1061,9 +1061,11 @@ defmodule Sanbase.Billing.Subscription do
   defp percent_discount(balance) when balance >= 1000, do: @percent_discount_1000_san
   defp percent_discount(_), do: nil
 
+  # Dropped rather than refused, so a client that always sends the code for SAN
+  # holders can still check out a SanAPI plan - just without the discount.
   defp maybe_validate_san_holder_coupon(_user, %Plan{product_id: product_id}, @san_holder_coupon)
        when product_id != @product_sanbase do
-    {:error, "This discount code is only available for Sanbase plans"}
+    {:ok, nil}
   end
 
   defp maybe_validate_san_holder_coupon(user, _plan, @san_holder_coupon) do

@@ -446,6 +446,48 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       assert response["plan"]["name"] == context.plans.plan_essential.name
     end
 
+    test "a coupon limited to annual plans is rejected on a monthly plan", context do
+      stub_coupon_interval("year")
+
+      query = subscribe_with_coupon_mutation(context.plans.plan_pro_sanbase.id, @coupon_code)
+
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+               assert error_msg =~ "The coupon is valid only for annual subscriptions."
+             end) =~ "The coupon is valid only for annual subscriptions."
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+    end
+
+    test "a coupon limited to annual plans works on an annual plan", context do
+      stub_coupon_interval("Annual")
+
+      query =
+        subscribe_with_coupon_mutation(context.plans.plan_pro_sanbase_yearly.id, @coupon_code)
+
+      response = execute_mutation(context.conn, query, "subscribe")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [
+               %{coupon: @coupon_code}
+             ])
+
+      assert response["plan"]["name"] == context.plans.plan_pro_sanbase_yearly.name
+    end
+
+    test "a coupon limited to monthly plans is rejected on an annual plan", context do
+      stub_coupon_interval("month")
+
+      query =
+        subscribe_with_coupon_mutation(context.plans.plan_pro_sanbase_yearly.id, @coupon_code)
+
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+               assert error_msg =~ "The coupon is valid only for monthly subscriptions."
+             end) =~ "The coupon is valid only for monthly subscriptions."
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+    end
+
     test "subscribe to Sanbase PRO plan gives 14 days free trial", context do
       query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
       response = execute_mutation(context.conn, query, "subscribe")
@@ -1257,4 +1299,15 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
   #   }
   #   """
   # end
+
+  defp stub_coupon_interval(interval) do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         retrieve_coupon: fn _ ->
+           {:ok, %Stripe.Coupon{id: @coupon_code, metadata: %{"interval" => interval}}}
+         end
+       ]}
+    ])
+  end
 end

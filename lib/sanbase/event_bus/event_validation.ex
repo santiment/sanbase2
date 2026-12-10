@@ -254,6 +254,11 @@ defmodule Sanbase.EventBus.EventValidation do
     valid_integer_id?(user_id)
   end
 
+  def valid?(%{event_type: event_type, user_id: user_id, list: list_key})
+      when event_type in [:subscribe_email_list, :unsubscribe_email_list] do
+    valid_integer_id?(user_id) and Map.has_key?(Sanbase.Email.Lists.all(), list_key)
+  end
+
   #############################################################################
   ## Metric Registry Events
   #############################################################################
@@ -267,7 +272,8 @@ defmodule Sanbase.EventBus.EventValidation do
              :bulk_metric_registry_change,
              :create_metric_registry,
              :update_metric_registry,
-             :delete_metric_registry
+             :delete_metric_registry,
+             :metric_tag_change
            ] do
     true
   end

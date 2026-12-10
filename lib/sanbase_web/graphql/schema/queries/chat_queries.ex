@@ -5,7 +5,7 @@ defmodule SanbaseWeb.Graphql.Schema.ChatQueries do
   use Absinthe.Schema.Notation
 
   alias SanbaseWeb.Graphql.Resolvers.ChatResolver
-  alias SanbaseWeb.Graphql.Middlewares.JWTAuth
+  alias SanbaseWeb.Graphql.Middlewares.{JWTAuth, PublicRateLimit}
 
   object :chat_queries do
     @desc "Get current user's chats ordered by most recent activity"
@@ -36,13 +36,37 @@ defmodule SanbaseWeb.Graphql.Schema.ChatQueries do
       resolve(&ChatResolver.get_chat_messages/3)
     end
 
-    @desc "Get Academy Q&A question suggestions based on a search query"
+    @desc """
+    Question suggestions for the Academy search box: up to 5 stored questions
+    whose words, article title or section headings match the typed text. The
+    last word may be partial and close misspellings match. No LLM call is made.
+    """
     field :academy_autocomplete_questions, list_of(:academy_question_suggestion) do
       meta(access: :free)
 
       arg(:query, non_null(:string))
 
+      middleware(PublicRateLimit, bucket: :academy_autocomplete)
       resolve(&ChatResolver.academy_autocomplete_questions/3)
+    end
+
+    @desc """
+    Semantic search over Santiment Academy content. Embeds the query, runs a
+    vector search over the Academy index and reranks the hits, returning the
+    most relevant chunks WITHOUT any LLM synthesis.
+
+    Results are in relevance order after reranking, with at most 2 chunks per
+    article. `similarity` is the vector (cosine) similarity before reranking,
+    so it is not monotonic in the returned order. `topK` must be between 1 and 50.
+    """
+    field :academy_search, list_of(:academy_search_result) do
+      meta(access: :free)
+
+      arg(:query, non_null(:string))
+      arg(:top_k, :integer, default_value: 10)
+
+      middleware(PublicRateLimit, bucket: :academy_search)
+      resolve(&ChatResolver.academy_search/3)
     end
   end
 
@@ -58,6 +82,8 @@ defmodule SanbaseWeb.Graphql.Schema.ChatQueries do
       arg(:context, :chat_context_input)
       arg(:type, :chat_type, default_value: :dyor_dashboard)
 
+      # Every message costs several LLM calls (answer, follow-up rewrite, suggestions).
+      middleware(PublicRateLimit, bucket: :chat_message)
       resolve(&ChatResolver.send_chat_message/3)
     end
 

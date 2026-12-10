@@ -6,8 +6,6 @@ defmodule SanbaseWeb.Graphql.Cache do
   """
 
   alias __MODULE__, as: CacheMod
-  # alias SanbaseWeb.Graphql.ConCacheProvider, as: CacheProvider
-  # CachexProvider uses Cachex.fetch (fallback runs in worker → breaks Dataloader)
   alias SanbaseWeb.Graphql.CachexProvider, as: CacheProvider
 
   @ttl 300
@@ -103,6 +101,15 @@ defmodule SanbaseWeb.Graphql.Cache do
   @doc " The size of the cache in megabytes"
   def size(), do: CacheProvider.size(@cache_name)
 
+  @doc """
+  The true byte size of all compressed values in the cache.
+
+  O(n) table walk (~40ms per 200k entries) — meant to be called on demand,
+  never from hot paths or tight polling loops. See `CachexProvider.payload_bytes/1`
+  for why this cannot be a maintained counter.
+  """
+  def payload_bytes(), do: CacheProvider.payload_bytes(@cache_name)
+
   @doc "The number of entries in the cache"
   def count(), do: CacheProvider.count(@cache_name)
 
@@ -129,21 +136,22 @@ defmodule SanbaseWeb.Graphql.Cache do
       %{} = root, args, resolution ->
         fun = fn -> resolver_fn.(root, args, resolution) end
 
-        # If the root object is not empty map use some if its arguments as
-        # additional arguments
+        # A non-empty root object contributes some of its arguments to the key.
         additional_args = Map.take(root, [:id, :slug, :word])
-        # resolution.source contains the arguments passed to a parent object
-        # in order to properly cache timeseries data in the query
-        # {getMetric(metric: "nvt") {timeseriesData(...)}}
-        # the key must include `metric` from the parent's args
+
+        # resolution.source holds the arguments passed to a parent object. To cache
+        # {getMetric(metric: "nvt") {timeseriesData(...)}} correctly, the key must include
+        # `metric` from the parent's args.
         args_from_source = generate_source_args(resolution.source)
 
-        # If the `include_subscription_in_key: true` option is present, include
-        # the current product and plan as part of the cache key. This is useful
-        # when the result depends on the subscription of the user. This includes
-        # getting restrictions for metrics and other such things.
+        # `include_subscription_in_key: true` puts the current product and plan in the key,
+        # for results depending on the user's subscription such as metric restrictions.
         args_from_subscription = generate_subscription_args(resolution.context, opts)
-        args_from_user_details = generate_user_details_args(resolution.context, opts)
+        # A private watchlist in the selector is resolved only for its owner, so such
+        # results depend on the current user. Results for public watchlists are shared.
+        args_from_user_details =
+          generate_user_details_args(resolution.context, opts) ++
+            generate_watchlist_selector_args(resolution.context, args)
 
         cache_key =
           cache_key(
@@ -153,12 +161,10 @@ defmodule SanbaseWeb.Graphql.Cache do
             opts
           )
 
-        # In some edge-cases the caching can be disabled for some reason. In one
-        # particular case for all_projects_by_function the caching is disabled
-        # (by putting the do_not_cache_query: true Process dictionary key-value)
-        # if the base_projects depends on a watchlist. The cache resolver that
-        # is disabled must provide the `honor_do_no_cache_flag: true` explicitly,
-        # so we are not disabling all of the caching, but only the one that matters
+        # Caching is disabled per query: all_projects_by_function sets the
+        # do_not_cache_query: true process key when base_projects depends on a watchlist.
+        # Only resolvers passing `honor_do_no_cache_flag: true` react to it, so it disables
+        # the caching that matters rather than all of it.
         skip_cache? =
           Keyword.get(opts, :honor_do_not_cache_flag, false) and
             Process.get(:do_not_cache_query) == true
@@ -184,6 +190,24 @@ defmodule SanbaseWeb.Graphql.Cache do
   end
 
   defp generate_user_details_args(_context, _opts), do: []
+
+  defp generate_watchlist_selector_args(context, args) do
+    references =
+      Sanbase.Project.Selector.watchlist_references(args) ++
+        Sanbase.Project.ListSelector.watchlist_base_projects(args) ++
+        Sanbase.WatchlistFunction.watchlist_references(Map.get(args, :function))
+
+    case references do
+      [] -> []
+      _ -> [watchlist_access: watchlist_access_key(references, context)]
+    end
+  end
+
+  defp watchlist_access_key(references, context) do
+    if Sanbase.UserList.all_public?(references),
+      do: "shared",
+      else: "user_id:#{get_in(context, [:auth, :current_user, Access.key(:id)])}"
+  end
 
   defp generate_subscription_args(context, opts) do
     case Keyword.get(opts, :include_subscription_in_key, false) do
@@ -219,10 +243,8 @@ defmodule SanbaseWeb.Graphql.Cache do
     )
   end
 
-  # `cache_modify_middleware` is called only from withing `get_or_store` that
-  # guarantees that it will be executed only once if it is accessed concurently.
-  # This is way it is safe to use `store` explicitly without worrying about race
-  # conditions
+  # `cache_modify_middleware` runs only inside `get_or_store`, which serializes concurrent
+  # access, so calling `store` explicitly is race-free.
   defp cache_modify_middleware(cache_name, cache_key, {:ok, value} = result) do
     CacheProvider.store(cache_name, cache_key, result)
 
@@ -284,11 +306,9 @@ defmodule SanbaseWeb.Graphql.Cache do
 
     args = args |> convert_values(ttl)
 
-    # Include the current datetime bucket to relieve some locking issues. If a process
-    # somehow does not release a lock, force the key to change after the base_ttl + max_ttl_offset
-    # time passes by including this rounded datetime to the cache key.
-    # Adding a random value between 0 and 180 based on the query and slug used helps
-    # avoid the thundering herd issue
+    # The datetime bucket is included so a never-released lock cannot pin the key forever -
+    # it changes after base_ttl + max_ttl_offset. The 0-180 offset derived from the query
+    # and slug spreads expirations and avoids a thundering herd.
     bucket_ttl = base_ttl + max_ttl_offset + :erlang.phash2({name, args}, 180)
     current_bucket = convert_values(DateTime.utc_now(), bucket_ttl)
 
@@ -299,8 +319,8 @@ defmodule SanbaseWeb.Graphql.Cache do
     {cache_key, ttl}
   end
 
-  # Convert the values for using in the cache. A special treatement is done for
-  # `%DateTime{}` so all datetimes in a @ttl sized window are treated the same
+  # Values as used in the cache. `%DateTime{}` is special-cased so all datetimes in a
+  # @ttl sized window are treated the same.
   defp convert_values(%DateTime{} = v, ttl), do: div(DateTime.to_unix(v, :second), ttl)
   defp convert_values(%_{} = v, _), do: Map.from_struct(v)
 

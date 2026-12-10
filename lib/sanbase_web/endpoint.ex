@@ -2,7 +2,6 @@ defmodule SanbaseWeb.Endpoint do
   use Sentry.PlugCapture
   use Phoenix.Endpoint, otp_app: :sanbase
   use SanbaseWeb.Endpoint.ErrorHandler
-  use Absinthe.Phoenix.Endpoint
 
   alias Sanbase.Utils.Config
 
@@ -18,7 +17,7 @@ defmodule SanbaseWeb.Endpoint do
   @websocket_allowed_origins [
     "//*.santiment.net",
     "//*.santiment.network",
-    "//*.sanr.app",
+    "//*.scorearena.ai",
     "//*.sanitize.page",
     "//*.sanbase-admin.stage.san",
     "//sanbase-admin.stage.san",
@@ -66,15 +65,27 @@ defmodule SanbaseWeb.Endpoint do
   end
 
   plug(Plug.RequestId)
-  plug(Plug.Logger)
+  # Real client IP behind Cloudflare. Before everything that reads conn.remote_ip.
+  plug(SanbaseWeb.Plug.ClientIp)
+  plug(SanbaseWeb.Plug.RequestContextPlug)
+  # Logs like Plug.Logger but redacts the secrets embedded in some URL paths.
+  plug(SanbaseWeb.Plug.RedactedLogger)
 
-  # This plug should be placed before Plug.Parsers because it is reading the
-  # request body and it can be read only once and if used anywhere else should be stored
+  # Reject compressed request bodies (`Content-Encoding: br`, `gzip`, ...) with 415 -
+  # nothing in the stack decodes them. Header-only check, so it runs before every plug
+  # that reads the body.
+  plug(SanbaseWeb.Plug.RejectCompressedBody)
+
+  # Before Plug.Parsers: it reads the request body, which can only be read once.
   plug(SanbaseWeb.Plug.VerifyStripeWebhook)
 
-  # The parser lenght is bigger than the FileStore limit intentionally.
-  # Plug.Parsers.length applies to the full multipart body before Sanbase.FileStore.validate/1 runs
-  # and it will include headers, and possibly other parts of the request
+  # AWS SNS posts JSON with `Content-Type: text/plain`, which Plug.Parsers passes through
+  # unparsed (pass: ["*/*"]). Rewritten to application/json, before Plug.Parsers, so SNS
+  # webhooks are parsed.
+  plug(SanbaseWeb.Plug.SnsContentType)
+
+  # Deliberately bigger than the FileStore limit: Plug.Parsers.length covers the full
+  # multipart body - headers and other parts included - before FileStore.validate/1 runs.
   parser_length =
     if System.get_env("CONTAINER_TYPE") in ["admin", "all"], do: 60_000_000, else: 15_000_000
 
@@ -83,9 +94,8 @@ defmodule SanbaseWeb.Endpoint do
     parsers: [:urlencoded, :multipart, :json, Absinthe.Plug.Parser],
     pass: ["*/*"],
     json_decoder: Jason,
-    # To accommodate bigger files for reports uploaded via admin panel
-    # The file store is configured to allow bigger files for the admin pod
-    # and lower for the web pod
+    # Room for the bigger report files uploaded via the admin panel - the file store allows
+    # bigger files on the admin pod than on the web pod.
     length: parser_length
   )
 

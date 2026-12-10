@@ -66,13 +66,11 @@ defmodule Sanbase.SocialData.MetricAdapter do
 
   @default_complexity_weight 1
 
-  @status_map Enum.filter(@sentiment_timeseries_metrics, fn metric ->
-                String.contains?(metric, ["bearish", "bullish", "neutral"])
-              end)
-              |> Map.new(fn metric -> {metric, "alpha"} end)
-
   @impl Sanbase.Metric.Behaviour
   def has_incomplete_data?(_), do: false
+
+  @impl Sanbase.Metric.Behaviour
+  def version_scope(_metric), do: "social"
 
   @impl Sanbase.Metric.Behaviour
   def complexity_weight(_), do: @default_complexity_weight
@@ -339,6 +337,8 @@ defmodule Sanbase.SocialData.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: min_interval,
+       stabilization_period: nil,
+       can_mutate: nil,
        default_aggregation: default_aggregation,
        available_aggregations: @aggregations,
        available_selectors: selectors,
@@ -350,7 +350,7 @@ defmodule Sanbase.SocialData.MetricAdapter do
        is_timebound: false,
        docs: Enum.map(docs_links(metric), fn link -> %{link: link} end),
        is_label_fqn_metric: false,
-       status: Map.get(@status_map, metric, "released")
+       status: "released"
      }}
   end
 
@@ -359,13 +359,24 @@ defmodule Sanbase.SocialData.MetricAdapter do
     {:ok, ~U[2009-01-01 00:00:00Z]}
   end
 
+  def first_datetime("social_active_users", selector, _opts) do
+    case selector do
+      %{source: source} when is_binary(source) ->
+        source_first_datetime(source)
+
+      _ ->
+        {:error,
+         "The selector must have a source field when fetching social_active_users first datetime"}
+    end
+  end
+
   def first_datetime(metric, _selector, _opts) do
     {_metric, source} = SocialHelper.split_by_source(metric)
     source |> source_first_datetime()
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, _selector), do: {:ok, Timex.now()}
+  def last_datetime_computed_at(_metric, _selector, _opts), do: {:ok, Timex.now()}
 
   # Private functions
   # total has the datetime of the earliest of all - bitcointalk
@@ -376,6 +387,12 @@ defmodule Sanbase.SocialData.MetricAdapter do
   defp source_first_datetime("bitcointalk"), do: {:ok, ~U[2011-06-01 00:00:00Z]}
   defp source_first_datetime("youtube_videos"), do: {:ok, ~U[2018-02-13 00:00:00Z]}
   defp source_first_datetime("4chan"), do: {:ok, ~U[2018-02-13 00:00:00Z]}
+  # twitter_crypto is not a source itself, but a source selector value of social_active_users
+  defp source_first_datetime("twitter_crypto"), do: source_first_datetime("twitter")
+
+  defp source_first_datetime(source) do
+    {:error, "The source #{inspect(source)} does not have a first datetime defined"}
+  end
 
   defp docs_links(metric) do
     list =

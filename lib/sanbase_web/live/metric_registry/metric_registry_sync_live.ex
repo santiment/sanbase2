@@ -37,10 +37,10 @@ defmodule SanbaseWeb.MetricRegistrySyncLive do
       />
       <div class="text-base-content/50 text-sm py-2">
         <div>
-          {length(@syncable_metrics)} metric(s) available to be synced from stage to prod}
+          {length(@syncable_metrics)} metric(s) available to be synced from stage to prod
         </div>
         <div :if={@non_syncable_metrics != []}>
-          {length(@non_syncable_metrics)} metric(s) not synced but need(s) to be verified first}
+          {length(@non_syncable_metrics)} metric(s) not synced but need(s) to be verified first
         </div>
       </div>
       <div class="my-4">
@@ -54,6 +54,12 @@ defmodule SanbaseWeb.MetricRegistrySyncLive do
           text="List Sync Runs"
           href={~p"/admin/metric_registry/sync_runs"}
           icon="hero-list-bullet"
+        />
+
+        <AdminSharedComponents.nav_button
+          text="Check Sync Drift"
+          href={~p"/admin/metric_registry/sync_drift"}
+          icon="hero-scale"
         />
       </div>
 
@@ -140,6 +146,11 @@ defmodule SanbaseWeb.MetricRegistrySyncLive do
         {:noreply,
          socket
          |> put_flash(:error, "Error syncing metrics: #{changeset_errors_string(changeset)}")}
+
+      {:error, error} when is_binary(error) ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "Error syncing metrics: #{error}")}
     end
   end
 

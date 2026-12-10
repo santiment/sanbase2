@@ -18,13 +18,13 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
     datetime = ~U[2020-01-01 12:45:40Z]
     clickhouse_response = {:ok, %{rows: [[datetime |> DateTime.to_unix()]]}}
 
+    Mimic.stub(Sanbase.Twitter.MetricAdapter, :last_datetime_computed_at, fn _, _, _ ->
+      {:ok, datetime}
+    end)
+
     Sanbase.Mock.prepare_mock2(
       &Sanbase.ClickhouseRepo.query/3,
       clickhouse_response
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Twitter.MetricAdapter.last_datetime_computed_at/2,
-      {:ok, datetime}
     )
     |> Sanbase.Mock.run_with_mocks(fn ->
       for metric <- metrics do
@@ -35,6 +35,35 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
         assert match?(%DateTime{}, last_dt)
       end
     end)
+  end
+
+  test "passes the requested version to the adapter", context do
+    %{project: project} = context
+    Sanbase.MetricVersionAliasHelpers.ensure_seeded_versions!()
+    %{user: user} = insert(:subscription_pro_sanbase, user: insert(:user))
+    conn = setup_jwt_auth(build_conn(), user)
+    test_pid = self()
+
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :last_datetime_computed_at, fn _metric,
+                                                                                _selector,
+                                                                                opts ->
+      send(test_pid, {:adapter_version, Keyword.get(opts, :version)})
+      {:ok, ~U[2020-01-01 12:45:40Z]}
+    end)
+
+    for {version, expected} <- [{nil, "1.0"}, {"2.1", "2.1"}] do
+      SanbaseWeb.Graphql.Cache.clear_all()
+
+      assert %{"data" => %{"getMetric" => %{"lastDatetimeComputedAt" => _}}} =
+               get_last_datetime_computed_at(
+                 conn,
+                 "daily_active_addresses",
+                 %{slug: project.slug},
+                 version
+               )
+
+      assert_receive {:adapter_version, ^expected}
+    end
   end
 
   test "returns error for unavailable metric", context do
@@ -55,12 +84,13 @@ defmodule SanbaseWeb.Graphql.ApiMetricComputedAtTest do
     end
   end
 
-  defp get_last_datetime_computed_at(conn, metric, selector) do
+  defp get_last_datetime_computed_at(conn, metric, selector, version \\ nil) do
     selector = extend_selector_with_required_fields(metric, selector)
+    version_arg = if version, do: ~s|, version: "#{version}"|, else: ""
 
     query = """
     {
-      getMetric(metric: "#{metric}"){
+      getMetric(metric: "#{metric}"#{version_arg}){
         lastDatetimeComputedAt(selector: #{map_to_input_object_str(selector)})
       }
     }

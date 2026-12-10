@@ -112,7 +112,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
     result = do_send_chat_message(args, current_user.id)
 
     duration_ms = div(System.monotonic_time() - start_time, 1_000_000)
-    log_graphql_response("sendChatMessage", result, duration_ms)
+    log_graphql_response("sendChatMessage", result, duration_ms, resolution)
 
     result
   end
@@ -124,16 +124,25 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
     result = do_send_chat_message(args, nil)
 
     duration_ms = div(System.monotonic_time() - start_time, 1_000_000)
-    log_graphql_response("sendChatMessage", result, duration_ms)
+    log_graphql_response("sendChatMessage", result, duration_ms, resolution)
 
     result
   end
+
+  # The DYOR dashboard chat ran the dashboard's SQL with the max access ClickHouse
+  # repo and gave the rows to the LLM, so any caller could read any table through
+  # a dashboard of their own. It is removed: new DYOR chats are refused, and so
+  # are new messages to the DYOR chats that already exist.
+  @dyor_removed_error "DYOR dashboard chat is no longer supported"
 
   defp do_send_chat_message(args, user_id) do
     context = parse_context_input(Map.get(args, :context, %{}))
     chat_type = convert_enum_to_string(Map.get(args, :type, :dyor_dashboard))
 
     case Map.get(args, :chat_id) do
+      nil when chat_type == "dyor_dashboard" ->
+        {:error, @dyor_removed_error}
+
       nil ->
         create_new_chat_with_message(user_id, args.content, context, chat_type)
 
@@ -165,22 +174,31 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
         {:error, "Chat not found"}
 
       chat ->
-        if can_modify_chat?(chat, user_id) do
-          case Chat.add_message_to_chat(chat_id, content, :user, context) do
-            {:ok, message} ->
-              maybe_generate_ai_response(chat, content, context, user_id,
-                is_new_chat: false,
-                message_id: message.id
-              )
+        cond do
+          not can_modify_chat?(chat, user_id) ->
+            {:error, "Access denied"}
 
-              {:ok, Chat.get_chat_with_messages(chat_id)}
+          chat.type == "dyor_dashboard" ->
+            {:error, @dyor_removed_error}
 
-            {:error, changeset} ->
-              {:error, format_changeset_errors(changeset)}
-          end
-        else
-          {:error, "Access denied"}
+          true ->
+            do_add_message_to_existing_chat(chat, content, context, user_id)
         end
+    end
+  end
+
+  defp do_add_message_to_existing_chat(chat, content, context, user_id) do
+    case Chat.add_message_to_chat(chat.id, content, :user, context) do
+      {:ok, message} ->
+        maybe_generate_ai_response(chat, content, context, user_id,
+          is_new_chat: false,
+          message_id: message.id
+        )
+
+        {:ok, Chat.get_chat_with_messages(chat.id)}
+
+      {:error, changeset} ->
+        {:error, format_changeset_errors(changeset)}
     end
   end
 
@@ -199,7 +217,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
         {:error, "Chat not found"}
 
       chat ->
-        if can_access_chat?(chat, current_user) do
+        if can_modify_chat?(chat, current_user && current_user.id) do
           case Chat.delete_chat(chat_id) do
             {:ok, deleted_chat} -> {:ok, deleted_chat}
             {:error, :not_found} -> {:error, "Chat not found"}
@@ -215,20 +233,27 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
   def submit_message_feedback(
         _root,
         %{message_id: message_id, feedback_type: feedback_type},
-        _context
+        resolution
       ) do
-    # Convert GraphQL enum to string
+    current_user = get_in(resolution.context, [:auth, :current_user])
     feedback_string = convert_feedback_enum_to_string(feedback_type)
 
-    case Chat.update_message_feedback(message_id, feedback_string) do
-      {:ok, updated_message} ->
-        {:ok, updated_message}
+    with message when not is_nil(message) <- Chat.get_message(message_id),
+         chat when not is_nil(chat) <- Chat.get_chat(message.chat_id),
+         true <- can_access_chat?(chat, current_user) do
+      case Chat.update_message_feedback(message_id, feedback_string) do
+        {:ok, updated_message} ->
+          {:ok, updated_message}
 
-      {:error, :message_not_found} ->
-        {:error, "Message not found"}
+        {:error, :message_not_found} ->
+          {:error, "Message not found"}
 
-      {:error, changeset} ->
-        {:error, format_changeset_errors(changeset)}
+        {:error, changeset} ->
+          {:error, format_changeset_errors(changeset)}
+      end
+    else
+      false -> {:error, "Access denied"}
+      _ -> {:error, "Message not found"}
     end
   end
 
@@ -250,25 +275,71 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
     end
   end
 
+  @academy_max_query_length 1000
+  @academy_max_top_k 50
+
   @doc "Get Academy Q&A question suggestions based on a search query"
   def academy_autocomplete_questions(_root, %{query: query}, _context) do
-    case AcademyAIService.autocomplete_questions(query) do
-      {:ok, suggestions} ->
-        # Transform the string-keyed maps to atom-keyed maps for GraphQL
-        transformed_suggestions =
-          Enum.map(suggestions, fn suggestion ->
-            %{
-              title: Map.get(suggestion, "title"),
-              question: Map.get(suggestion, "question")
-            }
-          end)
-
-        {:ok, transformed_suggestions}
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, query} <- validate_academy_query(query),
+         {:ok, suggestions} <- AcademyAIService.autocomplete_questions(query) do
+      {:ok, suggestions}
+    else
+      # autocomplete_questions/1 cannot fail, so validation is the only error
+      {:error, {:invalid_argument, message}} ->
+        {:error, message}
     end
   end
+
+  @doc "Semantic search over Academy content (vector retrieval + rerank, no LLM synthesis)"
+  def academy_search(_root, %{query: query} = args, _context) do
+    with {:ok, query} <- validate_academy_query(query),
+         {:ok, top_k} <- validate_academy_top_k(Map.get(args, :top_k, 10)),
+         {:ok, chunks} <- AcademyAIService.semantic_search(query, top_k: top_k) do
+      results =
+        Enum.map(chunks, fn chunk ->
+          %{
+            title: Map.get(chunk, :title),
+            url: Map.get(chunk, :url),
+            content: Map.get(chunk, :chunk),
+            heading: Map.get(chunk, :heading),
+            similarity: Map.get(chunk, :similarity)
+          }
+        end)
+
+      {:ok, results}
+    else
+      {:error, {:invalid_argument, message}} ->
+        {:error, message}
+
+      # Upstream errors (OpenAI bodies, transport structs) are logged, not returned.
+      {:error, reason} ->
+        Logger.error("academySearch failed: #{inspect(reason)}")
+        {:error, "Academy search is temporarily unavailable"}
+    end
+  end
+
+  defp validate_academy_query(query) do
+    query = String.trim(query)
+
+    cond do
+      query == "" ->
+        {:error, {:invalid_argument, "The query must not be empty"}}
+
+      String.length(query) > @academy_max_query_length ->
+        {:error,
+         {:invalid_argument,
+          "The query must be at most #{@academy_max_query_length} characters long"}}
+
+      true ->
+        {:ok, query}
+    end
+  end
+
+  defp validate_academy_top_k(top_k) when is_integer(top_k) and top_k in 1..@academy_max_top_k,
+    do: {:ok, top_k}
+
+  defp validate_academy_top_k(_top_k),
+    do: {:error, {:invalid_argument, "topK must be between 1 and #{@academy_max_top_k}"}}
 
   # Helper functions
   defp convert_enum_to_string(:dyor_dashboard), do: "dyor_dashboard"
@@ -301,32 +372,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
     |> Enum.join("; ")
   end
 
-  defp maybe_generate_ai_response(chat, user_message, context, user_id, opts) do
+  defp maybe_generate_ai_response(chat, user_message, _context, user_id, opts) do
     # Generate AI responses based on chat type
     case chat.type do
-      "dyor_dashboard" ->
-        # Generate DYOR AI response synchronously
-        case ChatAIService.generate_ai_response(user_message, context, chat.id, user_id) do
-          {:ok, ai_response} ->
-            Chat.add_assistant_response(chat.id, ai_response)
-
-          {:error, reason} ->
-            require Logger
-            Logger.error("Failed to generate AI response: #{reason}")
-        end
-
-        # Generate chat title for new chats synchronously (only for authenticated users)
-        if Keyword.get(opts, :is_new_chat, false) && user_id do
-          case ChatAIService.generate_and_update_chat_title_sync(chat.id, user_message) do
-            {:ok, _updated_chat} ->
-              :ok
-
-            {:error, reason} ->
-              require Logger
-              Logger.error("Failed to update chat title: #{inspect(reason)}")
-          end
-        end
-
       "academy_qa" ->
         case AcademyAIService.generate_local_response(user_message, chat.id, user_id, true) do
           {:ok, %{answer: answer, sources: sources, suggestions: suggestions}} ->
@@ -376,27 +424,54 @@ defmodule SanbaseWeb.Graphql.Resolvers.ChatResolver do
 
   defp log_graphql_request(query_name, args, resolution) do
     user_id = extract_user_id(resolution)
-    sanitized_args = sanitize_args_for_logging(args)
 
-    Logger.warning(
-      "GraphQL request: query=#{query_name}, user_id=#{inspect(user_id)}, args=#{inspect(sanitized_args)}"
-    )
+    if activity_traces_hidden?(resolution) do
+      Logger.warning(
+        "GraphQL request: query=#{query_name}, user_id=#{inspect(user_id)}, args hidden (activity_traces_hidden)"
+      )
+    else
+      sanitized_args = sanitize_args_for_logging(args)
+
+      Logger.warning(
+        "GraphQL request: query=#{query_name}, user_id=#{inspect(user_id)}, args=#{inspect(sanitized_args)}"
+      )
+    end
   end
 
-  defp log_graphql_response(query_name, result, duration_ms) do
-    case result do
-      {:ok, data} ->
+  defp log_graphql_response(query_name, result, duration_ms, resolution) do
+    cond do
+      activity_traces_hidden?(resolution) ->
+        status = if match?({:ok, _}, result), do: "success", else: "error"
+
+        Logger.warning(
+          "GraphQL response: query=#{query_name}, status=#{status}, duration_ms=#{duration_ms}, data hidden (activity_traces_hidden)"
+        )
+
+      match?({:ok, _}, result) ->
+        {:ok, data} = result
         sanitized_data = sanitize_response_for_logging(data)
 
         Logger.warning(
           "GraphQL response: query=#{query_name}, status=success, duration_ms=#{duration_ms}, data=#{inspect(sanitized_data)}"
         )
 
-      {:error, reason} ->
+      true ->
+        {:error, reason} = result
+
         Logger.warning(
           "GraphQL response: query=#{query_name}, status=error, duration_ms=#{duration_ms}, error=#{inspect(reason)}"
         )
     end
+  end
+
+  # Chat content (user prompts, AI responses) is activity. Mirror the
+  # `MaybeHideActivityTraces` logger filter: keep a breadcrumb so the
+  # request stays visible to ops, but never log the content itself.
+  defp activity_traces_hidden?(resolution) do
+    Sanbase.Accounts.ActivityTracesConfig.hidden?(
+      :hide_chat_logs,
+      resolution.context[:request_context]
+    )
   end
 
   defp extract_user_id(%{context: %{auth: %{current_user: %{id: user_id}}}}), do: user_id

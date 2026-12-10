@@ -1,15 +1,12 @@
 defmodule Sanbase.CascadeDeleteUserTest do
   use Sanbase.DataCase
 
-  alias Sanbase.Timeline.TimelineEvent
   import Sanbase.Factory
 
   test "delete user and all its associations" do
     user = insert(:user)
-    user2 = insert(:user)
-    role_san_family = insert(:role_san_family)
+    role_san_family = role(:san_family)
 
-    Sanbase.Accounts.LinkedUser.create(user.id, user2.id)
     _ = insert(:subscription_pro_sanbase, user: user)
     _ = insert(:watchlist, user: user)
     _ = insert(:user_role, user: user, role: role_san_family)
@@ -28,8 +25,6 @@ defmodule Sanbase.CascadeDeleteUserTest do
         "some comment"
       )
 
-    {:ok, _} = Sanbase.Menus.create_menu(%{name: "MyMenu"}, user.id)
-
     user_trigger = insert(:user_trigger, user: user)
 
     post = insert(:published_post, user: user)
@@ -45,12 +40,10 @@ defmodule Sanbase.CascadeDeleteUserTest do
             build(:infrastructure, %{code: "ETH"})
       )
 
-    {:ok, _} =
-      Sanbase.BlockchainAddress.BlockchainAddressUserPair.create(
-        blockchain_address.address,
-        "ETH",
-        user.id
-      )
+    {:ok, [_]} =
+      Sanbase.BlockchainAddress.BlockchainAddressUserPair.maybe_create([
+        %{blockchain_address_id: blockchain_address.id, user_id: user.id}
+      ])
 
     {:ok, _} = Sanbase.Accounts.Apikey.generate_apikey(user)
     {:ok, _} = Sanbase.ApiCallLimit.get_quota_db(:user, user)
@@ -63,14 +56,6 @@ defmodule Sanbase.CascadeDeleteUserTest do
         _api_calls_count = 500,
         _result_byte_size = 1000
       )
-
-    {:ok, _} =
-      TimelineEvent.create_changeset(%TimelineEvent{}, %{
-        user_id: user.id,
-        post_id: post.id,
-        event_type: TimelineEvent.publish_insight_type()
-      })
-      |> Sanbase.Repo.insert()
 
     insert(:alerts_historical_activity,
       user: user,

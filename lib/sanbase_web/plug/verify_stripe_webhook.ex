@@ -32,21 +32,47 @@ defmodule SanbaseWeb.Plug.VerifyStripeWebhook do
   end
 
   defp do_verify(conn, body) do
-    [signature] = get_req_header(conn, "stripe-signature")
+    secret = webhook_secret()
 
-    case Sanbase.StripeApi.Webhook.construct_event(body, signature, webhook_secret()) do
-      {:ok, %Stripe.Event{}} ->
-        conn
-        |> assign(:stripe_event, Jason.decode!(body))
+    with {:header, [signature]} <- {:header, get_req_header(conn, "stripe-signature")},
+         {:secret, true} <- {:secret, is_binary(secret) and byte_size(secret) > 0},
+         {:ok, %Stripe.Event{}} <-
+           Sanbase.StripeApi.Webhook.construct_event(body, signature, secret) do
+      conn
+      |> assign(:stripe_event, Jason.decode!(body))
+    else
+      # Not a request from Stripe: anyone can call the endpoint
+      {:header, _} ->
+        Logger.warning("Error verifying stripe event reason: missing stripe-signature header")
+        halt_with_bad_request(conn)
 
+      # Every Stripe event is rejected until the secret is configured
+      {:secret, _} ->
+        Logger.error("Error verifying stripe event reason: webhook secret is not configured")
+
+        Sentry.capture_message("Stripe webhook secret is not configured",
+          level: :error,
+          fingerprint: ["stripe_webhook", "secret_missing"]
+        )
+
+        halt_with_bad_request(conn)
+
+      # Either the configured secret is not the one Stripe signs with, and every
+      # event is rejected, or someone forged the signature
       {:error, error} ->
-        halt_and_log_error(conn, error)
+        Logger.error("Error verifying stripe event reason: #{error}")
+
+        Sentry.capture_message("Stripe webhook signature is not valid",
+          level: :error,
+          fingerprint: ["stripe_webhook", "signature_invalid"],
+          extra: %{reason: to_string(error)}
+        )
+
+        halt_with_bad_request(conn)
     end
   end
 
-  defp halt_and_log_error(conn, error) do
-    Logger.error("Error verifying stripe event reason: #{error}")
-
+  defp halt_with_bad_request(conn) do
     conn
     |> send_resp(:bad_request, "Request signature not verified")
     |> halt()

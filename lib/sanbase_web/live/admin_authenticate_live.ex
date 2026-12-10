@@ -5,6 +5,12 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
 
   require Logger
 
+  # Captured at compile time. `Mix` is not available at runtime in releases, so
+  # this can never be :dev/:test in a production build. Prevents passwordless
+  # direct login from being enabled by a missing/incorrect DEPLOYMENT_ENVIRONMENT
+  # runtime variable in production.
+  @compile_env Mix.env()
+
   def mount(_params, _session, socket) do
     {:ok,
      socket
@@ -21,7 +27,12 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
     <div class="min-h-screen flex flex-col items-center py-6 px-4">
       <div class="items-center gap-6 w-full">
         <div class="card bg-base-100 border border-base-300 shadow p-6 max-w-md mx-auto">
-          <form class="space-y-4" phx-change="validate_email" phx-submit="login">
+          <form
+            id="admin-authenticate-validate-email-form"
+            class="space-y-4"
+            phx-change="validate_email"
+            phx-submit="login"
+          >
             <div class="mb-8">
               <h3 class="text-3xl font-bold">Sign in</h3>
               <p class="text-base-content/60 text-sm mt-4 leading-relaxed">
@@ -79,6 +90,11 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
   end
 
   def handle_event("login", %{"email" => email}, socket) do
+    # Clear any stale flash (e.g. the "You must log in to access this page"
+    # error set by the redirect that brought the user here) so only the
+    # login result is shown.
+    socket = clear_flash(socket)
+
     case login(email) do
       {:ok, :login_email_sent} ->
         {:noreply,
@@ -105,9 +121,16 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
   end
 
   defp login(email) do
-    case Sanbase.Utils.Config.module_get(Sanbase, :deployment_env) do
-      "dev" -> direct_login(email)
-      _ -> send_email_login(email)
+    # The compile-time env alone decides. Deployed envs run releases compiled
+    # with MIX_ENV=prod, so they always use the email flow. Locally compiled
+    # code always uses direct login -- checking the runtime deployment_env
+    # here would only break local login when DEPLOYMENT_ENVIRONMENT is set to
+    # a non-dev value (e.g. when testing stage-only features), because the
+    # email flow can never work from localhost anyway.
+    if @compile_env in [:dev, :test] do
+      direct_login(email)
+    else
+      send_email_login(email)
     end
   end
 

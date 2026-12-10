@@ -36,6 +36,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserListResolver do
     UserList.fetch_public_user_lists(current_user, type)
   end
 
+  def fetch_public_user_lists(_root, _args, _resolution) do
+    {:error, "Only logged in users can call this method"}
+  end
+
   def fetch_all_public_user_lists(_root, %{} = args, _resolution) do
     type = Map.get(args, :type) || :project
     UserList.fetch_all_public_lists(type)
@@ -85,16 +89,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserListResolver do
   def watchlists(%User{} = user, %{} = args, _resolution) do
     type = Map.get(args, :type) || :project
     UserList.fetch_user_lists(user, type)
-  end
-
-  def user_list(_root, %{user_list_id: user_list_id}, %{
-        context: %{auth: %{current_user: current_user}}
-      }) do
-    UserList.user_list(user_list_id, current_user)
-  end
-
-  def user_list(_root, %{user_list_id: user_list_id}, _resolution) do
-    UserList.user_list(user_list_id, %User{id: nil})
   end
 
   def settings(%UserList{} = watchlist, _args, %{

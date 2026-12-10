@@ -4,7 +4,6 @@ defmodule SanbaseWeb.AdminSharedComponents do
 
   These components extract common patterns found in the admin panel:
   - Action buttons (phx-click buttons with optional count badges)
-  - Filter checkboxes
   - Approval button groups (approve/decline/undo)
   - Status badges
   - Page headers with user details
@@ -12,6 +11,7 @@ defmodule SanbaseWeb.AdminSharedComponents do
   - Date displays (created/updated)
   """
   use Phoenix.Component
+  use SanbaseWeb, :verified_routes
 
   alias SanbaseWeb.CoreComponents
 
@@ -36,26 +36,6 @@ defmodule SanbaseWeb.AdminSharedComponents do
       {@text}
       <span :if={@count && @count > 0} class="badge badge-sm badge-ghost">{@count}</span>
     </button>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :name, :string, required: true
-  attr :label, :string, required: true
-  attr :checked, :boolean, default: false
-
-  def filter_checkbox(assigns) do
-    ~H"""
-    <label for={@id} class="label cursor-pointer gap-2 mb-2">
-      <input
-        id={@id}
-        name={@name}
-        type="checkbox"
-        checked={@checked}
-        class="checkbox checkbox-sm checkbox-primary"
-      />
-      <span class="label-text">{@label}</span>
-    </label>
     """
   end
 
@@ -104,10 +84,12 @@ defmodule SanbaseWeb.AdminSharedComponents do
   attr :text, :string, required: true
   attr :disabled, :boolean, required: true
   attr :variant, :string, required: true
+  attr :id, :string, default: nil
 
   def approval_button(assigns) do
     ~H"""
     <button
+      id={@id}
       name={@name}
       value={@value}
       class={["btn btn-sm phx-submit-loading:opacity-75", @variant]}
@@ -126,18 +108,32 @@ defmodule SanbaseWeb.AdminSharedComponents do
   def undo_text(_), do: "Undo"
 
   attr :status, :string, required: true
+  attr :class, :string, default: nil, doc: "Extra classes, e.g. a badge size like badge-xs"
 
   def status_badge(assigns) do
     ~H"""
-    <span class={["badge whitespace-nowrap", status_variant(@status)]}>
-      {@status |> String.replace("_", " ") |> String.upcase()}
+    <span class={["badge whitespace-nowrap", status_variant(@status), @class]}>
+      {status_text(@status)}
     </span>
     """
+  end
+
+  @doc """
+  Human-readable label for a status atom or string, e.g. `:under_maintenance -> "UNDER MAINTENANCE"`.
+  """
+  @spec status_text(atom() | String.t()) :: String.t()
+  def status_text(status) do
+    status |> to_string() |> String.replace("_", " ") |> String.upcase()
   end
 
   defp status_variant("approved"), do: "badge-success"
   defp status_variant("declined"), do: "badge-error"
   defp status_variant("pending_approval"), do: "badge-warning"
+  defp status_variant("pending_sync"), do: "badge-warning"
+  defp status_variant("manual_drift"), do: "badge-error"
+  defp status_variant("live"), do: "badge-success"
+  defp status_variant("hidden"), do: "badge-neutral"
+  defp status_variant("under_maintenance"), do: "badge-warning"
   defp status_variant(_), do: "badge-ghost"
 
   attr :current_user, :map, required: true
@@ -280,6 +276,60 @@ defmodule SanbaseWeb.AdminSharedComponents do
         <span class="text-base-content/70 text-sm">{@updated_duration} ago</span>
       </div>
     </div>
+    """
+  end
+
+  @doc """
+  Badge for a metric catalog entry's source: a link to the registry record for
+  registry-backed metrics, a plain badge for code-defined ones.
+  """
+  attr :source_type, :string, required: true
+  attr :source_display, :string, required: true
+  attr :source_id, :integer, default: nil
+
+  def metric_source_badge(assigns) do
+    ~H"""
+    <span :if={@source_type == "registry"} class="badge badge-sm badge-info badge-soft">
+      <.link navigate={~p"/admin/metric_registry/show/#{@source_id}"}>
+        {@source_display}
+      </.link>
+    </span>
+    <span :if={@source_type == "code"} class="badge badge-sm badge-secondary badge-soft">
+      {@source_display}
+    </span>
+    """
+  end
+
+  @doc """
+  The search + source filter inputs shared by the metric catalog admin pages
+  (categorization, tagging). Meant to be rendered inside a `simple_form` with
+  `phx-change="filter"`; page-specific filter selects stay in the page.
+  """
+  attr :search_query, :string, required: true
+  attr :filter_source, :string, required: true
+
+  def metric_catalog_filter_inputs(assigns) do
+    ~H"""
+    <CoreComponents.input
+      type="text"
+      name="search"
+      value={@search_query}
+      label="Search metrics"
+      placeholder="Type metric name..."
+      phx-debounce="300"
+    />
+
+    <CoreComponents.input
+      type="select"
+      name="source"
+      value={@filter_source}
+      label="Source"
+      options={[
+        {"All Sources", "all"},
+        {"Registry", "registry"},
+        {"Code Module", "code"}
+      ]}
+    />
     """
   end
 end

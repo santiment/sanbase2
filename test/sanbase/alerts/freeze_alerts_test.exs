@@ -96,38 +96,52 @@ defmodule Sanbase.Alerts.FreezeAlertsTest do
     assert UserTrigger.frozen?(trigger) == false
   end
 
-  # import ExUnit.CaptureLog
-  # test "alert is unfrozen after subscription is created", context do
-  #   %{user: user, trigger: trigger} = context
-  #   trigger = update_inserted_at(trigger, naive_days_ago(31))
-  #   Sanbase.Alert.Job.freeze_alerts()
+  for subscription_factory <- [
+        :subscription_business_pro_monthly,
+        :subscription_business_max_monthly
+      ] do
+    test "does not freeze #{subscription_factory} user alerts", context do
+      %{user: user, trigger: trigger} = context
 
-  #   assert {:ok, trigger} = UserTrigger.by_user_and_id(trigger.user_id, trigger.id)
-  #   assert {:error, error_msg} = UserTrigger.frozen?(trigger)
-  #   assert error_msg =~ "is frozen"
+      trigger = update_inserted_at(trigger, naive_days_ago(31))
+      insert(unquote(subscription_factory), user: user)
 
-  #   # When a subscription is created/updated/renewed, a billing event is emitted
-  #   # The BillingEventSubscriber has a special handler that reacts to these events and
-  #   # unfreezes the alerts, if necessary.
-  #   Sanbase.Mock.prepare_mock2(
-  #     &Sanbase.StripeApi.create_customer_with_card/2,
-  #     Sanbase.StripeApiTestResponse.create_or_update_customer_resp()
-  #   )
-  #   |> Sanbase.Mock.prepare_mock2(
-  #     &Sanbase.StripeApi.create_subscription/1,
-  #     Sanbase.StripeApiTestResponse.create_subscription_resp()
-  #   )
-  #   |> Sanbase.Mock.run_with_mocks(fn ->
-  #     log =
-  #       capture_log(fn ->
-  #         Sanbase.Billing.subscribe(user, context.plans.plan_pro_sanbase, nil, nil)
-  #       end)
+      Sanbase.Alert.Job.freeze_alerts()
 
-  #     assert log =~ "[BillingEventSubscriber] Unfreezing alerts for user with id #{user.id}"
-  #     assert {:ok, trigger} = UserTrigger.by_user_and_id(trigger.user_id, trigger.id)
-  #     assert UserTrigger.frozen?(trigger) == false
-  #   end)
-  # end
+      assert {:ok, trigger} = UserTrigger.by_user_and_id(trigger.user_id, trigger.id)
+      assert UserTrigger.frozen?(trigger) == false
+    end
+  end
+
+  test "unfreeze alerts of a user who bought Business Pro", context do
+    %{user: user, trigger: trigger} = context
+
+    trigger = update_inserted_at(trigger, naive_days_ago(31))
+    Sanbase.Alert.Job.freeze_alerts()
+
+    assert {:ok, trigger} = UserTrigger.by_user_and_id(trigger.user_id, trigger.id)
+    assert {:error, error_msg} = UserTrigger.frozen?(trigger)
+    assert error_msg =~ "is frozen"
+
+    insert(:subscription_business_pro_monthly, user: user)
+    Sanbase.Alert.Job.unfreeze_alerts()
+
+    assert {:ok, trigger} = UserTrigger.by_user_and_id(trigger.user_id, trigger.id)
+    assert UserTrigger.frozen?(trigger) == false
+  end
+
+  test "freezes alerts of a SanAPI PRO user", context do
+    %{user: user, trigger: trigger} = context
+
+    trigger = update_inserted_at(trigger, naive_days_ago(31))
+    insert(:subscription_pro, user: user)
+
+    Sanbase.Alert.Job.freeze_alerts()
+
+    assert {:ok, trigger} = UserTrigger.by_user_and_id(trigger.user_id, trigger.id)
+    assert {:error, error_msg} = UserTrigger.frozen?(trigger)
+    assert error_msg =~ "is frozen"
+  end
 
   test "unfreeze alerts in case the billing event is not handled", context do
     %{user: user, trigger: trigger} = context

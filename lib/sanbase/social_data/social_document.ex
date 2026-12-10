@@ -41,6 +41,12 @@ defmodule Sanbase.SocialData.SocialDocument do
         )
 
       {:ok, result}
+    else
+      {:error, error} ->
+        {:error, error}
+
+      _ ->
+        {:error, "Failed to fetch social documents: unexpected response from the data source."}
     end
   end
 
@@ -67,7 +73,6 @@ defmodule Sanbase.SocialData.SocialDocument do
       "reddit" <> _ -> "reddit"
       "twitter" <> _ -> "twitter"
       "4chan" <> _ -> "4chan"
-      "farcaster" <> _ -> "farcaster"
       "telegram" <> _ -> "telegram"
       "bitcointalk" <> _ -> "bitcointalk"
       _ -> nil

@@ -1,5 +1,5 @@
 defmodule Sanbase.Clickhouse.MetricAdapter.HelperTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   test "metric id to name map" do
     rows = [

@@ -79,7 +79,13 @@ defmodule SanbaseWeb.CategorizationLive.PreviewSidebar do
 
   def filters(assigns) do
     ~H"""
-    <.simple_form for={%{}} as={:filters} phx-change="filter" class="flex items-end gap-2">
+    <.simple_form
+      id="preview-sidebar-filter-form"
+      for={%{}}
+      as={:filters}
+      phx-change="filter"
+      class="flex items-end gap-2"
+    >
       <.input
         type="text"
         name="search"

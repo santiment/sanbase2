@@ -9,16 +9,6 @@ defmodule Sanbase.Alert.SignalTriggerSettingsTest do
   alias Sanbase.Alert.Evaluator
   alias Sanbase.Alert.Trigger.SignalTriggerSettings
 
-  setup_all_with_mocks([
-    {
-      Sanbase.Timeline.TimelineEvent,
-      [:passthrough],
-      maybe_create_event_async: fn user_trigger_tuple, _, _ -> user_trigger_tuple end
-    }
-  ]) do
-    []
-  end
-
   describe "signal trigger settings" do
     setup do
       # Clean children on exit, otherwise DB calls from async tasks can be attempted
@@ -62,19 +52,14 @@ defmodule Sanbase.Alert.SignalTriggerSettingsTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Signal.SignalAdapter,
-        :aggregated_timeseries_data,
-        mock_fun
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        [triggered] =
-          SignalTriggerSettings.type()
-          |> UserTrigger.get_active_triggers_by_type()
-          |> Evaluator.run()
+      Mimic.stub(Sanbase.Signal.SignalAdapter, :aggregated_timeseries_data, mock_fun)
 
-        assert triggered.id == trigger.id
-      end)
+      [triggered] =
+        SignalTriggerSettings.type()
+        |> UserTrigger.get_active_triggers_by_type()
+        |> Evaluator.run()
+
+      assert triggered.id == trigger.id
     end
 
     test "no signals", context do
@@ -104,19 +89,14 @@ defmodule Sanbase.Alert.SignalTriggerSettingsTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Signal.SignalAdapter,
-        :aggregated_timeseries_data,
-        mock_fun
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        triggered =
-          SignalTriggerSettings.type()
-          |> UserTrigger.get_active_triggers_by_type()
-          |> Evaluator.run()
+      Mimic.stub(Sanbase.Signal.SignalAdapter, :aggregated_timeseries_data, mock_fun)
 
-        assert triggered == []
-      end)
+      triggered =
+        SignalTriggerSettings.type()
+        |> UserTrigger.get_active_triggers_by_type()
+        |> Evaluator.run()
+
+      assert triggered == []
     end
 
     test "cannot trigger for random signal", context do

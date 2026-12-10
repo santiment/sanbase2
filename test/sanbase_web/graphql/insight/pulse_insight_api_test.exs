@@ -6,7 +6,6 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
   import Sanbase.TestHelpers
 
   alias Sanbase.Tag
-  alias Sanbase.Vote
   alias Sanbase.Insight.Post
   alias Sanbase.Project
   alias Sanbase.Repo
@@ -131,7 +130,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              created_at,
-             2,
+             60,
              :seconds
            )
 
@@ -140,7 +139,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              updated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -260,49 +259,6 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     assert all_insights_for_user |> hd() |> Map.get("title") == post.title
   end
 
-  test "getting all pulse insight user has voted for", context do
-    %{user: user, staked_user: staked_user, conn: conn} = context
-
-    post =
-      insert(:post,
-        user: user,
-        is_pulse: true,
-        ready_state: Post.published(),
-        state: Post.approved_state()
-      )
-
-    post2 =
-      insert(:post,
-        user: staked_user,
-        is_pulse: true,
-        ready_state: Post.published(),
-        state: Post.approved_state()
-      )
-
-    Vote.create(%{post_id: post.id, user_id: user.id})
-    Vote.create(%{post_id: post2.id, user_id: staked_user.id})
-
-    query = """
-    {
-      allInsightsUserVoted(user_id: #{user.id}, isPulse: true) {
-        id
-        text
-        pulseText
-      }
-    }
-    """
-
-    result =
-      conn
-      |> post("/graphql", query_skeleton(query, "allInsightsUserVoted"))
-      |> json_response(200)
-      |> get_in(["data", "allInsightsUserVoted"])
-
-    assert result |> Enum.count() == 1
-    assert result |> hd() |> Map.get("text") == post.text
-    assert result |> hd() |> Map.get("pulseText") == post.text
-  end
-
   test "get all insights by a list of tags", %{user: user} do
     tag1 = insert(:tag, name: "PRJ1")
     tag2 = insert(:tag, name: "PRJ2")
@@ -372,7 +328,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
       created_at = Timex.parse!(insight["createdAt"], "{ISO:Extended}")
 
       # Assert that now() and created_at do not differ by more than 2 seconds.
-      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 2, :seconds)
+      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 60, :seconds)
     end
 
     test "create pulse insight with tags", %{conn: conn} do

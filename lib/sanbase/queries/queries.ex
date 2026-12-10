@@ -71,7 +71,8 @@ defmodule Sanbase.Queries do
   to fetch the execution details (they are not part of the query result).
   """
   @type run_query_option ::
-          {:store_execution_details, boolean()}
+          {:clickhouse_settings, Keyword.t()}
+          | {:store_execution_details, boolean()}
           | {:wait_fetching_details_ms, non_neg_integer()}
 
   @type run_query_opts :: [run_query_option]
@@ -95,37 +96,12 @@ defmodule Sanbase.Queries do
   def run_query(%Query{} = query, user, query_metadata, opts \\ []) do
     query_metadata = Map.put_new(query_metadata, :sanbase_user_id, user.id)
 
+    executor_opts = [settings: Keyword.get(opts, :clickhouse_settings, [])]
+
     with {:ok, environment} <- Environment.new(query, user),
-         {:ok, result} <- Queries.Executor.run(query, query_metadata, environment) do
+         {:ok, result} <- Queries.Executor.run(query, query_metadata, environment, executor_opts) do
       maybe_store_execution_data_async(result, user.id, opts)
 
-      {:ok, result}
-    end
-  end
-
-  @doc ~s"""
-  Run a query using the system user but tracking the actual requesting user in metadata.
-  This uses the max access dynamic repo to bypass permission restrictions.
-
-  This is intended for internal use where we need to run queries on behalf of users
-  without the user needing the appropriate permissions (e.g., AI chat features).
-  """
-  @spec run_query_internal(Query.t(), QueryMetadata.t(), Keyword.t()) ::
-          {:ok, Executor.Result.t()} | {:error, String.t()}
-  def run_query_internal(%Query{} = query, query_metadata, opts \\ []) do
-    # Set max access dynamic repo
-    Process.put(:queries_dynamic_repo, max_access_dynamic_repo())
-
-    system_user = %User{id: -1}
-
-    with {:ok, environment} <- Environment.new(query, system_user),
-         {:ok, result} <- Queries.Executor.run(query, query_metadata, environment) do
-      maybe_store_execution_data_async(result, system_user.id, opts)
-
-      # Remove the dynamic repo from the process
-      Process.delete(:queries_dynamic_repo)
-
-      # Return the result
       {:ok, result}
     end
   end
@@ -215,9 +191,9 @@ defmodule Sanbase.Queries do
         parameters_override \\ %{},
         force_parameters_override_to_query \\ false
       ) do
-    query = DashboardQueryMapping.by_id(mapping_id)
-
-    with %DashboardQueryMapping{dashboard: dashboard, query: query} <- Repo.one(query),
+    with {:ok, _} <- Ecto.UUID.cast(mapping_id),
+         %DashboardQueryMapping{dashboard: dashboard, query: query} <-
+           Repo.one(DashboardQueryMapping.by_id(mapping_id)),
          %Dashboard{id: ^dashboard_id} <- dashboard,
          true <- dashboard.is_public or dashboard.user_id == querying_user_id,
          {:ok, query} <-
@@ -441,6 +417,9 @@ defmodule Sanbase.Queries do
     opts = get_store_execution_opts(opts)
 
     if opts[:store_execution_details] do
+      # Storing does not need the rows; don't copy them into the spawned process.
+      result = %{result | rows: [], compressed_rows: nil}
+
       store = fn ->
         QueryExecution.store_execution(result, user_id, opts[:wait_fetching_details_ms])
       end

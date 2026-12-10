@@ -52,6 +52,18 @@ defmodule Sanbase.Email.MailjetEventEmitter do
     |> notify()
   end
 
+  def handle_event({:ok, user_id}, :email_list_subscription, %{
+        list: list_key,
+        subscribed: subscribed
+      }) do
+    %{
+      event_type: if(subscribed, do: :subscribe_email_list, else: :unsubscribe_email_list),
+      user_id: user_id,
+      list: list_key
+    }
+    |> notify()
+  end
+
   defp notify(data) do
     Sanbase.EventBus.notify(%{topic: @topic, data: data})
     :ok

@@ -1,14 +1,11 @@
 defmodule SanbaseWeb.Graphql.Resolvers.WebinarResolver do
-  alias Sanbase.Webinar
-  alias Sanbase.Webinars.Registration
-  alias Sanbase.Billing.{Subscription, Product}
+  alias Sanbase.Webinars.{Webinar, Registration}
+  alias Sanbase.Billing
 
-  def get_webinars(_root, _args, %{context: %{auth: %{current_user: user}}}) do
-    plan =
-      Subscription.current_subscription(user, Product.product_sanbase())
-      |> Subscription.plan_name()
+  def get_webinars(_root, _args, %{context: %{auth: %{current_user: _} = auth}}) do
+    has_pro_access = Billing.sanbase_pro_access_from_auth?(auth)
 
-    {:ok, Webinar.get_all(%{is_logged_in: true, plan_name: plan})}
+    {:ok, Webinar.get_all(%{is_logged_in: true, has_pro_access: has_pro_access})}
   end
 
   def get_webinars(_root, _args, _resolution) do

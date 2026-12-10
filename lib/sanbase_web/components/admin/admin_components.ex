@@ -47,7 +47,12 @@ defmodule SanbaseWeb.AdminComponents do
     ~H"""
     <div class="flex justify-end">
       <.action_btn resource={@resource} label="Back" color={:white} />
-      <.btn label={if @type == "new", do: "Create", else: "Update"} href="#" type="submit" />
+      <.btn
+        label={if @type == "new", do: "Create", else: "Update"}
+        loading_label={if @type == "new", do: "Creating…", else: "Updating…"}
+        href="#"
+        type="submit"
+      />
     </div>
     """
   end
@@ -974,6 +979,7 @@ defmodule SanbaseWeb.AdminComponents do
   attr(:href, :string, required: false, default: nil)
   attr(:label, :string, required: true)
   attr(:type, :string, required: false, default: "button")
+  attr(:loading_label, :string, required: false, default: nil)
 
   def btn(assigns) do
     if assigns.type != "submit" and is_nil(assigns.href) do
@@ -982,8 +988,22 @@ defmodule SanbaseWeb.AdminComponents do
     end
 
     ~H"""
-    <button :if={@type == "submit"} type="submit" class={btn_classes(@color, @size)}>
-      {@label}
+    <%!--
+      On submit (fires only after HTML validation passes, so it never blocks the
+      POST) show a spinner and disable the button — useful because saving can
+      block server-side while a hyperliquid coin is verified against HL.
+    --%>
+    <button
+      :if={@type == "submit"}
+      type="submit"
+      x-data="{ submitting: false }"
+      x-init="$el.form && $el.form.addEventListener('submit', () => { submitting = true })"
+      x-bind:disabled="submitting"
+      class={btn_classes(@color, @size)}
+    >
+      <span x-show="submitting" x-cloak class="loading loading-spinner loading-sm"></span>
+      <span x-show="!submitting">{@label}</span>
+      <span x-show="submitting" x-cloak>{@loading_label || @label}</span>
     </button>
     <.link :if={@type != "submit"} href={@href} class={btn_classes(@color, @size)}>
       {@label}
@@ -1135,9 +1155,7 @@ defmodule SanbaseWeb.AdminComponents do
 
   def td_show(assigns) do
     ~H"""
-    <td class={@class}>
-      {@value}
-    </td>
+    <td class={@class}>{@value}</td>
     """
   end
 
@@ -1416,6 +1434,37 @@ defmodule SanbaseWeb.AdminComponents do
     """
   end
 
+  @doc """
+  Renders a "Save as CSV" link that exports the current resource listing,
+  carrying over the active search filters so the export respects them.
+
+  ## Attributes
+
+    - `:resource` - The name of the resource.
+    - `:search` - The current search params map (or `nil`).
+  """
+  attr(:resource, :string, required: true)
+  attr(:search, :map, default: nil)
+
+  def csv_export_button(assigns) do
+    ~H"""
+    <.link href={csv_export_href(@resource, @search)} class="btn btn-sm btn-soft whitespace-nowrap">
+      <.icon name="hero-arrow-down-tray" class="size-4" /> Save as CSV
+    </.link>
+    """
+  end
+
+  defp csv_export_href(resource, search) do
+    params = %{"resource" => resource}
+
+    params =
+      if is_map(search) and is_map(search["filters"]),
+        do: Map.put(params, "search", search),
+        else: params
+
+    "/admin/generic/export?" <> Plug.Conn.Query.encode(params)
+  end
+
   # private
 
   defp generic_admin_action_path(:show, row, resource),
@@ -1424,26 +1473,11 @@ defmodule SanbaseWeb.AdminComponents do
   defp generic_admin_action_path(:edit, row, resource),
     do: ~p"/admin/generic/#{row}/edit?resource=#{resource}"
 
-  # Resolves the value to render for a single field of an admin record.
-  #
-  # Lookup order: belongs_to_links (precomputed link) -> raw record field -> value_modifier override.
-  # The final value is then formatted based on its Ecto type.
-  #
-  # Parameters:
-  #   record               - the Ecto struct / map being rendered (e.g. a User, a Project)
-  #   field                - atom field name to display (e.g. :email, :user_id)
-  #   belongs_to_links     - map %{field_atom => rendered_link} built by
-  #                          GenericAdminController.LinkBuilder for this record's
-  #                          belongs_to associations. When present for `field`, the
-  #                          link replaces the raw FK value (e.g. :user_id -> <a>..</a>).
-  #   value_modifier_funcs - map %{field_atom => (record -> any)} of `value_modifier`
-  #                          functions taken from the resource's `:fields_override`
-  #                          config. When present for `field`, called with the full
-  #                          record to produce the display value.
-  #   field_type_map       - map %{field_atom => ecto_type} used for formatting:
-  #                            :map / :list -> Jason-encoded string
-  #                            :boolean     -> green check / red x icon
-  #                            anything else -> value as-is
+  # The value to render for one field of an admin record: looked up as belongs_to_links
+  # (a link built by GenericAdminController.LinkBuilder, replacing the raw FK value) ->
+  # raw record field -> value_modifier_funcs override (from the resource's
+  # `:fields_override`, called with the full record), then formatted by field_type_map's
+  # Ecto type - :map/:list as Jason-encoded strings, :boolean as a check/x icon.
   defp resolve_field_value(record, field, belongs_to_links, value_modifier_funcs, field_type_map) do
     result =
       if belongs_to_links[field], do: belongs_to_links[field], else: Map.get(record, field)

@@ -1,11 +1,12 @@
 defmodule Sanbase.Clickhouse.TopHoldersTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 
   alias Sanbase.Clickhouse.TopHolders
 
   setup do
+    # Must be "ethereum": TopHolders reads it from the ETH table
     project = insert(:project, %{slug: "ethereum", ticker: "ETH"})
 
     [

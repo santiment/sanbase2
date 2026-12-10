@@ -41,8 +41,10 @@ defmodule Sanbase.EventBus.UserEventsSubscriber do
        ) do
     email = Sanbase.Accounts.get_user!(user_id).email
 
+    # New users are no longer added to the old newsletter list (:monthly_newsletter).
+    # The newsletter list is opt-in and driven by the marketing consent instead.
+    # :new_registrations triggers the welcome email series in Mailjet.
     if email do
-      Sanbase.Email.MailjetApi.client().subscribe(:monthly_newsletter, email)
       Sanbase.Email.MailjetApi.client().subscribe(:new_registrations, email)
     end
 
@@ -86,6 +88,29 @@ defmodule Sanbase.EventBus.UserEventsSubscriber do
   end
 
   defp handle_event(
+         %{data: %{event_type: event_type, user_id: user_id, list: list_key}},
+         event_shadow,
+         state
+       )
+       when event_type in [:subscribe_email_list, :unsubscribe_email_list] do
+    email = Sanbase.Accounts.get_user!(user_id).email
+    mailjet_list = Sanbase.Email.Lists.get!(list_key).mailjet_list
+
+    if email do
+      case event_type do
+        :subscribe_email_list ->
+          Sanbase.Email.MailjetApi.client().subscribe(mailjet_list, email)
+
+        :unsubscribe_email_list ->
+          Sanbase.Email.MailjetApi.client().unsubscribe(mailjet_list, email)
+      end
+    end
+
+    EventBus.mark_as_completed({__MODULE__, event_shadow})
+    state
+  end
+
+  defp handle_event(
          %{data: %{event_type: :subscribe_biweekly_pro, user_id: _user_id}},
          event_shadow,
          state
@@ -106,12 +131,23 @@ defmodule Sanbase.EventBus.UserEventsSubscriber do
   end
 
   defp handle_event(
+         %{data: %{event_type: :update_email, user_id: user_id}},
+         event_shadow,
+         state
+       ) do
+    Sanbase.Email.ApiBusinessOnboardingList.maybe_add_user(user_id)
+
+    EventBus.mark_as_completed({__MODULE__, event_shadow})
+    state
+  end
+
+  defp handle_event(
          %{data: %{event_type: :subscribe_metric_updates, user_id: user_id}},
          event_shadow,
          state
        ) do
     email = Sanbase.Accounts.get_user!(user_id).email
-    if email, do: Sanbase.Email.MailjetApi.client().subscribe(:metric_updates, email)
+    if email, do: Sanbase.Email.MailjetApi.client().subscribe(metric_updates_list(), email)
     EventBus.mark_as_completed({__MODULE__, event_shadow})
     state
   end
@@ -122,7 +158,7 @@ defmodule Sanbase.EventBus.UserEventsSubscriber do
          state
        ) do
     email = Sanbase.Accounts.get_user!(user_id).email
-    if email, do: Sanbase.Email.MailjetApi.client().unsubscribe(:metric_updates, email)
+    if email, do: Sanbase.Email.MailjetApi.client().unsubscribe(metric_updates_list(), email)
 
     EventBus.mark_as_completed({__MODULE__, event_shadow})
     state
@@ -152,5 +188,17 @@ defmodule Sanbase.EventBus.UserEventsSubscriber do
     # The unhandled events are marked as completed
     EventBus.mark_as_completed({__MODULE__, event_shadow})
     state
+  end
+
+  # The metric updates list that users are subscribed to when they toggle the
+  # setting, so dev/stage never write to the production list. This is the list
+  # membership only. Which list the automatic campaigns are sent to is configured
+  # separately via MAILJET_METRIC_UPDATES_LIST (Sanbase.Notifications).
+  defp metric_updates_list() do
+    case Sanbase.Utils.Config.module_get(Sanbase, :deployment_env) do
+      "prod" -> :metric_updates
+      "stage" -> :metric_updates_stage
+      _ -> :metric_updates_dev
+    end
   end
 end

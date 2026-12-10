@@ -2,14 +2,11 @@ defmodule Sanbase.Project.AvailableQueriesTest do
   use Sanbase.DataCase, async: false
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
 
   alias Sanbase.Project.AvailableQueries
 
-  setup_all_with_mocks([
-    {Sanbase.ClickhouseRepo, [:passthrough], [query: fn _, _, _ -> {:ok, %{rows: []}} end]}
-  ]) do
-    []
+  setup do
+    Sanbase.ClickhouseFake.stub(fn _, _, _ -> {:ok, %{rows: []}} end)
   end
 
   test "ethereum has specific metrics" do
@@ -23,7 +20,7 @@ defmodule Sanbase.Project.AvailableQueriesTest do
     available_queries = AvailableQueries.get(project)
     assert "gasUsed" in available_queries
     assert "allExchanges" in available_queries
-    assert "exchangeWallets" in available_queries
+    refute "exchangeWallets" in available_queries
   end
 
   test "bitcoin has specific metrics" do
@@ -38,13 +35,13 @@ defmodule Sanbase.Project.AvailableQueriesTest do
     # There is no gas used for Bitcoin
     assert "gasUsed" not in available_queries
     assert "allExchanges" in available_queries
-    assert "exchangeWallets" in available_queries
+    refute "exchangeWallets" in available_queries
   end
 
   test "project with slug, github, infrastructure, contract and eth addresses" do
     project =
       insert(:project, %{
-        infrastructure: build(:infrastructure, %{code: "ETH"}),
+        infrastructure: committed_infrastructure("ETH"),
         github_organizations: [build(:github_organization)],
         contract_addresses: [build(:contract_address)],
         eth_addresses: [build(:project_eth_address)]

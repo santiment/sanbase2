@@ -1,5 +1,5 @@
 defmodule Sanbase.ProjectListSelectorTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 
@@ -75,7 +75,7 @@ defmodule Sanbase.ProjectListSelectorTest do
       insert(:random_project)
       insert(:random_project)
 
-      defi_segment = insert(:market_segment, name: "DeFi")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
 
       p1 = insert(:random_project, market_segments: [defi_segment])
 
@@ -91,7 +91,7 @@ defmodule Sanbase.ProjectListSelectorTest do
         filters: [
           %{
             name: "market_segments",
-            args: %{market_segments: ["DeFi"]}
+            args: %{market_segments: [defi_segment.name]}
           }
         ]
       }
@@ -126,24 +126,22 @@ defmodule Sanbase.ProjectListSelectorTest do
         ]
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
         {:ok, [p1.slug, p3.slug, p4.slug]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
-          ListSelector.slugs(%{selector: selector})
-
-        assert total_projects_count == 3
-        assert p1.slug in slugs
-        assert p3.slug in slugs
-        assert p4.slug in slugs
       end)
+
+      {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
+        ListSelector.slugs(%{selector: selector})
+
+      assert total_projects_count == 3
+      assert p1.slug in slugs
+      assert p3.slug in slugs
+      assert p4.slug in slugs
     end
 
     test "combine market segments with 'or'" do
-      defi_segment = insert(:market_segment, name: "DeFi")
-      mineable_segment = insert(:market_segment, name: "Mineable")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
+      mineable_segment = insert(:market_segment, name: unique_str("Mineable"))
 
       p1 = insert(:random_project, market_segments: [defi_segment])
       p2 = insert(:random_project, market_segments: [mineable_segment])
@@ -171,8 +169,8 @@ defmodule Sanbase.ProjectListSelectorTest do
     end
 
     test "combine market segments with 'and'" do
-      defi_segment = insert(:market_segment, name: "DeFi")
-      mineable_segment = insert(:market_segment, name: "Mineable")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
+      mineable_segment = insert(:market_segment, name: unique_str("Mineable"))
 
       _p1 = insert(:random_project, market_segments: [defi_segment])
       _p2 = insert(:random_project, market_segments: [mineable_segment])
@@ -198,7 +196,7 @@ defmodule Sanbase.ProjectListSelectorTest do
     end
 
     test "fetch by metric and market segments" do
-      defi_segment = insert(:market_segment, name: "DeFi")
+      defi_segment = insert(:market_segment, name: unique_str("DeFi"))
 
       p1 = insert(:random_project)
       p2 = insert(:random_project, market_segments: [defi_segment])
@@ -209,7 +207,7 @@ defmodule Sanbase.ProjectListSelectorTest do
         filters: [
           %{
             name: "market_segments",
-            args: %{market_segments: ["DeFi"]}
+            args: %{market_segments: [defi_segment.name]}
           },
           %{
             name: "metric",
@@ -225,18 +223,16 @@ defmodule Sanbase.ProjectListSelectorTest do
         ]
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
         {:ok, [p1.slug, p2.slug, p3.slug]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
-          ListSelector.slugs(%{selector: selector})
-
-        assert total_projects_count == 2
-        assert p2.slug in slugs
-        assert p3.slug in slugs
       end)
+
+      {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
+        ListSelector.slugs(%{selector: selector})
+
+      assert total_projects_count == 2
+      assert p2.slug in slugs
+      assert p3.slug in slugs
     end
 
     test "complex operator-threshold pair" do
@@ -261,19 +257,24 @@ defmodule Sanbase.ProjectListSelectorTest do
         ]
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
         {:ok, [p1.slug, p3.slug, p4.slug]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
-          ListSelector.slugs(%{selector: selector})
-
-        assert total_projects_count == 3
-        assert p1.slug in slugs
-        assert p3.slug in slugs
-        assert p4.slug in slugs
       end)
+
+      {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
+        ListSelector.slugs(%{selector: selector})
+
+      assert total_projects_count == 3
+      assert p1.slug in slugs
+      assert p3.slug in slugs
+      assert p4.slug in slugs
+    end
+
+    test "with base projects [{watchlistSlug: slug}] of a non-existing watchlist" do
+      selector = %{base_projects: [%{watchlistSlug: "non-existing-watchlist-slug"}]}
+
+      assert {:error, error} = ListSelector.slugs(%{selector: selector})
+      assert error =~ "non-existing-watchlist-slug"
     end
 
     test "with base projects [{watchlsitId: id}]" do
@@ -299,20 +300,18 @@ defmodule Sanbase.ProjectListSelectorTest do
         ]
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
         {:ok, [p1.slug, p3.slug, p4.slug]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
-          ListSelector.slugs(%{selector: selector})
-
-        assert total_projects_count == 2
-        assert p1.slug in slugs
-        assert p2.slug not in slugs
-        assert p3.slug not in slugs
-        assert p4.slug in slugs
       end)
+
+      {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
+        ListSelector.slugs(%{selector: selector})
+
+      assert total_projects_count == 2
+      assert p1.slug in slugs
+      assert p2.slug not in slugs
+      assert p3.slug not in slugs
+      assert p4.slug in slugs
     end
 
     test "with base projects [{slugs: <list>}]" do
@@ -347,20 +346,18 @@ defmodule Sanbase.ProjectListSelectorTest do
         ]
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
         {:ok, [p1.slug, p3.slug, p4.slug]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
-          ListSelector.slugs(%{selector: selector})
-
-        assert total_projects_count == 2
-        assert p1.slug in slugs
-        assert p2.slug not in slugs
-        assert p3.slug in slugs
-        assert p4.slug not in slugs
       end)
+
+      {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
+        ListSelector.slugs(%{selector: selector}, user_id: user.id)
+
+      assert total_projects_count == 2
+      assert p1.slug in slugs
+      assert p2.slug not in slugs
+      assert p3.slug in slugs
+      assert p4.slug not in slugs
     end
 
     test "with base projects [{slugs: <list>}, {watchlistId: slug}]" do
@@ -395,20 +392,18 @@ defmodule Sanbase.ProjectListSelectorTest do
         ]
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.MetricAdapter.slugs_by_filter/6,
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :slugs_by_filter, fn _, _, _, _, _, _ ->
         {:ok, [p1.slug, p3.slug, p4.slug]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
-          ListSelector.slugs(%{selector: selector})
-
-        assert total_projects_count == 2
-        assert p1.slug in slugs
-        assert p2.slug not in slugs
-        assert p3.slug in slugs
-        assert p4.slug not in slugs
       end)
+
+      {:ok, %{slugs: slugs, total_projects_count: total_projects_count}} =
+        ListSelector.slugs(%{selector: selector}, user_id: user.id)
+
+      assert total_projects_count == 2
+      assert p1.slug in slugs
+      assert p2.slug not in slugs
+      assert p3.slug in slugs
+      assert p4.slug not in slugs
     end
 
     test "traded on exchanges" do
@@ -459,6 +454,70 @@ defmodule Sanbase.ProjectListSelectorTest do
 
       assert total_projects_count == 1
       assert slugs == [p2.slug]
+    end
+  end
+
+  describe "unsupported filters" do
+    test "projects/1 returns an error instead of raising" do
+      args = %{selector: %{filters: [%{name: "no_such_filter", args: %{}}]}}
+
+      assert {:error, error} = ListSelector.projects(args)
+      assert error =~ "not supported"
+    end
+
+    test "a filter with nil args returns an error" do
+      args = %{selector: %{filters: [%{name: "metric", args: nil}]}}
+
+      assert {:error, error} = ListSelector.projects(args)
+      assert error =~ "not supported"
+    end
+
+    test "a metric filter with missing fields returns an error" do
+      args = %{selector: %{filters: [%{name: "metric", args: %{metric: "nvt"}}]}}
+
+      assert {:error, error} = ListSelector.projects(args)
+      assert error =~ "not supported"
+    end
+
+    test "a top-level metric filter with missing fields returns an error" do
+      args = %{selector: %{filters: [%{metric: "nvt"}]}}
+
+      assert {:error, error} = ListSelector.projects(args)
+      assert error =~ "not supported"
+    end
+
+    for {operator, threshold} <- [{:greater_than, [1, 2]}, {:inside_channel, 5}, {:equal, 5}] do
+      test "a metric filter with operator #{operator} and threshold #{inspect(threshold)} returns an error" do
+        filter = %{
+          metric: "nvt",
+          dynamic_from: "1d",
+          dynamic_to: "now",
+          aggregation: :last,
+          operator: unquote(operator),
+          threshold: unquote(threshold)
+        }
+
+        args = %{selector: %{filters: [%{name: "metric", args: filter}]}}
+
+        assert {:error, error} = ListSelector.projects(args)
+        assert error =~ "operator with threshold"
+      end
+    end
+
+    test "a filter with dynamic_from but no dynamic_to returns that error" do
+      args = %{
+        selector: %{filters: [%{name: "metric", args: %{metric: "nvt", dynamic_from: "1d"}}]}
+      }
+
+      assert {:error, error} = ListSelector.projects(args)
+      assert error == "Cannot use 'dynamic_from' without 'dynamic_to'."
+    end
+
+    test "a market_segments filter without market_segments returns an error" do
+      args = %{selector: %{filters: [%{name: "market_segments", args: %{}}]}}
+
+      assert {:error, error} = ListSelector.projects(args)
+      assert error =~ "not supported"
     end
   end
 end

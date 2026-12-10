@@ -1,6 +1,9 @@
 defmodule SanbaseWeb.UploadImageLive do
   use SanbaseWeb, :live_view
 
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(save)}}
+
   @max_file_size 10_000_000
   @impl true
   def mount(_params, _session, socket) do
@@ -24,7 +27,13 @@ defmodule SanbaseWeb.UploadImageLive do
   def render(assigns) do
     ~H"""
     <div class="card bg-base-100 border border-base-300 shadow mx-auto max-w-2xl p-6 min-h-96">
-      <.form for={@form} phx-change="validate" phx-submit="save" class="mx-auto w-full">
+      <.form
+        id="upload-image-validate-form"
+        for={@form}
+        phx-change="validate"
+        phx-submit="save"
+        class="mx-auto w-full"
+      >
         <.input
           field={@form[:name]}
           placeholder="Name. Leave empty to use the name of the uploaded file"
@@ -69,8 +78,7 @@ defmodule SanbaseWeb.UploadImageLive do
             <div class="text-left mb-2 text-xs font-semibold inline-block text-primary">
               {entry.progress}
             </div>
-            <progress class="progress progress-primary w-full mb-4" value={entry.progress} max="100">
-            </progress>
+            <progress class="progress progress-primary w-full mb-4" value={entry.progress} max="100"></progress>
 
             <.error :for={error <- upload_errors(@uploads.images, entry)}>
               {error_to_string(error)}

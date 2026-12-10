@@ -7,7 +7,12 @@ defmodule SanbaseWeb.Graphql.HyperliquidBboApiTest do
   alias Sanbase.Hyperliquid.Bbo.BboPrices
 
   setup do
+    user = insert(:user)
+    conn = setup_jwt_auth(build_conn(), user)
+
     %{
+      conn: conn,
+      user: user,
       slug: "bitcoin",
       from: ~U[2026-05-07 00:00:00Z],
       to: ~U[2026-05-07 00:05:00Z],
@@ -181,6 +186,64 @@ defmodule SanbaseWeb.Graphql.HyperliquidBboApiTest do
                %{"slug" => "btc-project"},
                %{"slug" => "eth-project"}
              ]
+    end
+  end
+
+  describe "availableNonCryptoAssets" do
+    test "returns only non-crypto assets with a hyperliquid mapping", %{conn: conn} do
+      gold = insert(:non_crypto_asset, slug: "gold", name: "Gold", asset_type: :commodity)
+      sp500 = insert(:non_crypto_asset, slug: "sp500", name: "S&P 500", asset_type: :index)
+      _no_mapping = insert(:non_crypto_asset, slug: "silver", name: "Silver")
+      project = insert(:random_project, slug: "btc-project")
+
+      insert(:source_slug_mapping, source: "hyperliquid", slug: "GOLD", non_crypto_asset: gold)
+      insert(:source_slug_mapping, source: "hyperliquid", slug: "SPX", non_crypto_asset: sp500)
+      # A crypto project mapping on the same source must not leak in here.
+      insert(:source_slug_mapping, source: "hyperliquid", slug: "BTC", project: project)
+
+      query = """
+      {
+        hyperliquidBboPrices {
+          availableNonCryptoAssets { slug assetType }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query, "hyperliquidBboPrices"))
+        |> json_response(200)
+        |> get_in(["data", "hyperliquidBboPrices", "availableNonCryptoAssets"])
+
+      assert Enum.sort_by(result, & &1["slug"]) == [
+               %{"slug" => "gold", "assetType" => "COMMODITY"},
+               %{"slug" => "sp500", "assetType" => "INDEX"}
+             ]
+    end
+
+    test "does not expose hidden non-crypto assets", %{conn: conn} do
+      gold = insert(:non_crypto_asset, slug: "gold", name: "Gold", asset_type: :commodity)
+      hidden = insert(:non_crypto_asset, slug: "hidden-asset", name: "Hidden", is_hidden: true)
+
+      insert(:source_slug_mapping, source: "hyperliquid", slug: "GOLD", non_crypto_asset: gold)
+      # Hidden assets keep their source slug mapping, but must not be served.
+      insert(:source_slug_mapping, source: "hyperliquid", slug: "HID", non_crypto_asset: hidden)
+
+      query = """
+      {
+        hyperliquidBboPrices {
+          availableNonCryptoAssets { slug }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query, "hyperliquidBboPrices"))
+        |> json_response(200)
+        |> get_in(["data", "hyperliquidBboPrices", "availableNonCryptoAssets"])
+
+      assert result == [%{"slug" => "gold"}]
     end
   end
 

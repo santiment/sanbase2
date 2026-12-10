@@ -11,7 +11,6 @@ defmodule SanbaseWeb.Graphql.UserTypes do
     BillingResolver,
     EthAccountResolver,
     InsightResolver,
-    LinkedUserResolver,
     UserChartConfigurationResolver,
     UserListResolver,
     UserOnboardingResolver,
@@ -68,7 +67,7 @@ defmodule SanbaseWeb.Graphql.UserTypes do
 
     field(:name, :string)
     field(:username, :string)
-    field(:description, :string)
+    field(:description, :sanitized_string_no_tags)
 
     field(:avatar_url, :string)
     field(:website_url, :string)
@@ -186,7 +185,7 @@ defmodule SanbaseWeb.Graphql.UserTypes do
     field(:stripe_customer_id, :string)
     field(:inserted_at, non_null(:datetime))
     field(:updated_at, non_null(:datetime))
-    field(:description, :string)
+    field(:description, :sanitized_string_no_tags)
     field(:website_url, :string)
     field(:twitter_handle, :string)
 
@@ -228,18 +227,6 @@ defmodule SanbaseWeb.Graphql.UserTypes do
 
     field :san_balance, :float do
       cache_resolve(&UserResolver.san_balance/3)
-    end
-
-    field :primary_user_sanbase_subscription, :subscription_plan do
-      resolve(&LinkedUserResolver.primary_user_sanbase_subscription/3)
-    end
-
-    field :primary_user, :public_user do
-      resolve(&LinkedUserResolver.get_primary_user/3)
-    end
-
-    field :secondary_users, list_of(:public_user) do
-      resolve(&LinkedUserResolver.get_secondary_users/3)
     end
 
     @desc ~s"""
@@ -363,6 +350,10 @@ defmodule SanbaseWeb.Graphql.UserTypes do
       cache_resolve(&UserResolver.api_calls_count/3)
     end
 
+    field :api_call_limits, :api_call_limits do
+      resolve(&UserResolver.api_call_limits/3)
+    end
+
     field :are_user_affiliate_datails_submitted, :boolean do
       resolve(&UserAffiliateDetailsResolver.are_user_affiliate_datails_submitted/3)
     end
@@ -395,20 +386,6 @@ defmodule SanbaseWeb.Graphql.UserTypes do
     field(:dashboard_votes, :integer)
     field(:query_votes, :integer)
     field(:total_votes, :integer)
-  end
-
-  object :relays_quota do
-    field(:global_relays_left, :integer)
-    field(:global_relays_quota, :integer)
-    field(:global_relays_used, :integer)
-    field(:proposal_relays_left, :integer)
-    field(:proposal_relays_quota, :integer)
-    field(:proposal_relays_used, :integer)
-    field(:vote_relays_left, :integer)
-    field(:vote_relays_quota, :integer)
-    field(:vote_relays_used, :integer)
-    field(:can_relay_proposal, :boolean)
-    field(:can_relay_vote, :boolean)
   end
 
   object :public_insights_count do
@@ -453,17 +430,35 @@ defmodule SanbaseWeb.Graphql.UserTypes do
     field(:required_selectors, list_of(list_of(:selector_name)))
     # only metrics have status, for queries and signals it is nil
     field(:status, :string)
+    # only metrics have default_aggregation, for queries and signals it is nil
+    field(:default_aggregation, :aggregation)
 
+    @desc ~s"""
+    The versions of the metric that the plan and product of these restrictions can
+    request. For the caller's own plan the billing interval and trial of their
+    subscription count; a plan passed by name is judged at its best (yearly, not on
+    trial). Version 1.0 is always included.
+    """
     field :available_versions, list_of(:metric_version) do
-      cache_resolve(&SanbaseWeb.Graphql.Resolvers.AccessControlResolver.available_versions/3,
-        include_user_details_in_key: true
-      )
+      resolve(&SanbaseWeb.Graphql.Resolvers.AccessControlResolver.available_versions/3)
     end
   end
 
   object :api_call_data do
     field(:datetime, non_null(:datetime))
     field(:api_calls_count, non_null(:integer))
+  end
+
+  object :api_call_limits_values do
+    field(:month, non_null(:integer))
+  end
+
+  object :api_call_limits do
+    field(:plan, non_null(:string))
+    field(:has_limits, non_null(:boolean))
+    field(:api_calls_made, non_null(:api_call_limits_values))
+    field(:api_calls_limits, :api_call_limits_values)
+    field(:api_calls_remaining, :api_call_limits_values)
   end
 
   object :sanbase_nft do

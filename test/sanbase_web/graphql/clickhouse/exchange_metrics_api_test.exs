@@ -27,7 +27,7 @@ defmodule SanbaseWeb.Graphql.ExchangeMetricsApiTest do
   setup do
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
-    infrastructure = insert(:infrastructure)
+    infrastructure = committed_infrastructure("ETH")
     project = insert(:random_project, infrastructure: infrastructure)
 
     [

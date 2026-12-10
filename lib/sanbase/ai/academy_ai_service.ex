@@ -5,21 +5,47 @@ defmodule Sanbase.AI.AcademyAIService do
   """
 
   require Logger
+  alias Sanbase.Knowledge
   alias Sanbase.Knowledge.{Academy, Faq}
   alias Sanbase.OpenAI.Question
   alias Sanbase.AI.AcademyTracing, as: Tracing
 
   @dont_know_answer "DK"
-  @dont_know_message "This one's not in my shell of knowledge yet 🐢📚. I only know what's written in the Academy scrolls, you can rephrase and try again — or swim over to Discord to chat with the humans\n👉 Ask on Discord: https://discord.gg/EJrZR8GHZU"
-  @model "gpt-5-nano"
-  @suggestions_model "gpt-5-nano"
+  @dont_know_message "Sorry, I can’t seem to find anything in the Academy on that right now.\n\nTry rephrasing your question — or head over to Discord for help from other users & the Santiment team!\n\n👉 https://discord.gg/EJrZR8GHZU"
+  # Compare candidate answer models with `AcademySearchEval.run_answers/1` (judge
+  # score, latency) before changing this. "low" effort keeps p50 latency low
+  # without hurting the judge score.
+  @model "gpt-6-luna"
+  @reasoning_effort "low"
+  # Follow-up suggestions run after the answer, on the user's request path.
+  @suggestions_model "gpt-6-luna"
+  @suggestions_reasoning_effort "none"
   @similarity_threshold 0.5
 
-  @doc """
-  Generates an Academy Q&A response using local database and OpenAI.
+  # Earlier chat messages sent with the answer prompt.
+  @history_messages 6
+  # Follow-up rewriting: a small fast model, only the last turns, long answers cut.
+  @rewrite_model "gpt-6-luna"
+  @rewrite_history_messages 4
+  @rewrite_message_chars 600
+  @max_search_query_chars 300
 
-  This is the new implementation that uses local academy articles instead of the AI server.
-  Includes chat history, source tracking, and validated suggestions.
+  # Retrieve wide, rerank, keep top_k for the prompt.
+  @retrieval_top_k 20
+  @prompt_top_k 10
+
+  # Hard cap on returned chunks; the GraphQL API rejects larger topK values.
+  @max_top_k 50
+  # Long pages (sansheets function lists, metric pages) otherwise fill every slot.
+  @max_chunks_per_article 2
+
+  # Runs synchronously in the sendChatMessage mutation; don't retry a
+  # best-effort rerank on the user's request path.
+  @rerank_max_retries 0
+
+  @doc """
+  Generates an Academy Q&A response for a message in the chat `chat_id`,
+  using the chat's earlier messages as history. See `answer/2`.
 
   Returns both the answer text, sources, and suggestions.
   """
@@ -31,15 +57,66 @@ defmodule Sanbase.AI.AcademyAIService do
         user_id \\ nil,
         include_suggestions \\ true
       ) do
-    session_id = Tracing.generate_session_id(chat_id, user_id)
-    chat_history = if chat_id, do: build_chat_history(chat_id), else: []
+    chat_history = if chat_id, do: build_chat_history(chat_id, question), else: []
 
-    with {:ok, chunks} <- Academy.search_chunks(question, 10),
+    answer(question,
+      chat_history: chat_history,
+      user_id: user_id,
+      session_id: Tracing.generate_session_id(chat_id, user_id),
+      include_suggestions: include_suggestions
+    )
+  end
+
+  @doc """
+  Answer `question` from the Academy: search, then an LLM answer with inline
+  citations, then optional follow-up suggestions.
+
+  A follow-up question ("how do I set it up?") is first rewritten into a
+  standalone search query using the history; the answer prompt gets the
+  original question, the rewritten query as its interpretation, and the history.
+
+  Options:
+    * `:chat_history` - earlier messages, oldest first, as `%{role, content}`
+      maps, without the current question (default `[]`)
+    * `:include_suggestions` - generate follow-up suggestions (default true)
+    * `:rewrite_followups` - rewrite follow-ups into standalone search queries
+      (default true; false searches the raw question, for A/B evals)
+    * `:model` - answer model (default `#{@model}`)
+    * `:reasoning_effort` - reasoning effort of the answer model (default
+      `#{inspect(@reasoning_effort)}`; nil sends none, i.e. the model's default)
+    * `:search_opts` - passed to `semantic_search/2`
+    * `:user_id`, `:session_id` - Langfuse tracing
+    * `:tracing_environment` - Langfuse environment of the trace (default
+      `Sanbase.OpenAI.Tracing.environment/0`; evals pass "eval")
+
+  Returns `{:ok, %{answer, sources, suggestions, search_query}}`.
+  """
+  @spec answer(String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def answer(question, opts \\ []) do
+    chat_history = Keyword.get(opts, :chat_history, [])
+    model = Keyword.get(opts, :model, @model)
+
+    trace =
+      Tracing.start_trace(question,
+        user_id: Keyword.get(opts, :user_id),
+        session_id: Keyword.get(opts, :session_id),
+        environment: Keyword.get(opts, :tracing_environment)
+      )
+
+    history_for_search =
+      if Keyword.get(opts, :rewrite_followups, true), do: chat_history, else: []
+
+    with {:ok, search_query} <- search_query(question, history_for_search, trace),
+         {:ok, reranked_chunks} <-
+           semantic_search(search_query, Keyword.get(opts, :search_opts, [])),
          {:ok, answer, sources} <-
-           generate_answer(question, chunks, chat_history, user_id, session_id) do
+           generate_answer(question, search_query, reranked_chunks, chat_history, trace,
+             model: model,
+             reasoning_effort: Keyword.get(opts, :reasoning_effort, @reasoning_effort)
+           ) do
       suggestions =
-        if include_suggestions and answer != @dont_know_message do
-          case generate_suggestions(question, answer, sources, user_id, session_id) do
+        if Keyword.get(opts, :include_suggestions, true) and answer != @dont_know_message do
+          case generate_suggestions(question, answer, sources, trace) do
             {:ok, suggestions} ->
               # Filter out suggestions longer than 255 characters
               Enum.filter(suggestions, fn s -> String.length(s) <= 255 end)
@@ -51,13 +128,146 @@ defmodule Sanbase.AI.AcademyAIService do
           []
         end
 
-      {:ok, %{answer: answer, sources: sources, suggestions: suggestions}}
+      Tracing.finish_trace(trace, answer, %{
+        "search_query" => search_query,
+        "chunks_count" => length(reranked_chunks),
+        "sources_count" => length(sources),
+        "suggestions" => suggestions,
+        "dont_know" => answer == @dont_know_message,
+        "status" => "ok"
+      })
+
+      {:ok,
+       %{answer: answer, sources: sources, suggestions: suggestions, search_query: search_query}}
     else
       {:error, reason} ->
         Logger.error("Local Academy AI request failed: #{inspect(reason)}")
+
+        Tracing.finish_trace(trace, nil, %{"status" => "error", "error" => inspect(reason)})
+
         {:error, "Failed to generate Academy response"}
     end
   end
+
+  @doc "The message returned when the Academy does not cover a question."
+  @spec dont_know_message() :: String.t()
+  def dont_know_message(), do: @dont_know_message
+
+  # Without history the question is the search query. With history, a short LLM
+  # call resolves references to earlier turns. On failure the raw question is
+  # searched, as before.
+  defp search_query(question, [], _trace), do: {:ok, question}
+
+  defp search_query(question, chat_history, trace) do
+    prompt = build_rewrite_prompt(question, chat_history)
+
+    tracing_opts =
+      trace
+      |> Tracing.generation_opts("academy.qa.rewrite", @rewrite_model)
+      |> Map.put(:reasoning_effort, "none")
+
+    case Question.ask(prompt, tracing_opts) do
+      {:ok, rewritten} ->
+        case rewritten |> String.trim() |> String.trim("\"") do
+          "" -> {:ok, question}
+          query -> {:ok, String.slice(query, 0, @max_search_query_chars)}
+        end
+
+      {:error, reason} ->
+        Logger.warning("Academy follow-up rewrite failed: #{inspect(reason)}")
+        {:ok, question}
+    end
+  end
+
+  defp build_rewrite_prompt(question, chat_history) do
+    history =
+      chat_history
+      |> Enum.take(-@rewrite_history_messages)
+      |> Enum.map_join("\n", fn msg ->
+        "#{String.capitalize(msg.role)}: #{String.slice(msg.content, 0, @rewrite_message_chars)}"
+      end)
+
+    """
+    Rewrite the user's latest question as one standalone search query for the Santiment \
+    Academy documentation. Use the conversation only to fill in what the latest question \
+    leaves implicit, such as what "it", "that metric" or "the plan" refers to. Keep the \
+    user's own terms. If the latest question is already standalone, return it unchanged. \
+    Reply with the query only, no quotes or explanation.
+
+    Conversation:
+    #{history}
+
+    Latest question: #{question}
+    """
+  end
+
+  @doc """
+  Run the Academy semantic search pipeline (vector retrieval + rerank) WITHOUT
+  the LLM synthesis step.
+
+  This is the retrieval half of `generate_local_response/4`, exposed on its own
+  so callers that want to run their own LLM (e.g. the AI server) can reuse
+  Santiment's Academy index and reranking instead of reproducing the pipeline.
+
+  Returns the reranked chunks ordered by relevance. Each chunk is a map with
+  keys such as `:title`, `:url`, `:heading`, `:chunk` (the chunk text) and
+  `:similarity`.
+
+  ## Options
+
+    * `:top_k` - number of chunks to return after reranking (default: #{@prompt_top_k})
+    * `:retrieval_top_k` - number of candidate chunks pulled from the vector
+      store before reranking. Coerced up to at least `:top_k` (default: #{@retrieval_top_k})
+    * `:max_chunks_per_article` - at most this many chunks per article are
+      returned while other articles can fill the slots; `nil` disables the cap
+      (default: #{@max_chunks_per_article})
+    * `:reranker` - reranker module override (used by the eval)
+
+  `:top_k` is clamped to 1..#{@max_top_k}.
+  """
+  @spec semantic_search(String.t(), keyword()) :: {:ok, list(map())} | {:error, term()}
+  def semantic_search(question, opts \\ []) when is_binary(question) do
+    top_k = opts |> Keyword.get(:top_k, @prompt_top_k) |> clamp(1, @max_top_k)
+    retrieval_top_k = max(Keyword.get(opts, :retrieval_top_k, @retrieval_top_k), top_k)
+    per_article = Keyword.get(opts, :max_chunks_per_article, @max_chunks_per_article)
+
+    rerank_opts =
+      [top_n: retrieval_top_k, max_retries: @rerank_max_retries]
+      |> Keyword.merge(Keyword.take(opts, [:reranker]))
+
+    with {:ok, chunks} <- Academy.search_chunks(question, retrieval_top_k) do
+      reranked_chunks =
+        question
+        |> Knowledge.rerank_entries(chunks, :academy, rerank_opts)
+        |> cap_per_article(per_article)
+        |> Enum.take(top_k)
+
+      {:ok, reranked_chunks}
+    end
+  end
+
+  # Keep reranked order but let at most `limit` chunks of one article through
+  # before other articles; the overflow is appended so small result sets are
+  # still filled.
+  defp cap_per_article(chunks, nil), do: chunks
+
+  defp cap_per_article(chunks, limit) when is_integer(limit) and limit > 0 do
+    {kept, overflow, _counts} =
+      Enum.reduce(chunks, {[], [], %{}}, fn chunk, {kept, overflow, counts} ->
+        count = Map.get(counts, chunk.article_id, 0)
+
+        if count < limit do
+          {[chunk | kept], overflow, Map.put(counts, chunk.article_id, count + 1)}
+        else
+          {kept, [chunk | overflow], counts}
+        end
+      end)
+
+    Enum.reverse(kept) ++ Enum.reverse(overflow)
+  end
+
+  defp clamp(value, min, max) when is_integer(value), do: value |> max(min) |> min(max)
+  defp clamp(_value, min, _max), do: min
 
   @doc """
   Search across Academy and FAQ entries and return a combined list of
@@ -119,58 +329,39 @@ defmodule Sanbase.AI.AcademyAIService do
   end
 
   @doc """
-  Get autocomplete question suggestions for Academy Q&A based on a query string.
-
-  Returns a list of suggested questions with their titles.
+  Question suggestions for the Academy search box, matched locally against
+  the stored per-article questions (see `Sanbase.Knowledge.AcademyQuestions`).
   """
-  @spec autocomplete_questions(String.t()) :: {:ok, list()} | {:error, String.t()}
+  @spec autocomplete_questions(String.t()) :: {:ok, [map()]}
   def autocomplete_questions(query) do
-    url = "#{ai_server_url()}/academy/autocomplete-questions"
+    {:ok, Sanbase.Knowledge.AcademyQuestions.suggest(query)}
+  end
 
-    case Req.post(url,
-           json: %{query: query},
-           headers: %{"Content-Type" => "application/json"},
-           receive_timeout: 10_000,
-           connect_options: [timeout: 10_000]
-         ) do
-      {:ok, %Req.Response{status: 200, body: suggestions}} when is_list(suggestions) ->
-        {:ok, suggestions}
+  # The latest messages of the chat, oldest first, without the current question
+  # (the resolver stores it before generating the answer).
+  defp build_chat_history(chat_id, question) do
+    chat_id
+    |> Sanbase.Chat.get_latest_chat_messages(@history_messages + 1)
+    |> Enum.map(&%{role: Atom.to_string(&1.role), content: &1.content})
+    |> drop_current_question(question)
+    |> Enum.take(-@history_messages)
+  end
 
-      {:ok, %Req.Response{status: status}} ->
-        Logger.error("Academy autocomplete API error: status #{status}")
-        {:error, "Autocomplete service unavailable"}
-
-      {:error, error} ->
-        Logger.error("Academy autocomplete request failed: #{inspect(error)}")
-        {:error, "Failed to get question suggestions"}
+  defp drop_current_question(messages, question) do
+    case List.last(messages) do
+      %{role: "user", content: ^question} -> Enum.drop(messages, -1)
+      _ -> messages
     end
   end
 
-  defp build_chat_history(chat_id) do
-    case Sanbase.Chat.get_chat_messages(chat_id, limit: 20) do
-      messages when is_list(messages) ->
-        messages
-        |> Enum.map(fn message ->
-          %{
-            role: Atom.to_string(message.role),
-            content: message.content
-          }
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  defp ai_server_url do
-    System.get_env("AI_SERVER_URL") || "http://aiserver.production.san:31080"
-  end
-
-  defp generate_answer(question, chunks, chat_history, user_id, session_id) do
-    prompt = build_answer_prompt(question, chunks, chat_history)
+  defp generate_answer(question, search_query, chunks, chat_history, trace, model_opts) do
+    prompt = build_answer_prompt(question, search_query, chunks, chat_history)
+    model = Keyword.fetch!(model_opts, :model)
 
     tracing_opts =
-      Tracing.answer_tracing_opts(question, length(chunks), user_id, session_id, @model)
+      trace
+      |> Tracing.generation_opts("academy.qa.answer", model, %{"chunks_count" => length(chunks)})
+      |> maybe_put_reasoning_effort(model_opts[:reasoning_effort])
 
     case Question.ask(prompt, tracing_opts) do
       {:ok, answer} ->
@@ -186,13 +377,23 @@ defmodule Sanbase.AI.AcademyAIService do
     end
   end
 
-  defp build_answer_prompt(question, chunks, chat_history) do
+  defp maybe_put_reasoning_effort(tracing_opts, nil), do: tracing_opts
+
+  defp maybe_put_reasoning_effort(tracing_opts, effort),
+    do: Map.put(tracing_opts, :reasoning_effort, effort)
+
+  defp build_answer_prompt(question, search_query, chunks, chat_history) do
     context = build_context_from_chunks(chunks)
     history_context = build_history_context(chat_history)
     system_prompt = build_academy_system_prompt(context, history_context)
 
-    "#{system_prompt}\n\nQuestion: #{question}"
+    "#{system_prompt}\n\nQuestion: #{question}#{interpretation(question, search_query)}"
   end
+
+  # A terse follow-up ("which metrics") alone makes the answer model reply "DK"
+  # even with relevant sources, so spell out what the rewrite resolved it to.
+  defp interpretation(question, search_query) when search_query == question, do: ""
+  defp interpretation(_question, search_query), do: "\n(Interpreted as: #{search_query})"
 
   defp build_academy_system_prompt(context, history_context) do
     """
@@ -244,7 +445,7 @@ defmodule Sanbase.AI.AcademyAIService do
   defp build_history_context(history) do
     history_text =
       history
-      |> Enum.take(-5)
+      |> Enum.take(-@history_messages)
       |> Enum.map(fn msg ->
         role = String.capitalize(msg.role)
         "#{role}: #{msg.content}"
@@ -304,19 +505,17 @@ defmodule Sanbase.AI.AcademyAIService do
     end)
   end
 
-  defp generate_suggestions(question, answer, sources, user_id, session_id) do
+  defp generate_suggestions(question, answer, sources, trace) do
     tracing_opts =
-      Tracing.suggestions_tracing_opts(question, user_id, session_id, @suggestions_model)
+      trace
+      |> Tracing.generation_opts("academy.qa.suggestions.generate", @suggestions_model)
+      |> Map.put(:reasoning_effort, @suggestions_reasoning_effort)
 
-    with {:ok, trace_id} <- Tracing.create_suggestions_trace(question, answer, tracing_opts),
-         {:ok, raw_suggestions} <-
-           call_suggestions_llm(question, answer, sources, trace_id, tracing_opts),
+    with {:ok, raw_suggestions} <-
+           call_suggestions_llm(question, answer, sources, tracing_opts),
          {validated, validation_details} <- validate_suggestions(raw_suggestions) do
       Tracing.log_validation_event(
-        trace_id,
-        session_id,
-        user_id,
-        question,
+        trace,
         raw_suggestions,
         validated,
         validation_details,
@@ -327,13 +526,12 @@ defmodule Sanbase.AI.AcademyAIService do
     end
   end
 
-  defp call_suggestions_llm(question, answer, sources, trace_id, tracing_opts) do
+  defp call_suggestions_llm(question, answer, sources, tracing_opts) do
     {:ok, broader_chunks} = Academy.search_chunks(question, 5)
 
     prompt = build_suggestions_prompt(question, answer, sources, broader_chunks)
-    tracing_opts_with_trace_id = Map.put(tracing_opts, :trace_id, trace_id)
 
-    case Question.ask(prompt, tracing_opts_with_trace_id) do
+    case Question.ask(prompt, tracing_opts) do
       {:ok, response} ->
         case Jason.decode(response) do
           {:ok, suggestions} when is_list(suggestions) ->

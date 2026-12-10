@@ -144,6 +144,60 @@ defmodule SanbaseWeb.AdminUserAuth do
     {:cont, socket}
   end
 
+  def on_mount(:ensure_user_has_admin_panel_role, _params, _session, socket) do
+    roles = socket.assigns[:current_user_role_names] || []
+
+    if Enum.any?(roles, &String.starts_with?(&1, "Admin Panel")) do
+      {:cont, socket}
+    else
+      socket =
+        socket
+        |> Phoenix.LiveView.put_flash(
+          :error,
+          "You must have an Admin Panel role to access this page."
+        )
+        |> Phoenix.LiveView.redirect(to: ~p"/admin_auth/login")
+
+      {:halt, socket}
+    end
+  end
+
+  def on_mount(:ensure_user_has_admin_panel_editor_role, _params, _session, socket) do
+    # Editor and Owner pass, Viewer does not
+    if SanbaseWeb.AdminEditPermission.can_edit?(socket) do
+      {:cont, socket}
+    else
+      socket =
+        socket
+        |> Phoenix.LiveView.put_flash(
+          :error,
+          "You must have the Admin Panel Editor role to access this page. " <>
+            SanbaseWeb.AdminEditPermission.how_to_get_role(socket.assigns[:current_user])
+        )
+        |> Phoenix.LiveView.redirect(to: ~p"/admin")
+
+      {:halt, socket}
+    end
+  end
+
+  def on_mount(:ensure_user_has_admin_panel_owner_role, _params, _session, socket) do
+    roles = socket.assigns[:current_user_role_names] || []
+
+    if Sanbase.Admin.Permissions.owner?(roles: roles) do
+      {:cont, socket}
+    else
+      socket =
+        socket
+        |> Phoenix.LiveView.put_flash(
+          :error,
+          "You must have the Admin Panel Owner role to access this page."
+        )
+        |> Phoenix.LiveView.redirect(to: ~p"/admin")
+
+      {:halt, socket}
+    end
+  end
+
   def on_mount(:ensure_user_has_metric_registry_role, _params, _session, socket) do
     roles = socket.assigns.current_user_role_names
 
@@ -225,18 +279,6 @@ defmodule SanbaseWeb.AdminUserAuth do
   end
 
   def require_authenticated_user2(conn, _opts) do
-    if conn.assigns[:current_user] do
-      conn
-    else
-      conn
-      |> put_flash(:error, "You must log in to access this page.")
-      |> maybe_store_return_to()
-      |> redirect(to: ~p"/admin_auth/login")
-      |> halt()
-    end
-  end
-
-  def tweets_prediction_authenticated_user(conn, _opts) do
     if conn.assigns[:current_user] do
       conn
     else

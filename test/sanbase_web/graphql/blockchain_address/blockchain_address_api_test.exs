@@ -4,12 +4,10 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
-  alias Sanbase.BlockchainAddress.BlockchainAddressUserPair
-
   setup do
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
-    eth_infrastructure = insert(:infrastructure, code: "ETH")
+    eth_infrastructure = committed_infrastructure("ETH")
 
     %{
       user: user,
@@ -43,44 +41,46 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
   end
 
   test "fetch (create) a non-existing blockchain address", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        blockchain_address(context.conn, %{
-          address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-          infrastructure: "ETH"
-        })
-        |> get_in(["data", "blockchainAddress"])
-
-      assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-      assert result["infrastructure"] == "ETH"
-      assert result["labels"] == []
-      assert result["notes"] == nil
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
+
+    result =
+      blockchain_address(context.conn, %{
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: "ETH"
+      })
+      |> get_in(["data", "blockchainAddress"])
+
+    assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+    assert result["infrastructure"] == "ETH"
+    assert result["labels"] == []
+    assert result["notes"] == nil
   end
 
   test "fetch an existing blockchain address by id", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      address_id =
-        blockchain_address(context.conn, %{
-          address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-          infrastructure: "ETH"
-        })
-        |> get_in(["data", "blockchainAddress", "id"])
-
-      result =
-        blockchain_address(context.conn, %{id: address_id})
-        |> get_in(["data", "blockchainAddress"])
-
-      # The same address if fetched and a new one is not created
-      assert result["id"] == address_id
-
-      assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-      assert result["infrastructure"] == "ETH"
-      assert result["labels"] == []
-      assert result["notes"] == nil
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
+
+    address_id =
+      blockchain_address(context.conn, %{
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: "ETH"
+      })
+      |> get_in(["data", "blockchainAddress", "id"])
+
+    result =
+      blockchain_address(context.conn, %{id: address_id})
+      |> get_in(["data", "blockchainAddress"])
+
+    # The same address if fetched and a new one is not created
+    assert result["id"] == address_id
+
+    assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+    assert result["infrastructure"] == "ETH"
+    assert result["labels"] == []
+    assert result["notes"] == nil
   end
 
   test "fetch an existing blockchain address by address and infrastructure",
@@ -91,91 +91,180 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
         infrastructure: context.eth_infrastructure
       )
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Clickhouse.Label.get_address_labels/2, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        blockchain_address(context.conn, %{
-          address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-          infrastructure: context.eth_infrastructure.code
-        })
-        |> get_in(["data", "blockchainAddress"])
-
-      # The same address if fetched and a new one is not created
-      assert result["id"] == blockchain_address.id
-      assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-      assert result["infrastructure"] == "ETH"
-      assert result["labels"] == []
-      assert result["notes"] == nil
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
     end)
-  end
-
-  test "update a blockchain address user pair", context do
-    blockchain_address =
-      insert(:blockchain_address,
-        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
-        infrastructure: context.eth_infrastructure
-      )
-
-    {:ok, [pair]} =
-      BlockchainAddressUserPair.maybe_create([
-        %{
-          user_id: context.user.id,
-          blockchain_address_id: blockchain_address.id
-        }
-      ])
-
-    notes = "some new notes"
-    labels = ["cex trader", "whale", "eth"]
 
     result =
-      update_blockchain_address_user_pair(context.conn, %{id: pair.id}, notes, labels)
-      |> get_in(["data", "updateBlockchainAddressUserPair"])
+      blockchain_address(context.conn, %{
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: context.eth_infrastructure.code
+      })
+      |> get_in(["data", "blockchainAddress"])
 
-    assert result["id"] == pair.id
-    assert result["notes"] == "some new notes"
-
-    assert result["labels"] == [
-             %{"name" => "cex trader"},
-             %{"name" => "whale"},
-             %{"name" => "eth"}
-           ]
-
-    assert result["blockchainAddress"]["address"] == blockchain_address.address
-    assert result["user"]["id"] |> Sanbase.Math.to_integer() == context.user.id
+    # The same address if fetched and a new one is not created
+    assert result["id"] == blockchain_address.id
+    assert result["address"] == "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+    assert result["infrastructure"] == "ETH"
+    assert result["labels"] == []
+    assert result["notes"] == nil
   end
 
-  @tag capture_log: true
-  test "error updating a non-existining blockchain address user pair", context do
-    result = update_blockchain_address_user_pair(context.conn, %{id: 15_123_123}, "notes", [])
+  test "an address without infrastructure returns an error", context do
+    result =
+      blockchain_address(context.conn, %{address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"})
 
-    %{"errors" => [%{"message" => error_msg}]} = result
-    assert error_msg =~ "Blockchain address pair with 15123123 does not exist"
+    [error] = result["errors"]
+    assert error["message"] =~ "infrastructure"
   end
 
-  describe "add labels to blockchain address" do
-    test "when user does not have username it returns error" do
-      user = insert(:user, username: nil)
-      conn2 = setup_jwt_auth(build_conn(), user)
+  test "a null id falls back to the address and infrastructure", context do
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+      {:ok, %{}}
+    end)
 
-      mutation =
-        add_blockchain_address_labels_mutation(%{address: "0x1", infrastructure: "ETH"}, [
-          "whale",
-          "dex trader"
-        ])
+    result =
+      blockchain_address_raw(
+        context.conn,
+        ~s|{id: null, address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|
+      )
 
-      assert execute_mutation_with_error(conn2, mutation) =~
-               "Username is required for creating custom address labels"
+    refute Map.has_key?(result, "errors")
+    assert result["data"]["blockchainAddress"]["infrastructure"] == "ETH"
+  end
+
+  test "a null infrastructure returns an error", context do
+    result =
+      blockchain_address_raw(
+        context.conn,
+        ~s|{address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: null}|
+      )
+
+    [error] = result["errors"]
+    assert error["message"] =~ "infrastructure"
+  end
+
+  test "a null address returns an error", context do
+    result = blockchain_address_raw(context.conn, ~s|{address: null, infrastructure: "ETH"}|)
+
+    [error] = result["errors"]
+    assert error["message"] =~ "address"
+  end
+
+  test "a whitespace-only address returns an error", context do
+    result = blockchain_address_raw(context.conn, ~s|{address: "   ", infrastructure: "ETH"}|)
+
+    [error] = result["errors"]
+    assert error["message"] =~ "address"
+  end
+
+  test "a null id with no other selector fields returns an error", context do
+    result = blockchain_address_raw(context.conn, "{id: null}")
+
+    [error] = result["errors"]
+    assert error["message"] =~ "infrastructure"
+  end
+
+  describe "looking up an address without its id" do
+    setup do
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ -> {:ok, %{}} end)
+      :ok
     end
 
-    test "when user does have username it returns success", context do
-      mutation =
-        add_blockchain_address_labels_mutation(%{address: "0x1", infrastructure: "ETH"}, [
-          "whale",
-          "dex trader"
-        ])
+    test "does not store a new address", context do
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|,
+          "address infrastructure notes labels { name } commentsCount"
+        )
 
-      assert execute_mutation(context.conn, mutation)
+      assert result["data"]["blockchainAddress"] == %{
+               "address" => "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+               "infrastructure" => "ETH",
+               "notes" => nil,
+               "labels" => [],
+               "commentsCount" => 0
+             }
+
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 0
     end
+
+    test "returns the stored address when it exists", context do
+      insert(:blockchain_address,
+        address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f",
+        infrastructure: context.eth_infrastructure,
+        notes: "stored notes"
+      )
+
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}|,
+          "address notes"
+        )
+
+      assert result["data"]["blockchainAddress"]["notes"] == "stored notes"
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 1
+    end
+
+    test "a whitespace-only address returns an error", context do
+      result =
+        blockchain_address_fields(
+          context.conn,
+          ~s|{address: "   ", infrastructure: "ETH"}|,
+          "address infrastructure"
+        )
+
+      [error] = result["errors"]
+      assert error["message"] =~ "address"
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 0
+    end
+
+    test "stores the address when the id is requested through a fragment", context do
+      query = """
+      {
+        blockchainAddress(selector: {address: "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", infrastructure: "ETH"}){
+          ...AddressFields
+        }
+      }
+      fragment AddressFields on BlockchainAddressDbStored { id address }
+      """
+
+      result = context.conn |> post("/graphql", query_skeleton(query)) |> json_response(200)
+
+      assert is_integer(result["data"]["blockchainAddress"]["id"])
+      assert Sanbase.Repo.aggregate(Sanbase.BlockchainAddress, :count) == 1
+    end
+  end
+
+  defp blockchain_address_fields(conn, selector_str, fields) do
+    query = """
+    {
+      blockchainAddress(selector: #{selector_str}){
+        #{fields}
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", query_skeleton(query))
+    |> json_response(200)
+  end
+
+  defp blockchain_address_raw(conn, selector_str) do
+    query = """
+    {
+      blockchainAddress(selector: #{selector_str}){
+        id
+        infrastructure
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", query_skeleton(query))
+    |> json_response(200)
   end
 
   defp blockchain_address(conn, selector) do
@@ -196,33 +285,6 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
     |> json_response(200)
   end
 
-  defp update_blockchain_address_user_pair(conn, selector, notes, labels) do
-    mutation = """
-    mutation {
-      updateBlockchainAddressUserPair(
-        selector: #{map_to_input_object_str(selector)}
-        notes: "#{notes}"
-        labels: #{string_list_to_string(labels)}
-      ){
-        id
-        notes
-        labels{ name }
-        blockchainAddress{
-          address
-          infrastructure
-        }
-        user{
-          id
-        }
-      }
-    }
-    """
-
-    conn
-    |> post("/graphql", mutation_skeleton(mutation))
-    |> json_response(200)
-  end
-
   defp get_blockchain_address_labels(conn) do
     query = """
     {
@@ -237,16 +299,5 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressApiTest do
     conn
     |> post("/graphql", query_skeleton(query))
     |> json_response(200)
-  end
-
-  defp add_blockchain_address_labels_mutation(selector, labels) do
-    """
-    mutation {
-      addBlockchainAddressLabels(
-        selector: #{map_to_input_object_str(selector)}
-        labels: #{string_list_to_string(labels)}
-      )
-    }
-    """
   end
 end

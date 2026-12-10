@@ -14,6 +14,10 @@ defmodule Sanbase.Clickhouse.TopHolders do
   @eth_table "eth_top_holders_daily"
   @erc20_table "erc20_top_holders_daily"
 
+  # Addresses that should never be returned as top holders.
+  # 0x00000000219ab540356cbb839cbe05303d7705fa is the ETH2 Beacon Deposit Contract
+  @excluded_holder_addresses ["0x00000000219ab540356cbb839cbe05303d7705fa"]
+
   @type percent_of_total_supply :: %{
           datetime: DateTime.t(),
           in_exchanges: number(),
@@ -28,12 +32,6 @@ defmodule Sanbase.Clickhouse.TopHolders do
           value_usd: number(),
           part_of_total: number()
         }
-
-  def realtime_top_holders(slug, opts) do
-    query_struct = realtime_top_holders_query(slug, opts)
-
-    ClickhouseRepo.query_transform(query_struct, &holder_transform_func/1)
-  end
 
   @spec top_holders(String.t(), DateTime.t(), DateTime.t(), Keyword.t()) ::
           {:ok, list(top_holders)} | {:error, String.t()}
@@ -148,93 +146,6 @@ defmodule Sanbase.Clickhouse.TopHolders do
     }
   end
 
-  defp realtime_top_holders_query("ethereum" = slug, opts) do
-    {limit, offset} = opts_to_limit_offset(opts)
-
-    sql = """
-    WITH
-      ( SELECT argMax(balance, dt) FROM eth_balances_realtime total_balance,
-      ( SELECT pow(10, decimals) FROM asset_metadata FINAL where name = {{slug}} LIMIT 1 ) AS decimals,
-      ( SELECT argMax(value, dt)
-        FROM intraday_metrics
-        WHERE #{asset_id_filter(%{slug: slug}, argument_name: "slug")} AND #{metric_id_filter("price_usd", argument_name: "metric")}
-      ) AS price_usd
-
-    SELECT
-      toUnixTimestamp(max(dt)),
-      address,
-      (argMax(balance, dt) / decimals) AS balance2,
-      balance2 * price_usd AS balance_usd,
-      (balance2 / (total_balance / decimals)) AS partOfTotal
-    FROM eth_balances_realtime
-    WHERE
-      addressType = 'normal'
-    GROUP BY address
-    ORDER BY balance2 DESC
-    LIMIT {{limit}} OFFSET {{offset}}
-    """
-
-    params = %{
-      slug: slug,
-      metric: "price_usd",
-      limit: limit,
-      offset: offset
-    }
-
-    Sanbase.Clickhouse.Query.new(sql, params)
-  end
-
-  defp realtime_top_holders_query(slug, opts) do
-    asset_ref_id_filter = fn column, opts ->
-      arg_name = Keyword.fetch!(opts, :argument_name)
-
-      "asset_ref_id = ( SELECT #{column} FROM asset_metadata FINAL WHERE name = {{#{arg_name}}} LIMIT 1 )"
-    end
-
-    sql = """
-    WITH
-      (
-        SELECT argMax(balance, dt)
-        FROM erc20_balances
-        WHERE
-          #{asset_ref_id_filter.("asset_ref_id", argument_name: "slug")} AND
-          addressType = 'total'
-      ) AS total_balance,
-      (
-        SELECT pow(10, decimals)
-        FROM asset_metadata FINAL
-        WHERE name = {{slug}} LIMIT 1
-      ) AS decimals,
-      (
-        SELECT argMax(value, dt)
-        FROM intraday_metrics
-        WHERE
-          #{asset_id_filter(%{slug: slug}, argument_name: "slug")} AND
-          #{metric_id_filter("price_usd", argument_name: "metric")}
-      ) AS price_usd
-
-    SELECT
-      toUnixTimestamp(max(dt)),
-      address,
-      (argMax(balance, dt) / decimals) AS balance2,
-      balance2 * price_usd AS balance_usd,
-      (balance2 / (total_balance / decimals)) AS partOfTotal
-    FROM erc20_balances
-    WHERE
-      #{asset_ref_id_filter.("asset_ref_id", argument_name: "slug")} AND
-      addressType = 'normal'
-    GROUP BY address
-    ORDER BY balance2 DESC
-    LIMIT {{limit}} OFFSET {{offset}}
-    """
-
-    {limit, offset} = opts_to_limit_offset(opts)
-
-    params = %{slug: slug, metric: "price_usd", limit: limit, offset: offset}
-
-    Sanbase.Clickhouse.Query.new(sql, params)
-  end
-
   defp top_holders_query(slug, contract, decimals, from, to, opts) do
     {limit, offset} = opts_to_limit_offset(opts)
 
@@ -246,7 +157,8 @@ defmodule Sanbase.Clickhouse.TopHolders do
       to: DateTime.to_unix(to),
       limit: limit,
       offset: offset,
-      price_usd_metric: "price_usd"
+      price_usd_metric: "price_usd",
+      excluded_addresses: @excluded_holder_addresses
     }
 
     {labels_owners_filter, params} = maybe_add_labels_owners_filter(opts, params)
@@ -272,10 +184,16 @@ defmodule Sanbase.Clickhouse.TopHolders do
     SELECT
       data.dt, data.contract, data.address, data.rank,
       data.value / pow(10, {{decimals}}) AS value,
-      multiIf(totals.valueTotal > 0, data.value / (totals.valueTotal / pow(10, {{decimals}})), 0) AS partOfTotal
+      -- Both data.value and totals.valueTotal are raw (not divided by decimals), so their ratio
+      -- is already the part of total. The qualified data.value refers to the raw column, not to
+      -- the `value` alias above.
+      multiIf(totals.valueTotal > 0, data.value / totals.valueTotal, 0) AS partOfTotal
     FROM data
     LEFT JOIN totals ON data.dt = totals.dt
-    WHERE data.rank > 0 AND data.address NOT IN ('TOTAL', 'freeze')
+    WHERE
+      data.rank > 0
+      AND data.address NOT IN ('TOTAL', 'freeze')
+      AND data.address NOT IN ({{excluded_addresses}})
     """
 
     # Order the data by value in descending order and select one row per address

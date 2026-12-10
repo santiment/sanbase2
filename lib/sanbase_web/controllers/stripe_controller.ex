@@ -17,7 +17,18 @@ defmodule SanbaseWeb.StripeController do
             StripeEvent.handle_event_async(stripe_event)
             success_response(conn)
 
-          {:error, _} ->
+          {:error, changeset} ->
+            # Stripe retries the event, but until one attempt is stored it is not processed
+            errors = Sanbase.Utils.ErrorHandling.changeset_errors(changeset)
+            Logger.error("Failed to store Stripe event #{stripe_event["id"]}: #{inspect(errors)}")
+
+            Sentry.capture_message("Failed to store Stripe webhook event",
+              level: :error,
+              fingerprint: ["stripe_webhook", "store_failed"],
+              tags: %{stripe_event_type: stripe_event["type"]},
+              extra: %{stripe_event_id: stripe_event["id"], errors: inspect(errors)}
+            )
+
             error_response(conn)
         end
 

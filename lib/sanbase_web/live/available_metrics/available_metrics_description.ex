@@ -50,6 +50,26 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     """
   end
 
+  def get_popover_text(%{key: "Category"} = assigns) do
+    ~H"""
+    <pre>
+    The top-level organizational category of the metric from the metric
+    registry categorization (for example Market, Social, On-chain).
+    A metric can belong to more than one category.
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Group"} = assigns) do
+    ~H"""
+    <pre>
+    The group within a category that the metric belongs to
+    (for example Pricing, Volume, Social dominance).
+    A metric can belong to more than one group.
+    </pre>
+    """
+  end
+
   def get_popover_text(%{key: "Human Readable Name"} = assigns) do
     ~H"""
     <pre>
@@ -463,6 +483,19 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     <pre>
     One of: none, all, stage, prod.
     Controls on which deployment environment the metric is visible.
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Version Scope"} = assigns) do
+    ~H"""
+    <pre>
+    One of: global, github, social.
+    Decides the names of the metric's versions and who can access them.
+    A scope has its own version names - "2.0" is modern:v1 in both the social and
+    the github scope, but a different computation. The global scope is for the rest
+    of the metrics, and every scope also sees the global versions.
+    Which plans can use each version is set on the Metric versions admin page.
     </pre>
     """
   end

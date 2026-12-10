@@ -13,6 +13,8 @@ defmodule Sanbase.Cache.RehydratingCache do
   """
   use GenServer
 
+  alias Sanbase.Cache.RehydratingCache.Entry
+  alias Sanbase.Cache.RehydratingCache.Progress
   alias Sanbase.Cache.RehydratingCache.Store
 
   require Logger
@@ -22,9 +24,25 @@ defmodule Sanbase.Cache.RehydratingCache do
 
   def name(), do: @name
 
-  @run_interval 20_000
-  @purge_timeout_interval 30_000
-  @function_runtime_timeout 5 * 1000 * 60
+  @run_interval :timer.seconds(20)
+  @purge_timeout_interval :timer.seconds(30)
+  @function_runtime_timeout :timer.minutes(5)
+  @stats_log_interval :timer.minutes(1)
+
+  # Upper bound on the exponential retry backoff after an `{:error, _}`. `:nocache`
+  # (partial) results are NOT backed off - they re-evaluate until a clean success.
+  @max_retry_backoff_ms :timer.minutes(5)
+
+  # Registered closures refresh forever, so an unread key would query upstreams for good.
+  # Unread for `@unused_key_pause_ms` pauses the refresh (a later `get` resumes it);
+  # unread for `@unused_key_drop_ms` forgets it (a `get` re-registers it). The pause
+  # threshold is >= the longest refresh cadence a caller uses (30-60 min), so a key in
+  # active rotation is never paused between refreshes.
+  @unused_key_pause_ms :timer.hours(1)
+  @unused_key_drop_ms :timer.hours(3)
+
+  # Cap on new tasks per :run tick, against a thundering herd. The overflow stays due.
+  @max_spawns_per_run 250
 
   defguard are_proper_function_arguments(fun, ttl, refresh_time_delta)
            when is_function(fun, 0) and is_integer(ttl) and ttl > 0 and
@@ -42,13 +60,25 @@ defmodule Sanbase.Cache.RehydratingCache do
     initial_state = %{
       init_time: Timex.now(),
       task_supervisor: Keyword.fetch!(opts, :task_supervisor),
-      functions: %{},
-      progress: %{},
-      fails: %{},
+      # Configurable so tests can drive the behavior without the production timings.
+      run_interval: Keyword.get(opts, :run_interval, @run_interval),
+      function_runtime_timeout:
+        Keyword.get(opts, :function_runtime_timeout, @function_runtime_timeout),
+      unused_key_pause_ms: Keyword.get(opts, :unused_key_pause_ms, @unused_key_pause_ms),
+      unused_key_drop_ms: Keyword.get(opts, :unused_key_drop_ms, @unused_key_drop_ms),
+      max_spawns_per_run: Keyword.get(opts, :max_spawns_per_run, @max_spawns_per_run),
+      # A 0-arity function returning unix seconds. Tests pass a fake clock to move
+      # time forward without sleeping.
+      clock: Keyword.get(opts, :clock, fn -> System.system_time(:second) end),
+      # `key => Entry.t` - all per-key state. See `Sanbase.Cache.RehydratingCache.Entry`.
+      entries: %{},
+      # `key => [{from, deadline}]` - callers parked on a first computation. Transient,
+      # so kept out of the per-key entries.
       waiting: %{}
     }
 
     Process.send_after(self(), :purge_timeouts, @purge_timeout_interval)
+    Process.send_after(self(), :log_stats, @stats_log_interval)
     {:ok, initial_state, {:continue, :initialize}}
   end
 
@@ -92,22 +122,33 @@ defmodule Sanbase.Cache.RehydratingCache do
   def get(key, timeout \\ 30_000, opts \\ []) when is_integer(timeout) and timeout > 0 do
     case Store.get(@store_name, key) do
       nil ->
+        # Miss goes through the GenServer, which records the access itself.
         GenServer.call(@name, {:get, key, timeout}, timeout)
         |> handle_get_response(opts)
 
       {:ok, value} ->
+        # Served from ETS without touching the GenServer, so tell it the key is still
+        # read - otherwise its refresh gets paused.
+        touch(key)
         {:ok, value}
 
       {:nocache, {:ok, _value}} = value ->
+        touch(key)
         handle_get_response(value, opts)
 
       data ->
+        touch(key)
         data
     end
   catch
     :exit, {:timeout, _} ->
       {:error, :timeout}
   end
+
+  # A cast, not a call, so ETS-hit reads never block on the GenServer. Cast volume is low
+  # because `get/3` is only called by the GraphQL resolver, itself behind request caching;
+  # for a high-QPS caller, move `last_access` to a writable ETS table.
+  defp touch(key), do: GenServer.cast(@name, {:touch, key})
 
   defp handle_get_response(data, opts) do
     case data do
@@ -133,42 +174,27 @@ defmodule Sanbase.Cache.RehydratingCache do
   end
 
   def handle_call({:get, key, timeout}, from, state) do
-    # There a few different cases that need to be handled
-    # 1. The value is present in the store - serve it
-    # 2. Computation is in progress - add the caller to the wait list
-    # 3. Computation is not in progress but the function is registered -
-    #    re-register the function and add the caller to the wait list
-    # 4. None of the above - the key has not been registered
-    tuple = %{
-      value: Store.get(@store_name, key),
-      progress: Map.get(state.progress, key),
-      function: Map.get(state.functions, key)
-    }
+    state = put_last_access(state, key)
+    # 1. Value in the store - serve it
+    # 2. Computation running (or failed and retrying) - park the caller
+    # 3. Registered but idle, no stored value - start a computation, park the caller
+    # 4. None of the above - the key is not registered
+    tuple = %{value: Store.get(@store_name, key), entry: Map.get(state.entries, key)}
 
     case tuple do
       %{value: value} when not is_nil(value) ->
         {:reply, value, state}
 
-      %{progress: {:in_progress, _task_pid, _started_time_tuple}} ->
-        # If the value is still computing the response will be sent
-        # once the value is computed. This will be reached only on the first
-        # computation. For subsequent calls with :in_progress progress, the
-        # stored value will be available and the previous case will be matched
+      %{entry: %Entry{progress: %Progress{status: status}}} when status in [:running, :failed] ->
+        # :running delivers when the task finishes, :failed restarts on the next run.
         new_state = do_fill_waiting_list(state, key, from, timeout)
         {:noreply, new_state}
 
-      %{progress: :failed} ->
-        # If progress :failed it will get started on the next run
-        new_state = do_fill_waiting_list(state, key, from, timeout)
-        {:noreply, new_state}
-
-      %{function: fun_map} when is_map(fun_map) ->
-        # Reaching here is unexpected. If we reached here the function is
-        # registered but for some reason it has not started executing because
-        # there's no stored value and no progress
+      %{entry: %Entry{} = entry} ->
+        # Idle and nothing stored yet - compute now instead of waiting for the tick.
         new_state =
           state
-          |> do_register_function(fun_map)
+          |> restart_entry(entry)
           |> do_fill_waiting_list(key, from, timeout)
 
         {:noreply, new_state}
@@ -178,15 +204,19 @@ defmodule Sanbase.Cache.RehydratingCache do
     end
   end
 
-  def handle_call({:register_function, %{key: key} = fun_map}, _from, state) do
-    case Map.has_key?(state.functions, key) do
+  def handle_call({:register_function, %{key: key} = registration}, _from, state) do
+    case Map.has_key?(state.entries, key) do
       true ->
         {:reply, {:error, :already_registered}, state}
 
       false ->
-        new_state = do_register_function(state, fun_map)
+        new_state = do_register_function(state, registration)
         {:reply, :ok, new_state}
     end
+  end
+
+  def handle_cast({:touch, key}, state) do
+    {:noreply, put_last_access(state, key)}
   end
 
   def handle_info(:run, state) do
@@ -194,15 +224,46 @@ defmodule Sanbase.Cache.RehydratingCache do
     {:noreply, new_state}
   end
 
-  def handle_info({:store_result, fun_map, data}, state) do
-    now_unix = Timex.now() |> DateTime.to_unix()
+  def handle_info({:store_result, key, task_pid, data}, state) do
+    case Map.get(state.entries, key) do
+      # The entry was dropped while the task was running - discard the result.
+      nil ->
+        {:noreply, state}
 
-    store_result_handle_info(data, state, fun_map, now_unix)
+      %Entry{progress: %Progress{status: :running, pid: ^task_pid}} = entry ->
+        store_result_handle_info(data, state, key, entry, now_unix(state))
+
+      # Not the tracked task (e.g. one killed as stuck that sent its result just
+      # before the kill, and was replaced). Applying it would mark the entry as no
+      # longer running while the tracked task still is, and nothing would watch
+      # that task any more. The tracked task's own result updates the entry.
+      _entry ->
+        {:noreply, state}
+    end
   end
 
   def handle_info(:purge_timeouts, state) do
     new_state = do_purge_timeouts(state)
     {:noreply, new_state}
+  end
+
+  def handle_info(:log_stats, state) do
+    paused =
+      Enum.count(state.entries, fn {_key, entry} ->
+        match?(%Entry{progress: %Progress{status: :paused}}, entry)
+      end)
+
+    backoff =
+      Enum.count(state.entries, fn {_key, entry} -> entry.backoff_count > 0 end)
+
+    Logger.info(
+      "[Rehydrating Cache] registered_functions=#{map_size(state.entries)} " <>
+        "paused_keys=#{paused} waiting_keys=#{map_size(state.waiting)} " <>
+        "backoff_keys=#{backoff}"
+    )
+
+    Process.send_after(self(), :log_stats, @stats_log_interval)
+    {:noreply, state}
   end
 
   def handle_info({ref, _}, state) when is_reference(ref) do
@@ -213,22 +274,27 @@ defmodule Sanbase.Cache.RehydratingCache do
     {:noreply, state}
   end
 
-  def handle_info({:DOWN, _ref, _, pid, reason}, state) do
-    %{progress: progress, fails: fails} = state
+  def handle_info({:DOWN, _ref, _, pid, _reason}, state) do
+    %{entries: entries, waiting: waiting} = state
+
+    running_key =
+      Enum.find_value(entries, fn {k, entry} ->
+        match?(%Entry{progress: %Progress{status: :running, pid: ^pid}}, entry) && k
+      end)
 
     new_state =
-      case Enum.find(progress, fn {_k, v} -> match?({:in_progress, ^pid, _}, v) end) do
-        {k, _v} ->
-          new_progress = Map.update!(progress, k, fn _ -> :failed end)
-
-          # Store the number of fails and the last reason for the fail
-          new_fails =
-            Map.update(fails, k, {1, reason}, fn {count, _last_reason} -> {count + 1, reason} end)
-
-          %{state | progress: new_progress, fails: new_fails}
-
+      case running_key do
         nil ->
           state
+
+        key ->
+          new_entries = update_progress(entries, key, Progress.failed())
+
+          # Free the parked callers with an error instead of blocking them until their
+          # own timeout.
+          new_waiting = pop_and_reply(waiting, key, {:error, :computation_failed})
+
+          %{state | entries: new_entries, waiting: new_waiting}
       end
 
     {:noreply, new_state}
@@ -241,23 +307,31 @@ defmodule Sanbase.Cache.RehydratingCache do
 
   # Private functions
 
-  defp do_register_function(state, fun_map) do
-    %{key: key} = fun_map
+  # Build an entry from a registration and start its first computation.
+  defp do_register_function(state, registration) do
+    %{key: key, function: function} = registration
+    now_unix = now_unix(state)
+    %{pid: pid} = run_function(self(), key, function, state.task_supervisor)
 
-    fun_map =
-      fun_map
-      |> Map.merge(%{
-        registered_at: Timex.now(),
-        refresh_count: 0,
-        nocache_refresh_count: 0
-      })
+    entry = %Entry{
+      function: function,
+      key: key,
+      ttl: registration.ttl,
+      refresh_time_delta: registration.refresh_time_delta,
+      description: registration.description,
+      progress: Progress.running(pid, now_unix),
+      last_access_unix: now_unix
+    }
 
-    %{pid: pid} = run_function(self(), fun_map, state.task_supervisor)
-    now = Timex.now()
-    new_progress = Map.put(state.progress, key, {:in_progress, pid, {now, DateTime.to_unix(now)}})
-    new_functions = Map.put(state.functions, key, fun_map)
+    %{state | entries: Map.put(state.entries, key, entry)}
+  end
 
-    %{state | functions: new_functions, progress: new_progress}
+  # Compute for an idle entry, refreshing its read time so it is not paused again.
+  defp restart_entry(state, entry) do
+    now_unix = now_unix(state)
+    %{pid: pid} = run_function(self(), entry.key, entry.function, state.task_supervisor)
+    entry = %{entry | progress: Progress.running(pid, now_unix), last_access_unix: now_unix}
+    %{state | entries: Map.put(state.entries, entry.key, entry)}
   end
 
   defp do_purge_timeouts(state) do
@@ -266,8 +340,7 @@ defmodule Sanbase.Cache.RehydratingCache do
 
     new_waiting =
       Enum.reduce(waiting, %{}, fn {key, waiting_for_key}, acc ->
-        # Remove from the waiting list all timed out records. These are the `call`s
-        # that are no longer waiting for response.
+        # Drop the timed out records - those `call`s no longer wait for a response.
         still_waiting_for_key =
           waiting_for_key
           |> Enum.filter(fn {_from, send_before} ->
@@ -284,68 +357,168 @@ defmodule Sanbase.Cache.RehydratingCache do
     %{state | waiting: new_waiting}
   end
 
-  defp run_function_get_updated_progress(state, key, fun_map) do
-    %{progress: progress, task_supervisor: task_supervisor, now_unix: now_unix} = state
-    now_dt = DateTime.from_unix!(now_unix)
-
-    %{pid: pid} = run_function(self(), fun_map, task_supervisor)
-    # Put both the datetime and unix timestamp in the progress map. The unix is used
-    # in checks and guards as it is plain number comparisons. The DateTime is used
-    # when inspecting the state during runtime to debug/observe.
-    Map.put(progress, key, {:in_progress, pid, {now_dt, now_unix}})
+  # Spawn a computation and return its :running progress (do_run writes it back).
+  defp spawn_and_track(state, entry) do
+    %{pid: pid} = run_function(self(), entry.key, entry.function, state.task_supervisor)
+    Progress.running(pid, state.now_unix)
   end
 
-  defp handle_in_progress_function_run(state, pid, key, fun_map, started_unix) do
-    case Process.alive?(pid) do
-      false ->
-        # If the process is dead but for some reason the progress is not
-        # changed to some timestamp or to :failed, we rerun it
-        run_function_get_updated_progress(state, key, fun_map)
-
-      true ->
-        if state.now_unix - started_unix > @function_runtime_timeout do
-          # Process computing the function is alive but it is taking
-          # too long, maybe something is stuck. Restart the computation
-          Process.exit(pid, :kill)
-          run_function_get_updated_progress(state, key, fun_map)
-        else
-          state.progress
-        end
+  # Update only the progress. No-op if the key is gone.
+  defp update_progress(entries, key, progress) do
+    case Map.get(entries, key) do
+      nil -> entries
+      entry -> Map.put(entries, key, %{entry | progress: progress})
     end
   end
 
-  # Walk over the functions and re-evaluate the ones that have to be re-evaluated
+  # Re-evaluate the due entries, threading each next progress into a fresh accumulator.
+  # Also collects the keys to forget and caps the tasks a single tick spawns.
   defp do_run(state) do
-    now = Timex.now()
-    now_unix = now |> DateTime.to_unix()
+    now_unix = now_unix(state)
     state = Map.put(state, :now_unix, now_unix)
 
-    new_progress =
-      Enum.reduce(state.functions, %{}, fn {key, fun_map}, acc ->
-        case Map.get(state.progress, key, now_unix) do
-          :failed ->
-            # Task execution failed, retry immediatelly
-            _progress = run_function_get_updated_progress(state, key, fun_map)
+    {new_entries, drop_keys, _spawns} =
+      Enum.reduce(state.entries, {%{}, [], 0}, fn {key, entry}, {entries_acc, drop_acc, spawns} ->
+        cond do
+          droppable_entry?(entry, now_unix, state.unused_key_drop_ms) ->
+            {entries_acc, [key | drop_acc], spawns}
 
-          run_after_unix when is_integer(run_after_unix) and now_unix >= run_after_unix ->
-            # It is time to execute the function again
-            _progress = run_function_get_updated_progress(state, key, fun_map)
-
-          {:in_progress, pid, {_started_datetime, started_unix}} ->
-            handle_in_progress_function_run(state, pid, key, fun_map, started_unix)
-
-          nil ->
-            # No recorded progress. Should not happend.
-            _progress = run_function_get_updated_progress(state, key, fun_map)
-
-          run_after_unix when is_integer(run_after_unix) and now_unix < run_after_unix ->
-            # It's still not time to reevaluate the function again
-            Map.put(acc, key, run_after_unix)
+          true ->
+            {progress, spawned?} = next_progress(state, entry, spawns)
+            spawns = if spawned?, do: spawns + 1, else: spawns
+            {Map.put(entries_acc, key, %{entry | progress: progress}), drop_acc, spawns}
         end
       end)
 
-    Process.send_after(self(), :run, @run_interval)
-    %{state | progress: new_progress}
+    state = drop_unused_keys(state, drop_keys)
+    Process.send_after(self(), :run, state.run_interval)
+    %{state | entries: new_entries}
+  end
+
+  # `{next_progress, spawned?}`. `spawned?` is true only for a fresh task, so the caller
+  # can enforce the per-tick cap.
+  defp next_progress(state, entry, spawns) do
+    now_unix = state.now_unix
+
+    case entry.progress do
+      %Progress{status: :running} = progress ->
+        handle_running(state, entry, progress, spawns)
+
+      %Progress{status: :failed} ->
+        # Task execution failed, retry (subject to pause/cap).
+        maybe_spawn(state, entry, spawns)
+
+      %Progress{status: :paused} = progress ->
+        # Unread - paused until a read resumes it or it ages out and is dropped.
+        {progress, false}
+
+      %Progress{status: :scheduled, run_after_unix: run_after_unix}
+      when now_unix >= run_after_unix ->
+        # It is time to execute the function again (subject to pause/cap).
+        maybe_spawn(state, entry, spawns)
+
+      %Progress{status: :scheduled} = progress ->
+        # It's still not time to reevaluate the function again.
+        {progress, false}
+    end
+  end
+
+  # `{next_progress, spawned?}` for a :running entry. A stuck task restarts under the same
+  # gating as any spawn, so a wave of them cannot burst past it. It is killed even when
+  # the restart is deferred, so it never leaks.
+  #
+  # A task that is dead but still marked :running is not restarted: it sent its
+  # :store_result (or crashed, and the monitor sends a :DOWN) before dying, and that
+  # message is still in the mailbox behind this tick. Restarting it would run the
+  # function twice. Should neither message ever arrive, the runtime timeout below
+  # restarts it.
+  defp handle_running(
+         state,
+         entry,
+         %Progress{pid: pid, started_unix: started_unix} = progress,
+         spawns
+       ) do
+    if elapsed_ms(started_unix, state.now_unix) > state.function_runtime_timeout do
+      # Taking too long - kill it (a no-op if it is already dead), then restart
+      # subject to gating.
+      Process.exit(pid, :kill)
+      maybe_spawn(state, entry, spawns)
+    else
+      # Running within the runtime budget, or finished with its result still in
+      # the mailbox - keep the progress as is.
+      {progress, false}
+    end
+  end
+
+  defp maybe_spawn(state, entry, spawns) do
+    now_unix = state.now_unix
+
+    cond do
+      unused_entry?(entry, now_unix, state.unused_key_pause_ms) ->
+        # Not read recently - pause. A distinct :paused status (rather than a future
+        # timestamp) lets a later read resume the key as immediately due, instead of
+        # serving a stale value for a whole refresh window.
+        {Progress.paused(), false}
+
+      spawns >= state.max_spawns_per_run ->
+        # Spawn budget for this tick is spent; stay due and run on a later one.
+        {Progress.scheduled(now_unix), false}
+
+      true ->
+        {spawn_and_track(state, entry), true}
+    end
+  end
+
+  # Dropped once unread for `unused_key_drop_ms`, never mid-flight. A later `get`
+  # re-registers the closure.
+  defp droppable_entry?(entry, now_unix, drop_ms) do
+    not match?(%Progress{status: :running}, entry.progress) and
+      entry_unread_ms(entry, now_unix) > drop_ms
+  end
+
+  defp unused_entry?(entry, now_unix, pause_ms) do
+    entry_unread_ms(entry, now_unix) > pause_ms
+  end
+
+  # Milliseconds since the entry was last read.
+  defp entry_unread_ms(entry, now_unix), do: elapsed_ms(entry.last_access_unix, now_unix)
+
+  # The single time source for the second-granularity domain, so every "now" compares.
+  # Unix seconds from the configured clock (the system clock unless a test sets one)
+  defp now_unix(state), do: state.clock.()
+
+  # The cache's time domain is unix seconds, the interval attributes are ms.
+  defp elapsed_ms(from_unix, now_unix), do: (now_unix - from_unix) * 1000
+
+  defp drop_unused_keys(state, []), do: state
+
+  defp drop_unused_keys(state, keys) do
+    # Evict the stored values too: otherwise `get/3` serves the dropped key until its TTL,
+    # never falls through to :not_registered, and the caller never re-registers.
+    Enum.each(keys, &Store.delete(@store_name, &1))
+
+    %{state | entries: Map.drop(state.entries, keys)}
+  end
+
+  # A no-op for keys with no entry (unregistered, or dropped since the read hit the
+  # store), so no orphan is created. A read also resumes a paused key as immediately due.
+  defp put_last_access(state, key) do
+    case Map.get(state.entries, key) do
+      nil ->
+        state
+
+      entry ->
+        now_unix = now_unix(state)
+        entry = %{entry | last_access_unix: now_unix}
+
+        entry =
+          case entry.progress do
+            %Progress{status: :paused} -> %{entry | progress: Progress.scheduled(now_unix)}
+            _ -> entry
+          end
+
+        %{state | entries: Map.put(state.entries, key, entry)}
+    end
   end
 
   defp reply_to_waiting([], _), do: :ok
@@ -368,74 +541,97 @@ defmodule Sanbase.Cache.RehydratingCache do
     %{state | waiting: new_waiting}
   end
 
-  defp run_function(pid, fun_map, task_supervisor) do
+  # The delay doubles per consecutive failure from one run interval, capped at
+  # @max_retry_backoff_ms and at the entry's refresh_time_delta, so a broken upstream is
+  # still retried within minutes.
+  defp backoff_progress(entry, now_unix, run_interval) do
+    fail_count = entry.backoff_count + 1
+    # Progress timestamps are second-granularity, so the base is at least 1s.
+    base_seconds = max(div(run_interval, 1000), 1)
+    exponent = min(fail_count - 1, 16)
+
+    max_delay_seconds = min(div(@max_retry_backoff_ms, 1000), entry.refresh_time_delta)
+    delay = min(round(base_seconds * :math.pow(2, exponent)), max_delay_seconds)
+
+    {Progress.scheduled(now_unix + delay), fail_count}
+  end
+
+  # Reply to every caller parked on `key` and drop it from the waiting map.
+  defp pop_and_reply(waiting, key, value) do
+    {reply_to_list, new_waiting} = Map.pop(waiting, key, [])
+    reply_to_waiting(reply_to_list, value)
+    new_waiting
+  end
+
+  defp run_function(pid, key, fun, task_supervisor) do
     Task.Supervisor.async_nolink(task_supervisor, fn ->
-      %{function: fun} = fun_map
       result = fun.()
-      Process.send(pid, {:store_result, fun_map, result}, [])
+      # Report back by key; the handler reads the rest from the entry. The task's
+      # pid lets it ignore a result from a task it no longer tracks.
+      Process.send(pid, {:store_result, key, self(), result}, [])
     end)
   end
 
   ################################################################################
-  ## Split the functionality if the handle_info for the :store_result message
-  ## All of the store_result_handle_info/4 function must return valid handle_info
-  ## results.
-  ##
+  ## Handle a computation result. Each clause replies to the parked callers and returns
+  ## the entry updated for the next run. The entry is always present (a :running key
+  ## can't be dropped).
 
-  defp store_result_handle_info({:error, _}, state, fun_map, now_unix) do
-    # Can be reevaluated immediately
-    new_progress = Map.put(state.progress, fun_map.key, now_unix)
-    {:noreply, %{state | progress: new_progress}}
+  defp store_result_handle_info({:error, _} = error, state, key, entry, now_unix) do
+    # Errors are not stored. Reply so parked callers fail fast, and back off so a broken
+    # upstream is not re-run every tick.
+    new_waiting = pop_and_reply(state.waiting, key, error)
+    {progress, backoff_count} = backoff_progress(entry, now_unix, state.run_interval)
+    new_entry = %{entry | progress: progress, backoff_count: backoff_count}
+
+    {:noreply, %{state | entries: Map.put(state.entries, key, new_entry), waiting: new_waiting}}
   end
 
-  defp store_result_handle_info({:nocache, {:ok, _value}} = result, state, fun_map, now_unix) do
-    # Store the result but let it be reevaluated immediately on the next run.
-    # This is to not calculate a function that always returns :nocache on
-    # every run.
+  defp store_result_handle_info({:nocache, {:ok, _value}} = result, state, key, entry, now_unix) do
+    # Store and serve the partial result, but respect the :nocache tag: re-evaluate every
+    # tick until a clean {:ok, _} lands. Cheap - healthy modules come from the per-module
+    # cache and a failing one is short-circuited by its cooldown marker.
+    new_waiting = pop_and_reply(state.waiting, key, result)
 
-    %{progress: progress, waiting: waiting, functions: functions} = state
-    %{key: key, ttl: ttl} = fun_map
+    new_entry = %{
+      entry
+      | progress: Progress.scheduled(now_unix),
+        # A partial result still delivered value - the error backoff starts fresh.
+        backoff_count: 0
+    }
 
-    {reply_to_list, new_waiting} = Map.pop(waiting, key, [])
-    reply_to_waiting(reply_to_list, result)
+    Store.put(@store_name, key, result, entry.ttl)
 
-    new_fun_map = Map.update(fun_map, :nocache_refresh_count, 1, &(&1 + 1))
-    new_functions = Map.put(functions, key, new_fun_map)
-    new_progress = Map.put(progress, key, now_unix)
-    Store.put(@store_name, key, result, ttl)
-
-    {:noreply, %{state | progress: new_progress, waiting: new_waiting, functions: new_functions}}
+    {:noreply, %{state | entries: Map.put(state.entries, key, new_entry), waiting: new_waiting}}
   end
 
-  defp store_result_handle_info({:ok, _value} = result, state, fun_map, now_unix) do
+  defp store_result_handle_info({:ok, _value} = result, state, key, entry, now_unix) do
     # Put the value in the store. Send the result to the waiting callers.
-    %{progress: progress, waiting: waiting, functions: functions} = state
-    %{key: key, refresh_time_delta: refresh_time_delta, ttl: ttl} = fun_map
+    new_waiting = pop_and_reply(state.waiting, key, result)
+    next_run_unix = now_unix + entry.refresh_time_delta
 
-    {reply_to_list, new_waiting} = Map.pop(waiting, key, [])
-    reply_to_waiting(reply_to_list, result)
+    new_entry = %{
+      entry
+      | progress: Progress.scheduled(next_run_unix),
+        # Clean success clears the backoff so the next failure starts from scratch.
+        backoff_count: 0
+    }
 
-    new_fun_map = Map.update(fun_map, :refresh_count, 1, &(&1 + 1))
-    new_functions = Map.put(functions, key, new_fun_map)
-    new_progress = Map.put(progress, key, now_unix + refresh_time_delta)
-    Store.put(@store_name, key, result, ttl)
+    Store.put(@store_name, key, result, entry.ttl)
 
-    {:noreply, %{state | progress: new_progress, waiting: new_waiting, functions: new_functions}}
+    {:noreply, %{state | entries: Map.put(state.entries, key, new_entry), waiting: new_waiting}}
   end
 
-  defp store_result_handle_info(_, state, fun_map, now_unix) do
-    # The function returned malformed result. Send error to the waiting callers.
-    %{progress: progress, waiting: waiting} = state
-    %{key: key, refresh_time_delta: refresh_time_delta, ttl: ttl} = fun_map
-
+  defp store_result_handle_info(_, state, key, entry, now_unix) do
+    # The function returned a malformed result. Send an error to the waiting callers.
     result = {:error, :malformed_result}
 
-    {reply_to_list, new_waiting} = Map.pop(waiting, key, [])
-    reply_to_waiting(reply_to_list, result)
+    new_waiting = pop_and_reply(state.waiting, key, result)
+    next_run_unix = now_unix + entry.refresh_time_delta
+    new_entry = %{entry | progress: Progress.scheduled(next_run_unix)}
 
-    new_progress = Map.put(progress, key, now_unix + refresh_time_delta)
-    Store.put(@store_name, key, {:error, :malformed_result}, ttl)
+    Store.put(@store_name, key, result, entry.ttl)
 
-    {:noreply, %{state | progress: new_progress, waiting: new_waiting}}
+    {:noreply, %{state | entries: Map.put(state.entries, key, new_entry), waiting: new_waiting}}
   end
 end

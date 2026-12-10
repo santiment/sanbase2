@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Admin.MajorTopicsLive.Index do
   use SanbaseWeb, :live_view
 
+  require Logger
+
   alias Sanbase.MajorTopics
 
   import SanbaseWeb.AdminLiveHelpers, only: [parse_int: 2]
@@ -32,6 +34,20 @@ defmodule SanbaseWeb.Admin.MajorTopicsLive.Index do
     |> assign(:page_size, page_size)
     |> assign(:total_count, total_count)
     |> assign(:total_pages, total_pages)
+    |> assign_newer_versions(batches)
+  end
+
+  defp assign_newer_versions(socket, batches) do
+    assign_async(socket, :newer_versions, fn ->
+      case MajorTopics.newer_versions_available(batches) do
+        {:ok, newer_versions} ->
+          {:ok, %{newer_versions: newer_versions}}
+
+        {:error, reason} ->
+          Logger.warning("[MajorTopics] Could not check for newer versions: #{inspect(reason)}")
+          {:ok, %{newer_versions: %{}}}
+      end
+    end)
   end
 
   def render(assigns) do
@@ -40,8 +56,9 @@ defmodule SanbaseWeb.Admin.MajorTopicsLive.Index do
     <div class="p-6 max-w-7xl">
       <p class="text-sm text-base-content/70 mb-4">
         Daily snapshot of crypto narratives fetched from ClickHouse. The most recent draft batch
-        can be moderated (edit labels, remove rows) and published; only the latest published
-        batch is exposed via the public GraphQL API.
+        can be moderated (edit labels, remove rows) and published for daily views only or for both
+        daily and weekly views. The public GraphQL API serves the latest eligible batch for each
+        requested granularity.
       </p>
 
       <div :if={@batches == []} class="text-center py-12 bg-base-200 rounded-box">
@@ -59,6 +76,7 @@ defmodule SanbaseWeb.Admin.MajorTopicsLive.Index do
               <th>Source</th>
               <th>Version</th>
               <th>State</th>
+              <th>Publication</th>
               <th>Fetched</th>
               <th>Published</th>
               <th class="text-right">Actions</th>
@@ -70,9 +88,28 @@ defmodule SanbaseWeb.Admin.MajorTopicsLive.Index do
                 {Date.to_iso8601(batch.interval_start)} → {Date.to_iso8601(batch.interval_end)}
               </td>
               <td>{batch.source}</td>
-              <td>{batch.version}</td>
+              <td>
+                <div class="flex items-center gap-1">
+                  <span>{batch.version}</span>
+                  <.async_result :let={newer_versions} assign={@newer_versions}>
+                    <span
+                      :if={newer_versions[batch.id]}
+                      id={"newer-version-#{batch.id}"}
+                      class="badge badge-xs badge-info"
+                      title="A newer version exists in ClickHouse. Open the batch to refetch it."
+                    >
+                      v{newer_versions[batch.id]} available
+                    </span>
+                  </.async_result>
+                </div>
+              </td>
               <td>
                 <span class={["badge badge-sm", state_badge(batch.state)]}>{batch.state}</span>
+              </td>
+              <td>
+                <span class="badge badge-sm badge-outline">
+                  {publication_scope_label(batch.publication_scope)}
+                </span>
               </td>
               <td class="text-xs">{Calendar.strftime(batch.fetched_at, "%Y-%m-%d %H:%M UTC")}</td>
               <td class="text-xs">
@@ -129,4 +166,9 @@ defmodule SanbaseWeb.Admin.MajorTopicsLive.Index do
   defp state_badge("published"), do: "badge-success"
   defp state_badge("draft"), do: "badge-warning"
   defp state_badge(_), do: "badge-neutral"
+
+  defp publication_scope_label("daily_only"), do: "Daily only"
+  defp publication_scope_label("weekly_only"), do: "Weekly only"
+  defp publication_scope_label("daily_weekly"), do: "Daily + weekly"
+  defp publication_scope_label(_), do: "Not published"
 end

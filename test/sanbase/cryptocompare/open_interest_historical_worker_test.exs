@@ -47,112 +47,111 @@ defmodule Sanbase.Cryptocompare.OpenInterestHistoricalWorkerTest do
                "v2"
              )
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn url, _header, _ops ->
+    Mimic.stub(HTTPoison, :get, fn url, _header, _ops ->
       mocked_url_response(url)
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      OpenInterest.HistoricalScheduler.resume()
 
-      assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
-               "#{market}_#{instrument}",
-               to_string(queue)
-             ) == nil
+    OpenInterest.HistoricalScheduler.resume()
 
-      assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
-               "#{market}_#{instrument}_v2",
-               to_string(queue)
-             ) == nil
+    assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
+             "#{market}_#{instrument}",
+             to_string(queue)
+           ) == nil
 
-      # Test that the manually added job above via `add_job/4` is scheduled j
-      assert_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          market: market,
-          instrument: instrument,
-          timestamp: timestamp,
-          schedule_next_job: true,
-          limit: limit,
-          version: "v1"
-        }
-      )
+    assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
+             "#{market}_#{instrument}_v2",
+             to_string(queue)
+           ) == nil
 
-      # Test that the manually added job above via `add_job/4` is scheduled j
-      assert_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          market: market,
-          instrument: instrument,
-          timestamp: timestamp,
-          schedule_next_job: true,
-          limit: limit,
-          version: "v2"
-        }
-      )
+    # Test that the manually added job above via `add_job/4` is scheduled j
+    assert_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        market: market,
+        instrument: instrument,
+        timestamp: timestamp,
+        schedule_next_job: true,
+        limit: limit,
+        version: "v1"
+      }
+    )
 
-      # Drain the queue, synchronously executing all the jobs in the current process
-      assert %{success: 2, failure: 0} =
-               Oban.drain_queue(
-                 OpenInterest.HistoricalScheduler.conf_name(),
-                 queue: OpenInterest.HistoricalWorker.queue()
-               )
+    # Test that the manually added job above via `add_job/4` is scheduled j
+    assert_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        market: market,
+        instrument: instrument,
+        timestamp: timestamp,
+        schedule_next_job: true,
+        limit: limit,
+        version: "v2"
+      }
+    )
 
-      assert_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          limit: limit,
-          market: market,
-          instrument: instrument,
-          schedule_next_job: true,
-          timestamp: timestamp - (limit - 1) * 3600,
-          version: "v1"
-        }
-      )
+    # Drain the queue, synchronously executing all the jobs in the current process
+    assert %{success: 2, failure: 0} =
+             Oban.drain_queue(
+               OpenInterest.HistoricalScheduler.conf_name(),
+               queue: OpenInterest.HistoricalWorker.queue()
+             )
 
-      assert_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          limit: limit,
-          market: market,
-          instrument: instrument,
-          schedule_next_job: true,
-          timestamp: timestamp - (limit - 1) * 3600,
-          version: "v2"
-        }
-      )
+    assert_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        limit: limit,
+        market: market,
+        instrument: instrument,
+        schedule_next_job: true,
+        timestamp: timestamp - (limit - 1) * 3600,
+        version: "v1"
+      }
+    )
 
-      kafka_message = fn market, instrument, timestamp, i ->
-        {"#{market}_#{instrument}_#{timestamp - i * 3600}",
-         Jason.decode!(
-           "{\"close_mark_price\":1332.98969276,\"close_quote\":187708030,\"close_settlement\":140817.31540725136,\"contract_currency\":\"USD\",\"instrument\":\"ETHUSD_PERP\",\"mapped_instrument\":\"#{instrument}\",\"market\":\"#{market}\",\"quote_currency\":\"USD\",\"settlement_currency\":\"ETH\",\"timestamp\":#{timestamp - i * 3600}}"
-         )}
-      end
+    assert_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        limit: limit,
+        market: market,
+        instrument: instrument,
+        schedule_next_job: true,
+        timestamp: timestamp - (limit - 1) * 3600,
+        version: "v2"
+      }
+    )
 
-      state = Sanbase.InMemoryKafka.Producer.get_state()
+    kafka_message = fn market, instrument, timestamp, i ->
+      {"#{market}_#{instrument}_#{timestamp - i * 3600}",
+       Jason.decode!(
+         "{\"close_mark_price\":1332.98969276,\"close_quote\":187708030,\"close_settlement\":140817.31540725136,\"contract_currency\":\"USD\",\"instrument\":\"ETHUSD_PERP\",\"mapped_instrument\":\"#{instrument}\",\"market\":\"#{market}\",\"quote_currency\":\"USD\",\"settlement_currency\":\"ETH\",\"timestamp\":#{timestamp - i * 3600}}"
+       )}
+    end
 
-      # The v1 topic
-      topic = state["open_interest_cryptocompare"]
+    state = Sanbase.InMemoryKafka.Producer.get_state()
 
-      assert length(topic) == limit
-      topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+    # The v1 topic
+    topic = state["open_interest_cryptocompare"]
 
-      for i <- (limit - 1)..0//-1 do
-        assert kafka_message.(market, instrument, timestamp, i) in topic
-      end
+    assert length(topic) == limit
+    topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
 
-      # The v2 topic
+    for i <- (limit - 1)..0//-1 do
+      assert kafka_message.(market, instrument, timestamp, i) in topic
+    end
 
-      topic = state["open_interest_cryptocompare_v2"]
+    # The v2 topic
 
-      assert length(topic) == limit
-      topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+    topic = state["open_interest_cryptocompare_v2"]
 
-      for i <- (limit - 1)..0//-1 do
-        assert {"#{market}_#{instrument}_#{timestamp - i * 3600}",
-                Jason.decode!(
-                  "{\"close_mark_price\":1332.98969276,\"close_quote\":187708030,\"close_settlement\":140817.31540725136,\"contract_currency\":\"USD\",\"instrument\":\"ETHUSD_PERP\",\"mapped_instrument\":\"#{instrument}\",\"market\":\"#{market}\",\"quote_currency\":\"USD\",\"settlement_currency\":\"ETH\",\"timestamp\":#{timestamp - i * 3600}}"
-                )} in topic
-      end
-    end)
+    assert length(topic) == limit
+    topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+
+    for i <- (limit - 1)..0//-1 do
+      assert {"#{market}_#{instrument}_#{timestamp - i * 3600}",
+              Jason.decode!(
+                "{\"close_mark_price\":1332.98969276,\"close_quote\":187708030,\"close_settlement\":140817.31540725136,\"contract_currency\":\"USD\",\"instrument\":\"ETHUSD_PERP\",\"mapped_instrument\":\"#{instrument}\",\"market\":\"#{market}\",\"quote_currency\":\"USD\",\"settlement_currency\":\"ETH\",\"timestamp\":#{timestamp - i * 3600}}"
+              )} in topic
+    end
   end
 
   test "schedule work and scrape data", context do
@@ -172,74 +171,73 @@ defmodule Sanbase.Cryptocompare.OpenInterestHistoricalWorkerTest do
       limit
     )
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn url, _header, _ops ->
+    Mimic.stub(HTTPoison, :get, fn url, _header, _ops ->
       mocked_url_response(url)
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      OpenInterest.HistoricalScheduler.resume()
 
-      assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
-               "#{market}_#{instrument}",
-               to_string(queue)
-             ) == nil
+    OpenInterest.HistoricalScheduler.resume()
 
-      # Test that the manually added job above via `add_job/4` is scheduled j
-      assert_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          market: market,
-          instrument: instrument,
-          timestamp: timestamp,
-          schedule_next_job: true,
-          limit: limit
-        }
-      )
+    assert Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
+             "#{market}_#{instrument}",
+             to_string(queue)
+           ) == nil
 
-      # There is no such job yet. It will be scheduled when a job executes
-      refute_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          market: market,
-          instrument: instrument,
-          schedule_next_job: true,
-          timestamp: timestamp - (limit - 1) * 3600,
-          limit: limit
-        }
-      )
+    # Test that the manually added job above via `add_job/4` is scheduled j
+    assert_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        market: market,
+        instrument: instrument,
+        timestamp: timestamp,
+        schedule_next_job: true,
+        limit: limit
+      }
+    )
 
-      # Drain the queue, synchronously executing all the jobs in the current process
-      assert %{success: 1, failure: 0} =
-               Oban.drain_queue(
-                 OpenInterest.HistoricalScheduler.conf_name(),
-                 queue: OpenInterest.HistoricalWorker.queue()
-               )
+    # There is no such job yet. It will be scheduled when a job executes
+    refute_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        market: market,
+        instrument: instrument,
+        schedule_next_job: true,
+        timestamp: timestamp - (limit - 1) * 3600,
+        limit: limit
+      }
+    )
 
-      # Performing a job will enqueue a new one to scrape the data before that
-      assert_enqueued(
-        worker: OpenInterest.HistoricalWorker,
-        args: %{
-          limit: limit,
-          market: market,
-          instrument: instrument,
-          schedule_next_job: true,
-          timestamp: timestamp - (limit - 1) * 3600,
-          version: "v1"
-        }
-      )
+    # Drain the queue, synchronously executing all the jobs in the current process
+    assert %{success: 1, failure: 0} =
+             Oban.drain_queue(
+               OpenInterest.HistoricalScheduler.conf_name(),
+               queue: OpenInterest.HistoricalWorker.queue()
+             )
 
-      state = Sanbase.InMemoryKafka.Producer.get_state()
-      topic = state["open_interest_cryptocompare"]
+    # Performing a job will enqueue a new one to scrape the data before that
+    assert_enqueued(
+      worker: OpenInterest.HistoricalWorker,
+      args: %{
+        limit: limit,
+        market: market,
+        instrument: instrument,
+        schedule_next_job: true,
+        timestamp: timestamp - (limit - 1) * 3600,
+        version: "v1"
+      }
+    )
 
-      assert length(topic) == limit
-      topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+    state = Sanbase.InMemoryKafka.Producer.get_state()
+    topic = state["open_interest_cryptocompare"]
 
-      for i <- (limit - 1)..0//-1 do
-        assert {"#{market}_#{instrument}_#{timestamp - i * 3600}",
-                Jason.decode!(
-                  "{\"close_mark_price\":1332.98969276,\"close_quote\":187708030,\"close_settlement\":140817.31540725136,\"contract_currency\":\"USD\",\"instrument\":\"ETHUSD_PERP\",\"mapped_instrument\":\"#{instrument}\",\"market\":\"#{market}\",\"quote_currency\":\"USD\",\"settlement_currency\":\"ETH\",\"timestamp\":#{timestamp - i * 3600}}"
-                )} in topic
-      end
-    end)
+    assert length(topic) == limit
+    topic = Enum.map(topic, fn {k, v} -> {k, Jason.decode!(v)} end)
+
+    for i <- (limit - 1)..0//-1 do
+      assert {"#{market}_#{instrument}_#{timestamp - i * 3600}",
+              Jason.decode!(
+                "{\"close_mark_price\":1332.98969276,\"close_quote\":187708030,\"close_settlement\":140817.31540725136,\"contract_currency\":\"USD\",\"instrument\":\"ETHUSD_PERP\",\"mapped_instrument\":\"#{instrument}\",\"market\":\"#{market}\",\"quote_currency\":\"USD\",\"settlement_currency\":\"ETH\",\"timestamp\":#{timestamp - i * 3600}}"
+              )} in topic
+    end
 
     {min_timestamp, max_timestamp} =
       Sanbase.Cryptocompare.ExporterProgress.get_timestamps(
@@ -275,24 +273,23 @@ defmodule Sanbase.Cryptocompare.OpenInterestHistoricalWorkerTest do
       )
     end
 
-    Sanbase.Mock.prepare_mock(HTTPoison, :get, fn url, _header, _ops ->
+    Mimic.stub(HTTPoison, :get, fn url, _header, _ops ->
       mocked_url_response(url)
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      OpenInterest.HistoricalScheduler.resume()
-      # Drain the queue, synchronously executing all the jobs in the current process
-      assert %{success: 11, failure: 0} =
-               Oban.drain_queue(
-                 OpenInterest.HistoricalScheduler.conf_name(),
-                 queue: OpenInterest.HistoricalWorker.queue()
-               )
 
-      state = Sanbase.InMemoryKafka.Producer.get_state()
-      topic = state["open_interest_cryptocompare"]
+    OpenInterest.HistoricalScheduler.resume()
+    # Drain the queue, synchronously executing all the jobs in the current process
+    assert %{success: 11, failure: 0} =
+             Oban.drain_queue(
+               OpenInterest.HistoricalScheduler.conf_name(),
+               queue: OpenInterest.HistoricalWorker.queue()
+             )
 
-      # The number of non-overlapped hours is limit + 10
-      assert length(topic) == limit + 10
-    end)
+    state = Sanbase.InMemoryKafka.Producer.get_state()
+    topic = state["open_interest_cryptocompare"]
+
+    # The number of non-overlapped hours is limit + 10
+    assert length(topic) == limit + 10
 
     OpenInterest.HistoricalScheduler.pause()
   end

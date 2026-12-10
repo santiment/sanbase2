@@ -184,8 +184,9 @@ defmodule Sanbase.ClusterCase do
   @spec wait_until((-> boolean()), non_neg_integer(), non_neg_integer()) ::
           :ok | {:error, :timeout}
   def wait_until(fun, timeout_ms \\ 2_000, interval_ms \\ 50) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    do_wait_until(fun, deadline, interval_ms)
+    if Sanbase.TestHelpers.eventually(fun, timeout_ms: timeout_ms, interval_ms: interval_ms),
+      do: :ok,
+      else: {:error, :timeout}
   end
 
   @spec wait_until!((-> boolean()), String.t(), non_neg_integer(), non_neg_integer()) :: :ok
@@ -193,19 +194,6 @@ defmodule Sanbase.ClusterCase do
     case wait_until(fun, timeout_ms, interval_ms) do
       :ok -> :ok
       {:error, :timeout} -> raise error_message
-    end
-  end
-
-  defp do_wait_until(fun, deadline, interval_ms) do
-    if fun.() do
-      :ok
-    else
-      if System.monotonic_time(:millisecond) >= deadline do
-        {:error, :timeout}
-      else
-        Process.sleep(interval_ms)
-        do_wait_until(fun, deadline, interval_ms)
-      end
     end
   end
 

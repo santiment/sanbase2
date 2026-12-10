@@ -139,52 +139,26 @@ defmodule Sanbase.TemplateEngine do
 
   # Private
 
-  # Transform a template with `{{key}}` placeholders into a ClickHouse query with
-  # typed named parameters (`{from:Int32}`, `{slug:String}`, etc.) and a matching
-  # parameter map.
+  # Turn a template with `{{key}}` placeholders into a ClickHouse query with typed named
+  # parameters (`{from:Int32}`, `{slug:String}`, ...) and a matching parameter map.
   #
-  # ## Placeholder modes
+  # Placeholder modes:
   #
-  # Each `{{key}}` placeholder is classified into one of these modes:
-  #
-  #   - **Inline** (`{{key:inline}}`) — the value is substituted directly into the SQL
-  #     string (no placeholder). Only alphanumeric, underscore, and dot characters
-  #     are allowed (validated to prevent injection).
-  #
-  #   - **Value** (`{{key}}` or `{{key:UInt64}}`) — the value becomes a named
-  #     parameter. The ClickHouse type is either inferred from the Elixir value or
-  #     taken from the explicit override.
-  #
-  #   - **Human-readable** (`{{key:human_readable}}`) — the value is formatted for
-  #     display (e.g., `100000` → `"100,000.00"`) and then treated as a named
+  #   - Inline (`{{key:inline}}`) — substituted into the SQL string, no placeholder. Only
+  #     alphanumerics, underscore and dot pass (anti-injection).
+  #   - Value (`{{key}}`, `{{key:UInt64}}`) — a named parameter, typed from the Elixir
+  #     value or from the explicit override.
+  #   - Human-readable (`{{key:human_readable}}`) — formatted for display, then a named
   #     String parameter.
+  #   - Code (`{% expr %}`) — evaluated into a named parameter with an inferred type.
+  #     Never deduplicated.
   #
-  #   - **Code** (`{% expr %}`) — the expression is evaluated and the result becomes
-  #     a named parameter with an inferred type. Code captures are never deduplicated.
+  # Repeated keys reuse one named parameter, keyed by `{base_key, mode, ch_type}`: two
+  # `{{slug}}` share `{slug:String}`, while a different mode or type stays separate.
   #
-  # ## Deduplication
-  #
-  # When the same key appears multiple times, we want to reuse the same named
-  # parameter instead of creating duplicates. The dedup key is a tuple of
-  # `{base_key, mode, ch_type}`:
-  #
-  #   - `{{slug}}` twice → same dedup key `{"slug", :value, "String"}` → reuses `{slug:String}`
-  #   - `{{slug}}` and `{{slug:human_readable}}` → different modes → separate parameters
-  #   - `{{num}}` and `{{num:UInt8}}` → same mode `:value` but different ch_type →
-  #     separate parameters
-  #   - `{{num:UInt8}}` twice → same dedup key → reuses the same parameter name
-  #
-  # ## Accumulator
-  #
-  # The reduce accumulator is a 6-tuple:
-  # `{sql, args, errors, position, key_positions, used_param_names}`
-  #
-  #   - `sql` — the template string being progressively rewritten
-  #   - `args` — string-keyed argument map
-  #   - `errors` — collected missing-parameter errors
-  #   - `position` — next available index for generated expression names
-  #   - `key_positions` — map from dedup key to `{param_name, ch_type}` for reuse
-  #   - `used_param_names` — set of already allocated parameter names
+  # The reduce accumulator is `{sql, args, errors, position, key_positions,
+  # used_param_names}`: the rewritten template, the argument map, the missing-parameter
+  # errors, the next index for generated names, the dedup map and the used names.
   defp do_run_generate_clickhouse_params(template, captures, params, env) do
     {sql, args, errors, _position, _key_positions, _used_param_names} =
       Enum.reduce(
@@ -252,8 +226,10 @@ defmodule Sanbase.TemplateEngine do
         {:ok, {sql, args}}
 
       _ ->
-        missing_keys = Enum.map(errors, & &1.key) |> Enum.join(", ")
-        params_keys = Map.keys(params)
+        missing_keys =
+          errors |> Enum.map(& &1.key) |> Enum.uniq() |> Enum.sort() |> Enum.join(", ")
+
+        params_keys = params |> Map.keys() |> Enum.sort()
         params_keys = if params_keys == [], do: "none", else: Enum.join(params_keys, ", ")
 
         error_str =
@@ -383,8 +359,7 @@ defmodule Sanbase.TemplateEngine do
         candidate
 
       true ->
-        # If some params need sanitization, or come from code templates,
-        # their sanitized name can be duplicated, so we add a suffix here.
+        # Sanitized or code-template names can collide, hence the suffix.
         next_param_name("#{candidate}_#{suffix}", used_param_names, suffix + 1)
     end
   end
@@ -393,8 +368,7 @@ defmodule Sanbase.TemplateEngine do
     sanitized =
       name
       |> to_string()
-      # Replace all non-alphanum/underscore with underscore as Clickhouse accepts only that
-      # my-metric.name will become my_metric_name
+      # Clickhouse accepts only alphanum/underscore: my-metric.name -> my_metric_name
       |> String.replace(~r/[^a-zA-Z0-9_]/, "_")
       |> String.trim("_")
 

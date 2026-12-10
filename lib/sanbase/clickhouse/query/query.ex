@@ -7,8 +7,18 @@ defmodule Sanbase.Clickhouse.Query do
   the ClickHouse specific SETTINGS to the query.
   """
   alias Sanbase.Clickhouse.Query.Environment
+  alias Sanbase.RequestContext
+  alias Sanbase.Accounts.ActivityTracesConfig
 
-  defstruct [:sql, :parameters, :log_comment, :leading_comments, :environment]
+  defstruct [
+    :sql,
+    :parameters,
+    :log_comment,
+    :leading_comments,
+    :environment,
+    :context,
+    settings: []
+  ]
 
   @type sql :: String.t()
   @type parameters :: Map.t()
@@ -18,7 +28,9 @@ defmodule Sanbase.Clickhouse.Query do
           parameters: parameters(),
           log_comment: map() | nil,
           leading_comments: [],
-          environment: Environment.t()
+          environment: Environment.t(),
+          context: RequestContext.t() | nil,
+          settings: [{atom(), integer() | float() | String.t()}]
         }
 
   @doc ~s"""
@@ -26,6 +38,9 @@ defmodule Sanbase.Clickhouse.Query do
   represented as a map and an optional list of options - settings, etc.
 
   The SQL is parametrized by templating and named parameters.
+
+  `:settings` adds ClickHouse settings, e.g. `[max_result_rows: 1000]`. `log_comment`
+  and `log_queries` cannot be overridden.
 
     ## Examples
     iex> Sanbase.Clickhouse.Query.new(
@@ -45,7 +60,9 @@ defmodule Sanbase.Clickhouse.Query do
       parameters: parameters,
       log_comment: Keyword.get(opts, :log_comment, %{}),
       environment: Keyword.get(opts, :environment, Environment.empty()),
-      leading_comments: Keyword.get(opts, :leading_comments, [])
+      leading_comments: Keyword.get(opts, :leading_comments, []),
+      context: Keyword.get(opts, :context),
+      settings: Keyword.get(opts, :settings, [])
     }
   end
 
@@ -220,22 +237,85 @@ defmodule Sanbase.Clickhouse.Query do
     %{query | sql: new_sql}
   end
 
-  defp add_settings(%{sql: sql, log_comment: log_comment} = query) do
+  # Explicit context threaded by the caller wins — preferred path.
+  defp add_settings(%{context: %RequestContext{} = ctx} = query) do
+    apply_settings(query, ctx.user_id, ActivityTracesConfig.hidden?(:hide_ch_query_log, ctx))
+  end
+
+  # Transitional fallback for call sites that haven't been migrated to
+  # thread `:context` yet. Reads from `Logger.metadata` seeded at the
+  # edge. Aim to remove once every CH-issuing path passes ctx explicitly.
+  defp add_settings(%{context: nil} = query) do
+    ctx = RequestContext.current()
+    apply_settings(query, ctx.user_id, ActivityTracesConfig.hidden?(:hide_ch_query_log, ctx))
+  end
+
+  defp apply_settings(
+         %{sql: sql, log_comment: log_comment, settings: settings} = query,
+         user_id,
+         activity_traces_hidden?
+       ) do
     log_comment =
-      if user_id = Process.get(:__graphql_query_current_user_id__),
-        do: Map.put_new(log_comment, :user_id, user_id),
-        else: Map.put_new(log_comment, :user_id, 0)
+      cond do
+        activity_traces_hidden? ->
+          # Keep user_id (matches the Kafka api_call export) but drop the
+          # request/stacktrace breadcrumbs that could reveal what was queried.
+          log_comment
+          |> Map.drop([:stacktrace, :graphql_request_log_id])
+          |> Map.put(:user_id, user_id)
+
+        user_id ->
+          Map.put_new(log_comment, :user_id, user_id)
+
+        true ->
+          Map.put_new(log_comment, :user_id, 0)
+      end
 
     log_comment_str =
       if map_size(log_comment) > 0 do
-        " log_comment='#{Jason.encode!(log_comment)}'"
+        " log_comment='#{escape_string_literal(Jason.encode!(log_comment))}'"
       end
 
+    log_queries_str = if activity_traces_hidden?, do: " log_queries=0"
+
+    extra_settings_strs =
+      (settings || [])
+      |> Keyword.drop([:log_comment, :log_queries])
+      |> Enum.map(fn {key, value} -> " #{setting_name!(key)}=#{setting_value!(value)}" end)
+
+    settings_parts =
+      (extra_settings_strs ++ [log_comment_str, log_queries_str])
+      |> Enum.reject(&is_nil/1)
+
     settings_str =
-      if log_comment_str, do: "\nSETTINGS" <> log_comment_str, else: ""
+      case settings_parts do
+        [] -> ""
+        parts -> "\nSETTINGS" <> Enum.join(parts, ",")
+      end
 
-    sql = sql <> settings_str
+    %{query | sql: sql <> settings_str}
+  end
 
-    %{query | sql: sql}
+  defp setting_name!(key) when is_atom(key) do
+    name = Atom.to_string(key)
+
+    if Regex.match?(~r/^[a-z_][a-z0-9_]*$/, name),
+      do: name,
+      else: raise(ArgumentError, "Invalid ClickHouse setting name: #{inspect(key)}")
+  end
+
+  defp setting_value!(value) when is_integer(value), do: Integer.to_string(value)
+  defp setting_value!(value) when is_float(value), do: Float.to_string(value)
+  defp setting_value!(value) when is_binary(value), do: "'#{escape_string_literal(value)}'"
+
+  defp setting_value!(value),
+    do: raise(ArgumentError, "Invalid ClickHouse setting value: #{inspect(value)}")
+
+  # `graphql_request_log_id` is the client's `x-request-id` and Jason does not
+  # escape `'`. Backslash first, so the ones added here are not re-escaped.
+  defp escape_string_literal(str) do
+    str
+    |> String.replace("\\", "\\\\")
+    |> String.replace("'", "\\'")
   end
 end

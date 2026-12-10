@@ -15,8 +15,8 @@ defmodule SanbaseWeb.Graphql.PublicUserApiTest do
   test "fetch user roles of public users", context do
     %{conn: conn, user: user} = context
 
-    role_team = insert(:role_san_team)
-    role_mod = insert(:role_san_moderator)
+    role_team = role(:san_team)
+    role_mod = role(:san_moderator)
 
     insert(:user_role, user: user, role: role_team)
     insert(:user_role, user: user, role: role_mod)

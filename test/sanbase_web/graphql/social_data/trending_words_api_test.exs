@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
@@ -28,8 +27,11 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
 
       rows = trending_words_rows(context)
 
+      Mimic.stub(Req, :get, fn _, _ ->
+        req_response()
+      end)
+
       Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, req_response())
       |> Sanbase.Mock.run_with_mocks(fn ->
         args = %{from: dt1, to: dt3, interval: "1d", size: 2}
 
@@ -166,8 +168,11 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
 
       rows = trending_words_rows(context)
 
+      Mimic.stub(Req, :get, fn _, _ ->
+        req_response()
+      end)
+
       Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, req_response())
       |> Sanbase.Mock.run_with_mocks(fn ->
         args = %{from: from, to: now, interval: "1d", size: 2}
 
@@ -278,25 +283,56 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
       end)
     end
 
+    test "Free user sees masked summaries of the first 3 words" do
+      System.put_env("MASK_FIRST_3_WORDS_FREE_USER", "true")
+      now = DateTime.utc_now(:second)
+      from = DateTime.add(now, -2, :day)
+      rows = trending_words_rows(%{dt1: from, dt3: now})
+
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        query = """
+        {
+          getTrendingWords(from: "#{from}", to: "#{now}", interval: "1d", size: 2) {
+            topWords { word summaries { summary } }
+          }
+        }
+        """
+
+        top_words =
+          build_conn()
+          |> execute(query)
+          |> get_in(["data", "getTrendingWords", Access.at(0), "topWords"])
+
+        assert top_words == [
+                 %{"word" => "***", "summaries" => [%{"summary" => "***"}]},
+                 %{"word" => "***", "summaries" => [%{"summary" => "***"}]},
+                 %{"word" => "***", "summaries" => [%{"summary" => "***"}]},
+                 %{"word" => "word2", "summaries" => [%{"summary" => "Third summary"}]}
+               ]
+      end)
+    end
+
     test "error", context do
       %{dt1: dt1, dt2: dt2} = context
 
-      Sanbase.Mock.prepare_mock2(
-        &SocialData.TrendingWords.get_trending_words/6,
+      Mimic.stub(SocialData.TrendingWords, :get_trending_words, fn _, _, _, _, _, _ ->
         {:error, "Something broke"}
-      )
-      |> Sanbase.Mock.prepare_mock2(&Req.get/2, req_response())
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        args = %{from: dt1, to: dt2, interval: "1h", size: 10}
-
-        query = trending_words_query(args)
-
-        error_msg =
-          execute(context.conn, query)
-          |> get_error_message()
-
-        assert error_msg =~ "Something broke"
       end)
+
+      Mimic.stub(Req, :get, fn _, _ ->
+        req_response()
+      end)
+
+      args = %{from: dt1, to: dt2, interval: "1h", size: 10}
+
+      query = trending_words_query(args)
+
+      error_msg =
+        execute(context.conn, query)
+        |> get_error_message()
+
+      assert error_msg =~ "Something broke"
     end
   end
 
@@ -310,40 +346,44 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
         %{datetime: dt3, position: 1}
       ]
 
-      with_mock SocialData.TrendingWords,
-        get_word_trending_history: fn _, _, _, _, _, _ -> {:ok, success_response} end do
-        args = %{word: "word", from: dt1, to: dt3, interval: "1d", size: 10}
+      Sanbase.MimicHelpers.stub_mocks([
+        {SocialData.TrendingWords, [],
+         [get_word_trending_history: fn _, _, _, _, _, _ -> {:ok, success_response} end]}
+      ])
 
-        query = word_trending_history_query(args)
-        result = execute(context.conn, query)
+      args = %{word: "word", from: dt1, to: dt3, interval: "1d", size: 10}
 
-        assert result == %{
-                 "data" => %{
-                   "getWordTrendingHistory" => [
-                     %{"datetime" => DateTime.to_iso8601(dt1), "position" => nil},
-                     %{"datetime" => DateTime.to_iso8601(dt2), "position" => 10},
-                     %{"datetime" => DateTime.to_iso8601(dt3), "position" => 1}
-                   ]
-                 }
+      query = word_trending_history_query(args)
+      result = execute(context.conn, query)
+
+      assert result == %{
+               "data" => %{
+                 "getWordTrendingHistory" => [
+                   %{"datetime" => DateTime.to_iso8601(dt1), "position" => nil},
+                   %{"datetime" => DateTime.to_iso8601(dt2), "position" => 10},
+                   %{"datetime" => DateTime.to_iso8601(dt3), "position" => 1}
+                 ]
                }
-      end
+             }
     end
 
     test "error", context do
       %{dt1: dt1, dt2: dt2} = context
 
-      with_mock SocialData.TrendingWords,
-        get_word_trending_history: fn _, _, _, _, _, _ -> {:error, "Something went wrong"} end do
-        args = %{word: "word", from: dt1, to: dt2, interval: "1d", size: 10}
+      Sanbase.MimicHelpers.stub_mocks([
+        {SocialData.TrendingWords, [],
+         [get_word_trending_history: fn _, _, _, _, _, _ -> {:error, "Something went wrong"} end]}
+      ])
 
-        query = word_trending_history_query(args)
+      args = %{word: "word", from: dt1, to: dt2, interval: "1d", size: 10}
 
-        error_msg =
-          execute(context.conn, query)
-          |> get_error_message()
+      query = word_trending_history_query(args)
 
-        assert error_msg =~ "Something went wrong"
-      end
+      error_msg =
+        execute(context.conn, query)
+        |> get_error_message()
+
+      assert error_msg =~ "Something went wrong"
     end
   end
 
@@ -358,46 +398,55 @@ defmodule SanbaseWeb.Graphql.TrendingWordsApiTest do
         %{datetime: dt3, position: 10}
       ]
 
-      with_mock SocialData.TrendingWords,
-        get_project_trending_history: fn _, _, _, _, _, _ -> {:ok, success_response} end do
-        args = %{
-          slug: project.slug,
-          from: dt1,
-          to: dt3,
-          interval: "1d",
-          size: 10
-        }
+      Sanbase.MimicHelpers.stub_mocks([
+        {SocialData.TrendingWords, [],
+         [get_project_trending_history: fn _, _, _, _, _, _ -> {:ok, success_response} end]}
+      ])
 
-        query = project_trending_history_query(args)
-        result = execute(context.conn, query)
+      args = %{
+        slug: project.slug,
+        from: dt1,
+        to: dt3,
+        interval: "1d",
+        size: 10
+      }
 
-        assert result == %{
-                 "data" => %{
-                   "getProjectTrendingHistory" => [
-                     %{"datetime" => DateTime.to_iso8601(dt1), "position" => 5},
-                     %{"datetime" => DateTime.to_iso8601(dt2), "position" => nil},
-                     %{"datetime" => DateTime.to_iso8601(dt3), "position" => 10}
-                   ]
-                 }
+      query = project_trending_history_query(args)
+      result = execute(context.conn, query)
+
+      assert result == %{
+               "data" => %{
+                 "getProjectTrendingHistory" => [
+                   %{"datetime" => DateTime.to_iso8601(dt1), "position" => 5},
+                   %{"datetime" => DateTime.to_iso8601(dt2), "position" => nil},
+                   %{"datetime" => DateTime.to_iso8601(dt3), "position" => 10}
+                 ]
                }
-      end
+             }
     end
 
     test "error", context do
       %{dt1: dt1, dt2: dt2} = context
+      project = insert(:random_project)
 
-      with_mock SocialData.TrendingWords,
-        get_word_trending_history: fn _, _, _, _, _, _ -> {:error, "Something went wrong"} end do
-        args = %{word: "word", from: dt1, to: dt2, interval: "1d", size: 10}
+      Sanbase.MimicHelpers.stub_mocks([
+        {SocialData.TrendingWords, [],
+         [
+           get_project_trending_history: fn _, _, _, _, _, _ ->
+             {:error, "Something went wrong"}
+           end
+         ]}
+      ])
 
-        query = word_trending_history_query(args)
+      args = %{slug: project.slug, from: dt1, to: dt2, interval: "1d", size: 10}
 
-        error_msg =
-          execute(context.conn, query)
-          |> get_error_message()
+      query = project_trending_history_query(args)
 
-        assert error_msg =~ "Something went wrong"
-      end
+      error_msg =
+        execute(context.conn, query)
+        |> get_error_message()
+
+      assert error_msg =~ "Something went wrong"
     end
   end
 

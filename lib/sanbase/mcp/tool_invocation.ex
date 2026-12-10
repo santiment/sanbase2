@@ -13,6 +13,8 @@ defmodule Sanbase.MCP.ToolInvocation do
   @user_agent_max 512
   @client_max 32
   @kinds ~w(tool prompt)
+  # The MCP endpoint that served the call: /mcp, /mcp_dev, /mcp_knowledge.
+  @servers ~w(mcp mcp_dev mcp_knowledge)
 
   schema "mcp_tool_invocations" do
     belongs_to(:user, User)
@@ -29,6 +31,7 @@ defmodule Sanbase.MCP.ToolInvocation do
     field(:client, :string)
     field(:session_id, :string)
     field(:kind, :string, default: "tool")
+    field(:server, :string, default: "mcp")
     field(:product_code, :string)
     field(:plan_name, :string)
 
@@ -50,6 +53,7 @@ defmodule Sanbase.MCP.ToolInvocation do
     :client,
     :session_id,
     :kind,
+    :server,
     :product_code,
     :plan_name
   ]
@@ -61,19 +65,7 @@ defmodule Sanbase.MCP.ToolInvocation do
     |> update_change(:client, &truncate_client/1)
     |> validate_required([:tool_name, :is_successful, :duration_ms, :kind])
     |> validate_inclusion(:kind, @kinds)
-  end
-
-  @doc """
-  Maps a raw User-Agent header to a client identifier. Matches the well-known
-  clients (claude/chatgpt/cursor) and falls back to the raw UA string
-  (truncated to the column's size limit) when no match is found. Returns nil
-  only for nil input so legacy rows stay nil.
-  """
-  @spec derive_client_from_user_agent(String.t() | nil) :: String.t() | nil
-  def derive_client_from_user_agent(nil), do: nil
-
-  def derive_client_from_user_agent(ua) when is_binary(ua) do
-    match_known_client(ua) || truncate_client(ua)
+    |> validate_inclusion(:server, @servers)
   end
 
   @doc """
@@ -253,11 +245,16 @@ defmodule Sanbase.MCP.ToolInvocation do
     %{team: team, rate_limited: rate_limited, banned: banned}
   end
 
-  # Composes the OR'd email patterns ("@santiment.net" + each configured
-  # team email) into a single dynamic clause. Requires a `[user: u]`
-  # named binding on the query.
+  # Composes the superuser flag and the OR'd email patterns ("@santiment.net" +
+  # each configured team email) into a single dynamic clause. Requires a
+  # `[user: u]` named binding on the query. `is_superuser` is nullable, hence
+  # the coalesce.
   defp team_member_condition do
-    base = dynamic([user: u], ilike(u.email, "%@santiment.net"))
+    base =
+      dynamic(
+        [user: u],
+        coalesce(u.is_superuser, false) or ilike(u.email, "%@santiment.net")
+      )
 
     Enum.reduce(team_emails(), base, fn email, dyn ->
       dynamic([user: u], ^dyn or ilike(u.email, ^email))
@@ -355,12 +352,21 @@ defmodule Sanbase.MCP.ToolInvocation do
   end
 
   @doc """
-  Returns true if the user is a Santiment team member — i.e. has an
-  `@santiment.net` email or appears in the configured `team_emails/0`
-  list. Team members bypass MCP rate limits and are filtered out of
-  headline admin stats.
+  Returns true if the user is a Santiment team member — i.e. is flagged as a
+  superuser, has an `@santiment.net` email or appears in the configured
+  `team_emails/0` list. Team members bypass MCP rate limits and are filtered
+  out of headline admin stats.
+
+  The `is_superuser` flag is togglable from the admin panel, which makes it the
+  way to exempt an individual account without a deploy or an env var change.
+  Note that it also lifts the GraphQL API call quota (see
+  `Sanbase.ApiCallLimit.user_has_limits?/1`), and that email-based admin stat
+  filtering builds SQL from `team_emails/0` only, so a superuser without a team
+  email still shows up in those stats.
   """
   @spec team_member?(map() | nil) :: boolean()
+  def team_member?(%{is_superuser: true}), do: true
+
   def team_member?(%{email: email}) when is_binary(email) do
     lower = String.downcase(email)
     String.ends_with?(lower, "@santiment.net") or lower in team_emails()
@@ -394,6 +400,7 @@ defmodule Sanbase.MCP.ToolInvocation do
     |> maybe_filter_tool_name(Keyword.get(opts, :tool_name))
     |> maybe_filter_client(Keyword.get(opts, :client))
     |> maybe_filter_kind(Keyword.get(opts, :kind))
+    |> maybe_filter_server(Keyword.get(opts, :server))
     |> apply_plan_filters(opts)
     |> group_by([i], selected_as(:bucket))
     |> order_by([i], asc: selected_as(:bucket))
@@ -532,7 +539,7 @@ defmodule Sanbase.MCP.ToolInvocation do
 
     query =
       from(i in __MODULE__,
-        where: i.user_id == ^user_id,
+        where: i.user_id == ^user_id and i.server == "mcp",
         select: %{
           month:
             fragment(
@@ -644,6 +651,7 @@ defmodule Sanbase.MCP.ToolInvocation do
     |> maybe_filter_metric(Keyword.get(opts, :metric))
     |> apply_plan_filters(opts)
     |> maybe_filter_kind(Keyword.get(opts, :kind))
+    |> maybe_filter_server(Keyword.get(opts, :server))
     |> maybe_filter_client(Keyword.get(opts, :client))
     |> maybe_hide_auto_rejected(Keyword.get(opts, :hide_auto_rejected, false))
   end
@@ -752,9 +760,12 @@ defmodule Sanbase.MCP.ToolInvocation do
   defp apply_team_exclusion(query, false), do: query
 
   defp apply_team_exclusion(query, true) do
+    # The join is a LEFT JOIN, so `u` is all-NULL for rows without a user; the
+    # coalesce keeps those rows in (and covers the nullable column itself).
     query =
-      where(
-        query,
+      query
+      |> where([user: u], not coalesce(u.is_superuser, false))
+      |> where(
         [user: u],
         is_nil(u.email) or not ilike(u.email, "%@santiment.net")
       )
@@ -778,6 +789,10 @@ defmodule Sanbase.MCP.ToolInvocation do
   defp maybe_filter_kind(query, nil), do: query
   defp maybe_filter_kind(query, ""), do: query
   defp maybe_filter_kind(query, kind), do: where(query, [i], i.kind == ^kind)
+
+  defp maybe_filter_server(query, nil), do: query
+  defp maybe_filter_server(query, ""), do: query
+  defp maybe_filter_server(query, server), do: where(query, [i], i.server == ^server)
 
   defp maybe_filter_plan_name(query, nil), do: query
   defp maybe_filter_plan_name(query, ""), do: query

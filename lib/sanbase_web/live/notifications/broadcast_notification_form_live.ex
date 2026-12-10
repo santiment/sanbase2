@@ -49,7 +49,12 @@ defmodule SanbaseWeb.NotificationsLive.BroadcastNotificationFormLive do
         </.link>
       </div>
 
-      <.form for={@form} phx-change="validate" phx-submit="send_broadcast">
+      <.form
+        id="broadcast-notification-form-validate-form"
+        for={@form}
+        phx-change="validate"
+        phx-submit="send_broadcast"
+      >
         <div class="space-y-4">
           <div>
             <.input

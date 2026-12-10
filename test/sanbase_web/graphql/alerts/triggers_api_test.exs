@@ -23,34 +23,33 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
 
   describe "Create trigger" do
     test "with proper args - creates it successfully", %{conn: conn} do
-      Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+      Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
         send(self(), {:telegram_to_self, text})
         {:ok, "OK"}
       end)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        trigger_settings = default_trigger_settings_string_keys()
 
-        result = create_trigger(conn, settings: trigger_settings, cooldown: "23h")
+      trigger_settings = default_trigger_settings_string_keys()
 
-        created_trigger = result["data"]["createTrigger"]["trigger"]
+      result = create_trigger(conn, settings: trigger_settings, cooldown: "23h")
 
-        # Telegram notification is sent when creation sucessful
-        assert_receive({:telegram_to_self, message})
+      created_trigger = result["data"]["createTrigger"]["trigger"]
 
-        assert message =~
-                 """
-                 Successfully created a new alert of type: Metric Signal
+      # Telegram notification is sent when creation sucessful
+      assert_receive({:telegram_to_self, message})
 
-                 Title: Generic title
+      assert message =~
+               """
+               Successfully created a new alert of type: Metric Signal
 
-                 This bot will send you a message when the alert triggers 🤖
-                 """
+               Title: Generic title
 
-        assert created_trigger["settings"] == trigger_settings
-        assert created_trigger["id"] != nil
-        assert created_trigger["cooldown"] == "23h"
-        assert created_trigger["tags"] == []
-      end)
+               This bot will send you a message when the alert triggers 🤖
+               """
+
+      assert created_trigger["settings"] == trigger_settings
+      assert created_trigger["id"] != nil
+      assert created_trigger["cooldown"] == "23h"
+      assert created_trigger["tags"] == []
     end
 
     test "with unknown type - returns proper error", %{conn: conn} do
@@ -112,41 +111,40 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
       "operation" => %{"percent_up" => 300}
     }
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result = create_trigger(conn, title: "Some title", settings: trigger_settings)
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
 
-      id = result["data"]["createTrigger"]["trigger"]["id"]
+    result = create_trigger(conn, title: "Some title", settings: trigger_settings)
 
-      # Manually update the field to bypass the validations
-      ut = Sanbase.Repo.get(UserTrigger, id)
+    id = result["data"]["createTrigger"]["trigger"]["id"]
 
-      Ecto.Changeset.change(ut, %{
-        trigger: %{
-          settings: %{
-            ut.trigger.settings
-            | "operation" => %{"asdjasldjkasd" => 1209}
-          }
-        }
-      })
-      |> Sanbase.Repo.update()
+    # Manually update the field to bypass the validations
+    ut = Sanbase.Repo.get(UserTrigger, id)
 
-      query = """
-      {
-        currentUser {
-          id,
-          triggers {
-            id
-            settings
-          }
+    Ecto.Changeset.change(ut, %{
+      trigger: %{
+        settings: %{
+          ut.trigger.settings
+          | "operation" => %{"asdjasldjkasd" => 1209}
         }
       }
-      """
+    })
+    |> Sanbase.Repo.update()
 
-      conn
-      |> post("/graphql", query_skeleton(query, "currentUser"))
-      |> json_response(200)
-    end)
+    query = """
+    {
+      currentUser {
+        id,
+        triggers {
+          id
+          settings
+        }
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", query_skeleton(query, "currentUser"))
+    |> json_response(200)
   end
 
   test "update trigger", %{user: user, conn: conn} do
@@ -251,6 +249,48 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
     assert result["data"]["getTriggerById"]["trigger"]["id"] == ut.id
   end
 
+  test "other user public trigger settings do not expose private fields", %{conn: conn} do
+    settings =
+      default_trigger_settings_string_keys()
+      |> Map.merge(%{
+        "channel" => [%{"webhook" => "https://example.com/secret-webhook"}],
+        "template" => "private template",
+        "extra_explanation" => "private explanation"
+      })
+
+    ut =
+      insert(:user_trigger,
+        user: insert(:user),
+        trigger: %{is_public: true, settings: settings, title: "Some generic title"}
+      )
+
+    for conn <- [conn, build_conn()] do
+      trigger = get_trigger_by_id(conn, ut.id)["data"]["getTriggerById"]["trigger"]
+
+      assert trigger["id"] == ut.id
+      assert trigger["settings"]["metric"] == "active_addresses_24h"
+      refute Map.has_key?(trigger["settings"], "channel")
+      refute Map.has_key?(trigger["settings"], "template")
+      refute Map.has_key?(trigger["settings"], "extra_explanation")
+    end
+  end
+
+  test "own public trigger settings are returned in full", %{conn: conn, user: user} do
+    settings =
+      default_trigger_settings_string_keys()
+      |> Map.put("channel", [%{"webhook" => "https://example.com/own-webhook"}])
+
+    ut =
+      insert(:user_trigger,
+        user: user,
+        trigger: %{is_public: true, settings: settings, title: "Some generic title"}
+      )
+
+    trigger = get_trigger_by_id(conn, ut.id)["data"]["getTriggerById"]["trigger"]
+
+    assert trigger["settings"]["channel"] == [%{"webhook" => "https://example.com/own-webhook"}]
+  end
+
   test "cannot get other user private trigger", %{conn: conn} do
     ut =
       insert(:user_trigger,
@@ -308,29 +348,22 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
     telegram_error =
       {:error, "Telegram message not sent. Reason: user with id 1 has blocked the telegram bot."}
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Metric,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Telegram.send_message/2,
-      telegram_error
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      {:ok, ut1} = UserTrigger.by_user_and_id(user.id, trigger.id)
-      {:ok, ut2} = UserTrigger.by_user_and_id(user.id, trigger2.id)
-      assert ut1.trigger.is_active == true
-      assert ut2.trigger.is_active == true
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-      Sanbase.Alert.Scheduler.run_alert(Sanbase.Alert.Trigger.MetricTriggerSettings)
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> telegram_error end)
 
-      # Deactivate only the alert whose only channel is telegram
-      {:ok, ut1} = UserTrigger.by_user_and_id(user.id, trigger.id)
-      {:ok, ut2} = UserTrigger.by_user_and_id(user.id, trigger2.id)
-      assert ut1.trigger.is_active == false
-      assert ut2.trigger.is_active == true
-    end)
+    {:ok, ut1} = UserTrigger.by_user_and_id(user.id, trigger.id)
+    {:ok, ut2} = UserTrigger.by_user_and_id(user.id, trigger2.id)
+    assert ut1.trigger.is_active == true
+    assert ut2.trigger.is_active == true
+
+    Sanbase.Alert.Scheduler.run_alert(Sanbase.Alert.Trigger.MetricTriggerSettings)
+
+    # Deactivate only the alert whose only channel is telegram
+    {:ok, ut1} = UserTrigger.by_user_and_id(user.id, trigger.id)
+    {:ok, ut2} = UserTrigger.by_user_and_id(user.id, trigger2.id)
+    assert ut1.trigger.is_active == false
+    assert ut2.trigger.is_active == true
   end
 
   test "fetches triggers for current user", %{user: user, conn: conn} do
@@ -450,31 +483,30 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
     }
     """
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        conn
-        |> post("/graphql", query_skeleton(query, "publicTriggersForUser"))
-        |> json_response(200)
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
 
-      triggers = result["data"]["publicTriggersForUser"]
-      assert length(triggers) == 1
-      trigger = triggers |> List.first()
-      settings = trigger["trigger"]["settings"]
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query, "publicTriggersForUser"))
+      |> json_response(200)
 
-      # Public settings fields are present
-      assert settings["type"] == trigger_settings["type"]
-      assert settings["metric"] == trigger_settings["metric"]
-      assert settings["target"] == trigger_settings["target"]
-      assert settings["time_window"] == trigger_settings["time_window"]
+    triggers = result["data"]["publicTriggersForUser"]
+    assert length(triggers) == 1
+    trigger = triggers |> List.first()
+    settings = trigger["trigger"]["settings"]
 
-      # Private settings fields are stripped
-      refute Map.has_key?(settings, "channel")
-      refute Map.has_key?(settings, "template")
-      refute Map.has_key?(settings, "extra_explanation")
+    # Public settings fields are present
+    assert settings["type"] == trigger_settings["type"]
+    assert settings["metric"] == trigger_settings["metric"]
+    assert settings["target"] == trigger_settings["target"]
+    assert settings["time_window"] == trigger_settings["time_window"]
 
-      assert trigger["trigger"]["tags"] == []
-    end)
+    # Private settings fields are stripped
+    refute Map.has_key?(settings, "channel")
+    refute Map.has_key?(settings, "template")
+    refute Map.has_key?(settings, "extra_explanation")
+
+    assert trigger["trigger"]["tags"] == []
   end
 
   test "create trending words trigger", %{conn: conn} do
@@ -487,25 +519,24 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
       }
     }
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        create_trigger(conn,
-          title: "Generic title",
-          settings: trigger_settings,
-          tags: ["SAN", "santiment"]
-        )
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
 
-      created_trigger = result["data"]["createTrigger"]["trigger"]
+    result =
+      create_trigger(conn,
+        title: "Generic title",
+        settings: trigger_settings,
+        tags: ["SAN", "santiment"]
+      )
 
-      assert created_trigger["settings"] == trigger_settings
-      assert created_trigger["id"] != nil
+    created_trigger = result["data"]["createTrigger"]["trigger"]
 
-      assert created_trigger["tags"] == [
-               %{"name" => "SAN"},
-               %{"name" => "santiment"}
-             ]
-    end)
+    assert created_trigger["settings"] == trigger_settings
+    assert created_trigger["id"] != nil
+
+    assert created_trigger["tags"] == [
+             %{"name" => "SAN"},
+             %{"name" => "santiment"}
+           ]
   end
 
   test "fetch last_triggered_datetime", context do
@@ -516,37 +547,33 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.prepare_mock(
-      Sanbase.Metric,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      trigger_id =
-        create_trigger(context.conn,
-          settings: default_trigger_settings_string_keys(),
-          cooldown: "1d"
-        )
-        |> get_in(["data", "createTrigger", "trigger", "id"])
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
 
-      Sanbase.Alert.Scheduler.run_alert(Sanbase.Alert.Trigger.MetricTriggerSettings)
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
 
-      last_triggered_datetime =
-        get_trigger_by_id(context.conn, trigger_id)
-        |> get_in(["data", "getTriggerById", "trigger", "lastTriggeredDatetime"])
+    trigger_id =
+      create_trigger(context.conn,
+        settings: default_trigger_settings_string_keys(),
+        cooldown: "1d"
+      )
+      |> get_in(["data", "createTrigger", "trigger", "id"])
 
-      datetime = Sanbase.Utils.DateTime.from_iso8601!(last_triggered_datetime)
+    Sanbase.Alert.Scheduler.run_alert(Sanbase.Alert.Trigger.MetricTriggerSettings)
 
-      # Check the difference to be at most 11 seconds as the last_triggered_datetime
-      # is used as part of a cache key and because of that it is rounded per 10 seconds.
-      assert Sanbase.TestUtils.datetime_close_to(
-               Timex.now(),
-               datetime,
-               31,
-               :seconds
-             )
-    end)
+    last_triggered_datetime =
+      get_trigger_by_id(context.conn, trigger_id)
+      |> get_in(["data", "getTriggerById", "trigger", "lastTriggeredDatetime"])
+
+    datetime = Sanbase.Utils.DateTime.from_iso8601!(last_triggered_datetime)
+
+    # Check the difference to be at most 11 seconds as the last_triggered_datetime
+    # is used as part of a cache key and because of that it is rounded per 10 seconds.
+    assert Sanbase.TestUtils.datetime_close_to(
+             Timex.now(),
+             datetime,
+             31,
+             :seconds
+           )
   end
 
   test "fetch alerts triggered left to send", context do
@@ -557,30 +584,26 @@ defmodule SanbaseWeb.Graphql.TriggersApiTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 4)
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Telegram.send_message/2, {:ok, "OK"})
-    |> Sanbase.Mock.prepare_mock(
-      Sanbase.Metric,
-      :aggregated_timeseries_data,
-      mock_fun
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, mock_fun)
+
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _, _ -> {:ok, "OK"} end)
+
+    create_trigger(context.conn,
+      settings: default_trigger_settings_string_keys(),
+      cooldown: "1d"
     )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      create_trigger(context.conn,
-        settings: default_trigger_settings_string_keys(),
-        cooldown: "1d"
-      )
-      |> get_in(["data", "createTrigger", "trigger", "id"])
+    |> get_in(["data", "createTrigger", "trigger", "id"])
 
-      Sanbase.Alert.Scheduler.run_alert(Sanbase.Alert.Trigger.MetricTriggerSettings)
+    Sanbase.Alert.Scheduler.run_alert(Sanbase.Alert.Trigger.MetricTriggerSettings)
 
-      result =
-        get_alerts_sent_limits(context.conn)
-        |> get_in(["data", "currentUser", "settings"])
+    result =
+      get_alerts_sent_limits(context.conn)
+      |> get_in(["data", "currentUser", "settings"])
 
-      telegram_limit = result["alertsPerDayLimit"]["telegram"]
-      telegram_left = result["alertsPerDayLimitLeft"]["telegram"]
+    telegram_limit = result["alertsPerDayLimit"]["telegram"]
+    telegram_left = result["alertsPerDayLimitLeft"]["telegram"]
 
-      assert telegram_limit == telegram_left + 1
-    end)
+    assert telegram_limit == telegram_left + 1
   end
 
   defp get_alerts_sent_limits(conn) do

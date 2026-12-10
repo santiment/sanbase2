@@ -34,9 +34,14 @@ config :tzdata, :autoupdate, :disabled
 
 config :tesla, disable_deprecated_builder_warning: true
 
+# Since ethereumex 0.14 the HTTP client is Finch, not HTTPoison. The
+# :http_options are passed as-is to Finch.request/3, which accepts only
+# [:pool_timeout, :receive_timeout, :request_timeout, :pool_strategy].
+# The connect timeout is a pool (Mint) option, not a per-request one.
 config :ethereumex,
   url: "https://ethereum.santiment.net",
-  http_options: [timeout: 25_000, recv_timeout: 25_000],
+  http_options: [receive_timeout: 25_000],
+  http_pool_options: %{default: [conn_opts: [transport_opts: [timeout: 25_000]]]},
   http_headers: [{"Content-Type", "application/json"}]
 
 config :event_bus,
@@ -56,7 +61,7 @@ config :sanbase,
 # in `lib/sanbase/application/web.ex`.
 config :sanbase, :use_rehydrating_cache, true
 
-config :sanbase, Sanbase.PromEx,
+config :sanbase, SanbaseWeb.Prometheus,
   disabled: false,
   manual_metrics_start_delay: :no_delay,
   drop_metrics_groups: [],
@@ -80,6 +85,15 @@ config :sanbase, Sanbase.RepoReader,
   projects_data_endpoint_secret: {:system, "PROJECTS_DATA_ENDPOINT_SECRET"}
 
 config :sanbase, Sanbase.Price.Validator, enabled: {:system, "PRICE_VALIDATOR_ENABLED", true}
+
+# enforce off: requests that would be denied a metric version are logged and allowed.
+config :sanbase, Sanbase.Billing.Plan.MetricVersionAccess,
+  enforce: {:system, "METRIC_VERSION_ACCESS_ENFORCE", true},
+  # Comma-separated user ids that keep the 2.0 family (modern:v1) whatever their plan.
+  exempt_user_ids: {:system, "METRIC_VERSION_ACCESS_EXEMPT_USER_IDS", ""}
+
+config :sanbase, Sanbase.Metric.AvailableMetricsCircuitBreaker,
+  enabled: {:system, "AVAILABLE_METRICS_CIRCUIT_BREAKER_ENABLED", true}
 
 config :sanbase, Sanbase.Cryptocompare, api_key: {:system, "CRYPTOCOMPARE_API_KEY"}
 
@@ -112,22 +126,23 @@ config :sanbase, Sanbase.EventBus.KafkaExporterSubscriber,
 config :sanbase, Sanbase.ExternalServices.RateLimiting.Server,
   implementation_module: Sanbase.ExternalServices.RateLimiting.WaitServer
 
-config :sanbase, Sanbase.ClickhouseRepo,
+# `:timeout` is one absolute budget for pool wait + query, and it can't
+# interrupt an in-flight recv — hence 85s, not the 102s of headroom above.
+# queue_target/queue_interval are CoDel load shedding, not timeouts.
+# See docs/timeouts.md.
+clickhouse_opts = [
   adapter: Ecto.Adapters.Postgres,
-  queue_target: 10_000,
-  queue_interval: 30_000,
-  timeout: 100_000,
-  max_overflow: 3,
-  scheme: :http
-
-clickhouse_read_only_opts = [
-  adapter: Ecto.Adapters.Postgres,
-  queue_target: 60_000,
-  queue_interval: 60_000,
-  timeout: 100_000,
+  queue_target: 5_000,
+  queue_interval: 20_000,
+  timeout: 85_000,
   max_overflow: 3,
   scheme: :http
 ]
+
+config :sanbase, Sanbase.ClickhouseRepo, clickhouse_opts
+
+# Per-plan read-only repos share the read-write budgets.
+clickhouse_read_only_opts = clickhouse_opts
 
 config :sanbase, Sanbase.ClickhouseRepo.ReadOnly, clickhouse_read_only_opts
 config :sanbase, Sanbase.ClickhouseRepo.FreeUser, clickhouse_read_only_opts
@@ -179,9 +194,12 @@ config :logger, :console,
 # Error tracking
 config :sentry,
   json_library: Jason,
+  before_send: {Sanbase.Sentry.BeforeSend, :before_send},
   environment_name: Mix.env(),
   enable_source_code_context: true,
   root_source_code_path: File.cwd!(),
+  # Mark our own frames as "in app". Sanbase.Sentry.Throttle groups exceptions by them.
+  in_app_module_allow_list: [Sanbase, SanbaseWeb],
   integrations: [
     oban: [
       # Capture errors:
@@ -190,11 +208,6 @@ config :sentry,
       cron: [enabled: true]
     ]
   ]
-
-config :earmark,
-  # disable using parallel map die to timeout errors
-  timeout: nil,
-  mapper: &Enum.map/2
 
 config :tesla,
   adapter: {Tesla.Adapter.Hackney, recv_timeout: 30_000}
@@ -254,7 +267,7 @@ config :sanbase, Sanbase.MetricExporter.S3, bucket: {:system, "METRICS_EXPORTER_
 config :libcluster,
   topologies: [
     postgres_topology: [
-      strategy: LibclusterPostgres.Strategy,
+      strategy: Sanbase.Cluster.PostgresStrategy,
       config: [
         hostname: "localhost",
         username: "postgres",
@@ -280,6 +293,12 @@ config :sanbase, Sanbase.Intercom, api_key: {:system, "INTERCOM_API_KEY"}
 config :sanbase, Sanbase.Affiliate.FirstPromoterApi,
   api_id: {:system, "FIRST_PROMOTER_API_ID"},
   api_key: {:system, "FIRST_PROMOTER_API_KEY"}
+
+# Per-pod BEAM/OS memory sampling recorded to Postgres every minute,
+# shown on the admin panel at /admin/memory_stats
+config :sanbase, Sanbase.Monitoring.MemoryCollector,
+  enabled: {:system, "MEMORY_COLLECTOR_ENABLED", "true"},
+  retention_days: {:system, "MEMORY_COLLECTOR_RETENTION_DAYS", "90"}
 
 config :sanbase, Oban.Web,
   repo: Sanbase.Repo,
@@ -308,12 +327,13 @@ config :boruta, Boruta.Oauth,
 
 config :nostrum,
   token: {:system, "DISCORD_BOT_QUERY_TOKEN"},
+  # No privileged intents: the bot only reacts to messages that @mention it
+  # (Discord delivers their content without :message_content) and checks Pro
+  # roles via the single Get Guild Member REST call (no :guild_members needed).
   gateway_intents: [
     :guilds,
-    :guild_members,
     :direct_messages,
-    :guild_messages,
-    :message_content
+    :guild_messages
   ]
 
 config :ex_audit,
@@ -327,7 +347,7 @@ config :ex_audit,
 
 config :sanbase, Sanbase.Metric.Registry.Sync,
   sync_secret: "secret_only_on_prod",
-  export_secret: "export_secret_only_on_prod"
+  export_secret: System.get_env("METRIC_REGISTRY_EXPORT_SECRET") || "export_secret_only_on_prod"
 
 # Import configs
 import_config "ueberauth_config.exs"
@@ -335,6 +355,40 @@ import_config "scrapers_config.exs"
 import_config "notifications_config.exs"
 import_config "stripe_config.exs"
 import_config "scheduler_config.exs"
+
+# Reranker for Sanbase.Knowledge retrieval. The dispatcher in
+# Sanbase.Knowledge.Reranker reads this and falls back to Noop if unset.
+config :sanbase, Sanbase.Knowledge.Reranker, default: Sanbase.Knowledge.Reranker.OpenAI
+
+# Abuse guard for public queries that trigger paid upstream calls (OpenAI embedding +
+# LLM rerank for the Academy search, aiserver for autocomplete). Each caller must fit
+# every `{limit, window_ms}` window: per minute against bursts, per hour/day to cap the
+# LLM spend of one caller. Anonymous callers are keyed by remote IP, authenticated ones
+# (API key / JWT) by user id. Node-local counters - see PublicRateLimit moduledoc.
+config :sanbase, SanbaseWeb.Graphql.Middlewares.PublicRateLimit,
+  academy_search: [
+    anonymous: [{10, :timer.minutes(1)}, {100, :timer.hours(1)}, {300, :timer.hours(24)}],
+    authenticated: [{60, :timer.minutes(1)}, {1_000, :timer.hours(1)}, {5_000, :timer.hours(24)}]
+  ],
+  academy_autocomplete: [
+    anonymous: [{60, :timer.minutes(1)}, {600, :timer.hours(1)}, {2_000, :timer.hours(24)}],
+    authenticated: [
+      {120, :timer.minutes(1)},
+      {2_000, :timer.hours(1)},
+      {10_000, :timer.hours(24)}
+    ]
+  ],
+  # sendChatMessage (Academy Q&A and DYOR): the most expensive call, a person types
+  # a few messages a minute at most.
+  chat_message: [
+    anonymous: [{5, :timer.minutes(1)}, {30, :timer.hours(1)}, {100, :timer.hours(24)}],
+    authenticated: [{20, :timer.minutes(1)}, {200, :timer.hours(1)}, {1_000, :timer.hours(24)}]
+  ],
+  # ethLoginChallenge: every call stores a row. A person needs one per wallet login.
+  eth_login_challenge: [
+    anonymous: [{30, :timer.minutes(1)}, {300, :timer.hours(1)}],
+    authenticated: [{30, :timer.minutes(1)}, {300, :timer.hours(1)}]
+  ]
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.

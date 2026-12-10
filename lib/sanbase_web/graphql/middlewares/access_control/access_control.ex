@@ -37,26 +37,23 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
   alias Sanbase.Billing.{
     Plan,
     Plan.AccessChecker,
+    Plan.Bundle.Package,
+    Plan.Bundle.PackageSnapshot,
     Product
   }
 
   @freely_available_slugs ["santiment"]
   @minimal_datetime_param ~U[2009-01-01 00:00:00Z]
 
-  # Apply restrictions based on the subscription plan and query made. The check
-  # is split into two main categories:
-  # - When the auth method is `basic` - no restrictions are applied and only
-  #   some sanity checks are done
-  # - When the auth method is not `basic` - all the required checks are done
+  # Restrictions from the subscription plan and the query. Auth method `basic` gets only
+  # sanity checks; every other one gets the full set.
   def call(resolution, opts) do
     resolution
     |> transform_resolution(opts)
     |> check_has_access(opts)
   end
 
-  # The name of the query/mutation can be passed in snake case or camel case.
-  # Here we transform the name to an atom in snake case for consistency
-  # and faster comparison of atoms
+  # The name arrives in snake or camel case; normalize to a snake case atom.
   defp transform_resolution(%Resolution{context: context} = resolution, opts) do
     context =
       context
@@ -69,7 +66,7 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
   defp extract_selector_data(%Absinthe.Resolution{} = resolution, _opts) do
     %{arguments: arguments} = resolution
 
-    # Make it easier to check cases where we have either %{selector: %{slug: slug}} or just %{slug: slug}
+    # Handles both %{selector: %{slug: slug}} and a bare %{slug: slug}.
     extracted_slug = Map.get(arguments, :slug) || get_in(arguments, [:selector, :slug])
 
     %{__slug__: extracted_slug}
@@ -88,9 +85,8 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
       |> String.to_existing_atom()
       |> get_query_or_argument(source, arguments)
 
-    # Make it easier to work with the getMetric's `metric` argument,
-    # so resolution.source does not need to be checked. This way it can
-    # also be extracted from aggregatedTimeseriesData on a project type
+    # Lifts getMetric's `metric` argument so resolution.source needs no checking, and it
+    # can also be taken from aggregatedTimeseriesData on a project type.
     extracted_metric =
       case query_atom_name do
         {:metric, metric} -> metric
@@ -100,9 +96,8 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     %{__query_argument_atom_name__: query_atom_name, __metric__: extracted_metric}
   end
 
-  # Basic auth should have no restrictions. Check only the sanity of the `from`
-  # and `to` params. This includes checks that `to` is after `from` and that
-  # both are after 2009-01-01T00:00:00Z.
+  # Basic auth has no restrictions - only sanity checks on `from`/`to`: `to` after
+  # `from`, both after 2009-01-01T00:00:00Z.
   defp check_has_access(
          %Resolution{context: %{auth: %{auth_method: :basic}}} = resolution,
          _opts
@@ -146,8 +141,7 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     end
   end
 
-  # The auth method is not `basic` and the slug is not one of the freely available slugs
-  # all of the required checks are done
+  # Not `basic` auth and not a freely available slug - run all the checks.
   defp check_has_access(%Resolution{} = resolution, opts) do
     full_check_has_access(resolution, opts)
   end
@@ -161,12 +155,8 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     |> apply_if_not_resolved(&check_from_to_both_outside/1)
   end
 
-  # If a step has rejected the access, the resolution goes into a resolved
-  # state so no further checks are needed. This way it can also
-  # return the "most specific" error message. For example if a user does
-  # not have any access to a metric it makes no sense to check the from-to
-  # params and return errors for them instead of the more specific error -
-  # no access for this metric because of the plan.
+  # A rejecting step resolves the resolution, so no further checks run and the error stays
+  # the most specific one - from-to errors are noise next to "no access to this metric".
   defp apply_if_not_resolved(%Resolution{state: :resolved} = resolution, _) do
     resolution
   end
@@ -241,13 +231,8 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     end
   end
 
-  # The request will be granted further access in two cases:
-  # - The request contains a shared access token that has access to the
-  #   query/metric. This can also be an anonymous user who has this token.
-  # - The user has a subscription plan that has access to the query/metric.
-  #
-  # The shared access token is checked first and if it gives access to the
-  # request, the user plan access is bypassed
+  # Access comes from a shared access token covering the query/metric (its holder can be
+  # anonymous) or from the user's plan. The token is checked first and bypasses the plan.
   defp check_plan_has_access(%Resolution{} = resolution) do
     case check_shared_access_token_has_access?(resolution) do
       true -> resolution
@@ -295,10 +280,16 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     %{
       plan_name: plan_name,
       requested_product: requested_product,
-      subscription_product: subscription_product
+      subscription_product: subscription_product,
+      entitlement: entitlement
     } = context_to_plan_name_product_code(context)
 
-    case AccessChecker.plan_has_access?(query_or_argument, requested_product, plan_name) do
+    case AccessChecker.plan_has_access?(
+           query_or_argument,
+           requested_product,
+           plan_name,
+           entitlement
+         ) do
       true ->
         resolution
 
@@ -333,6 +324,34 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     """
   end
 
+  # A bundle's access comes from the packages it bought, not the plan ladder, so `min_plan`
+  # has no answer here - it told a customer paying $1050/month to "upgrade to SANAPI FREE".
+  # They need the name of the package the metric is sold in.
+  defp build_access_error_message(
+         argument,
+         argument_name,
+         "BUNDLE" <> _,
+         requested_product,
+         subscription_product
+       ) do
+    product = subscription_product || requested_product
+
+    case bundle_packages_for(argument, argument_name) do
+      [] ->
+        """
+        The #{argument} #{argument_name} is not included in your #{product} bundle. \
+        It is not part of any package that is currently sold - please contact Santiment.
+        """
+
+      slugs ->
+        """
+        The #{argument} #{argument_name} is not included in your #{product} bundle. \
+        It is part of #{packages_phrase(slugs)} - add it with the addBundleItem \
+        mutation, or contact Santiment.
+        """
+    end
+  end
+
   defp build_access_error_message(
          argument,
          argument_name,
@@ -340,7 +359,9 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
          requested_product,
          subscription_product
        ) do
-    min_plan = AccessChecker.min_plan({argument, argument_name}, requested_product)
+    min_plan =
+      AccessChecker.min_plan({argument, argument_name}, requested_product)
+      |> upgrade_plan_name(requested_product)
 
     """
     The #{argument} #{argument_name} is not accessible with the currently used \
@@ -353,8 +374,37 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     """
   end
 
-  # If the query is marked as having free realtime and historical data
-  # do not restrict anything
+  # SanAPI has no MAX plan - its top tier starts at BUSINESS_MAX.
+  defp upgrade_plan_name("MAX", "SANAPI"), do: "BUSINESS_MAX"
+  defp upgrade_plan_name(min_plan, _requested_product), do: min_plan
+
+  # Only metrics are sold in packages. Queries and signals reach here too (every bundle
+  # gets all of them, so a refusal is unexpected rather than impossible) and are matched
+  # out rather than looked up: a name coinciding with a metric would name a wrong package.
+  defp bundle_packages_for(:metric, metric_name),
+    do: PackageSnapshot.packages_containing(metric_name)
+
+  defp bundle_packages_for(_argument, _argument_name), do: []
+
+  # "the Development Data package" / "the Market Data and On-chain Labels packages"
+  defp packages_phrase([slug]), do: "the #{package_name(slug)} package"
+
+  defp packages_phrase(slugs) do
+    {rest, [last]} = slugs |> Enum.map(&package_name/1) |> Enum.split(-1)
+
+    "the #{Enum.join(rest, ", ")} and #{last} packages"
+  end
+
+  # `by_slug/1` cannot fail on a slug from `packages_containing/1`. The error branch is
+  # there because a CaseClauseError here would hide the refusal it explains.
+  defp package_name(slug) do
+    case Package.by_slug(slug) do
+      {:ok, %{name: name}} -> name
+      {:error, _reason} -> slug
+    end
+  end
+
+  # Queries marked as free realtime and historical are not restricted.
   defp maybe_apply_restrictions(%Resolution{} = resolution, %{
          allow_realtime_data: true,
          allow_historical_data: true
@@ -362,8 +412,7 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     resolution
   end
 
-  # Dispatch the resolution of restricted and not-restricted queries to
-  # different functions if there are `from` and `to` parameters
+  # With `from` and `to` present, restricted and unrestricted queries take different paths.
   defp maybe_apply_restrictions(
          %Resolution{
            context: %{__query_argument_atom_name__: query_or_argument},
@@ -426,8 +475,7 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
          _middleware_args,
          query_or_argument
        ) do
-    # The shared access token always has an access to a closed range, so
-    # full historical/realtime data is not allowed
+    # A shared access token grants a closed range, never full history or realtime.
     middleware_args = %{allow_historical_data: true, allow_realtime_data: true}
 
     %{
@@ -449,7 +497,9 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     %{
       plan_name: plan_name,
       requested_product: requested_product,
-      subscription_product: subscription_product
+      subscription_product: subscription_product,
+      entitlement: entitlement,
+      grant: grant
     } = context_to_plan_name_product_code(context)
 
     historical_data_in_days =
@@ -457,7 +507,9 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
         query_or_argument,
         requested_product,
         subscription_product,
-        plan_name
+        plan_name,
+        entitlement,
+        grant
       )
 
     realtime_data_cut_off_in_days =
@@ -465,7 +517,8 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
         query_or_argument,
         requested_product,
         subscription_product,
-        plan_name
+        plan_name,
+        entitlement
       )
 
     case query_or_argument do
@@ -570,13 +623,14 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
         resolution
 
       _ ->
-        # If we reach here the first time we checked `to < from` was not true
-        # This means that the middleware rewrote the params in a way that this is
-        # now true. If that happens - both from and to are outside the allowed interval
+        # `to < from` was false on the first check, so the middleware rewrote the params
+        # into it - which means both are outside the allowed interval.
         %{
           plan_name: plan_name,
           requested_product: requested_product,
-          subscription_product: subscription_product
+          subscription_product: subscription_product,
+          entitlement: entitlement,
+          grant: grant
         } = context_to_plan_name_product_code(context)
 
         query_or_argument = context[:__query_argument_atom_name__]
@@ -586,7 +640,9 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
             query_or_argument,
             requested_product,
             subscription_product,
-            plan_name
+            plan_name,
+            entitlement,
+            grant
           )
 
         resolution
@@ -655,7 +711,22 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
     %{
       plan_name: plan_name,
       requested_product: requested_product,
-      subscription_product: subscription_product
+      subscription_product: subscription_product,
+      entitlement: bundle_entitlement(context),
+      grant: grant(context)
     }
   end
+
+  # Only bundle plans read this. Every bundle subscription is named `BUNDLE`, so the plan
+  # name identifies nothing and what the customer bought has to travel with the request.
+  # `auth_plug.ex` puts the subscription in the context; this keeps it from being dropped
+  # on the way to the access checker. See §5.8 of docs/composable-api-plans-handover.md.
+  defp bundle_entitlement(context),
+    do: Sanbase.Billing.Subscription.bundle_entitlement(context[:auth][:subscription])
+
+  # The sales-applied add-on, from the same subscription the plan name came from - so a
+  # grant can never be read against a different subscription than the one it was written
+  # against. `nil` for everyone who has no add-on, which is almost everyone. See §8 GR.
+  defp grant(context),
+    do: Sanbase.Billing.Subscription.grant(context[:auth][:subscription])
 end

@@ -38,6 +38,15 @@ defmodule SanbaseWeb.AdminFormsLive do
         ]
       },
       %{
+        title: "Metric versions",
+        description: """
+        Add metric versions and choose which SanAPI and Sanbase plans can use each one
+        """,
+        buttons: [
+          %{url: ~p"/admin/metric_versions", text: "Open"}
+        ]
+      },
+      %{
         title: "Monitored Twitter Handle Submissions",
         description: """
         Approve or decline submissions for new Twitter handles to be monitored, suggested by users.
@@ -91,6 +100,17 @@ defmodule SanbaseWeb.AdminFormsLive do
         """,
         buttons: [
           %{url: ~p"/admin/notifications/broadcast", text: "Open"}
+        ]
+      },
+      %{
+        title: "Deep Research Agent",
+        description: """
+        Ask the deep research agent a question about crypto assets and markets. It plans the
+        research, runs web searches and Santiment data tools, and writes a cited report.
+        Sessions are saved per user and can be shared with other admins.
+        """,
+        buttons: [
+          %{url: ~p"/admin/deep_research", text: "Open"}
         ]
       }
     ]

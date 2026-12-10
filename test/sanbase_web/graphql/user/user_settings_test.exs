@@ -66,6 +66,27 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
     assert UserSettings.settings_for(user, force: true) |> Map.get(:is_beta_mode) == false
   end
 
+  test "toggle dev activity updates subscription", %{user: user, conn: conn} do
+    assert UserSettings.settings_for(user, force: true)
+           |> Map.get(:is_subscribed_dev_activity_updates) == false
+
+    query = toggle_dev_activity_updates_query(true)
+    result = conn |> execute(query, "updateUserSettings")
+
+    assert result == %{"isSubscribedDevActivityUpdates" => true}
+
+    assert UserSettings.settings_for(user, force: true)
+           |> Map.get(:is_subscribed_dev_activity_updates) == true
+
+    query = toggle_dev_activity_updates_query(false)
+    result = conn |> execute(query, "updateUserSettings")
+
+    assert result == %{"isSubscribedDevActivityUpdates" => false}
+
+    assert UserSettings.settings_for(user, force: true)
+           |> Map.get(:is_subscribed_dev_activity_updates) == false
+  end
+
   test "change theme", %{user: user, conn: conn} do
     query = change_theme_query("nightmode")
     result = conn |> execute(query, "updateUserSettings")
@@ -185,7 +206,7 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
              "favorite_metrics" => ["daily_active_addresses", "nvt"],
              "isSubscribedBiweeklyReport" => false,
              "isSubscribedEduEmails" => true,
-             "isSubscribedWeeklyNewsletter" => true,
+             "isSubscribedWeeklyNewsletter" => false,
              "isSubscribedMonthlyNewsletter" => true,
              "isSubscribedMarketingEmails" => false,
              "isSubscribedMetricUpdates" => false
@@ -206,7 +227,7 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
              "favorite_metrics" => [],
              "isSubscribedBiweeklyReport" => false,
              "isSubscribedEduEmails" => true,
-             "isSubscribedWeeklyNewsletter" => true,
+             "isSubscribedWeeklyNewsletter" => false,
              "isSubscribedMonthlyNewsletter" => true,
              "isSubscribedMarketingEmails" => false,
              "isSubscribedMetricUpdates" => false
@@ -228,7 +249,7 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
       result = execute_query(context.conn, current_user_query(), "currentUser")
 
       assert result["settings"]["isSubscribedEduEmails"]
-      assert result["settings"]["isSubscribedWeeklyNewsletter"]
+      refute result["settings"]["isSubscribedWeeklyNewsletter"]
       assert result["settings"]["isSubscribedMonthlyNewsletter"]
       refute result["settings"]["isSubscribedBiweeklyReport"]
     end
@@ -271,6 +292,29 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
       assert result["isSubscribedBiweeklyReport"]
     end
 
+    test "alerts limit is validated when subscribing to the bi-weekly report", context do
+      insert(:subscription_pro_sanbase, user: context.user)
+
+      assert {:error, "Email limit cannot be more than 200"} =
+               Sanbase.Accounts.UserSettings.update_settings(context.user, %{
+                 is_subscribed_biweekly_report: true,
+                 alerts_per_day_limit: %{"email" => 500, "telegram" => 10}
+               })
+    end
+
+    test "bi-weekly report opt-in is saved together with valid alerts limits", context do
+      insert(:subscription_pro_sanbase, user: context.user)
+
+      assert {:ok, %{settings: settings}} =
+               Sanbase.Accounts.UserSettings.update_settings(context.user, %{
+                 is_subscribed_biweekly_report: true,
+                 alerts_per_day_limit: %{"email" => 50, "telegram" => 100}
+               })
+
+      assert settings.is_subscribed_biweekly_report
+      assert %{"email" => 50, "telegram" => 100} = settings.alerts_per_day_limit
+    end
+
     test "toggle metric updates email setting", context do
       expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
       expect(Sanbase.Email.MockMailjetApi, :unsubscribe, fn _, _ -> :ok end)
@@ -282,7 +326,36 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
       result = execute_mutation(context.conn, query)
       refute result["isSubscribedMetricUpdates"]
     end
+
+    for {deployment_env, list} <- [
+          {nil, :metric_updates_dev},
+          {"stage", :metric_updates_stage},
+          {"prod", :metric_updates}
+        ] do
+      test "metric updates toggle uses the #{list} list in #{deployment_env || "dev"}", context do
+        previous = System.get_env("DEPLOYMENT_ENVIRONMENT")
+        set_deployment_env(unquote(deployment_env))
+        on_exit(fn -> set_deployment_env(previous) end)
+
+        test_pid = self()
+
+        expect(Sanbase.Email.MockMailjetApi, :subscribe, fn list, _email ->
+          send(test_pid, {:subscribed_to, list})
+          :ok
+        end)
+
+        query = update_user_settings("isSubscribedMetricUpdates: true")
+        execute_mutation(context.conn, query)
+
+        Sanbase.EventBus.drain_topics(Sanbase.EventBus.UserEventsSubscriber.topics(), 10_000)
+        assert_received {:subscribed_to, unquote(list)}
+      end
+    end
   end
+
+  # nil means no DEPLOYMENT_ENVIRONMENT (dev)
+  defp set_deployment_env(nil), do: System.delete_env("DEPLOYMENT_ENVIRONMENT")
+  defp set_deployment_env(env), do: System.put_env("DEPLOYMENT_ENVIRONMENT", env)
 
   defp current_user_query() do
     """
@@ -335,6 +408,16 @@ defmodule SanbaseWeb.Graphql.UserSettingsTest do
     mutation {
       updateUserSettings(settings: {isBetaMode: #{is_active?}}) {
         isBetaMode
+      }
+    }
+    """
+  end
+
+  defp toggle_dev_activity_updates_query(is_subscribed?) do
+    """
+    mutation {
+      updateUserSettings(settings: {isSubscribedDevActivityUpdates: #{is_subscribed?}}) {
+        isSubscribedDevActivityUpdates
       }
     }
     """

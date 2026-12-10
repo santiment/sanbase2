@@ -1,11 +1,11 @@
 defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
 
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
@@ -500,7 +500,7 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   describe "views count" do
     test "moderator can see views count" do
       moderator_user = insert(:user)
-      role = insert(:role_san_moderator)
+      role = role(:san_moderator)
       {:ok, _} = Sanbase.Accounts.UserRole.create(moderator_user.id, role.id)
       Sanbase.Cache.clear_all()
 
@@ -667,6 +667,10 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   end
 
   test "get most recent screeners with metrics filter", context do
+    # valid_function?/1 below evaluates the filters; answer them without ClickHouse.
+    # The stub belongs to this test only.
+    Mimic.stub(Sanbase.Metric, :slugs_by_filter, fn _, _, _, _, _, _ -> {:ok, []} end)
+
     function = fn metrics ->
       function = %Sanbase.WatchlistFunction{
         name: "selector",
@@ -685,10 +689,8 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
         }
       }
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_by_filter/6, {:ok, []})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert Sanbase.WatchlistFunction.valid_function?(function)
-      end)
+      # valid_function?/1 returns true or {:error, reason}; a bare assert would accept both
+      assert Sanbase.WatchlistFunction.valid_function?(function) == true
 
       function
     end

@@ -87,6 +87,14 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "*/20 * * * *",
       task: {Sanbase.Billing, :remove_duplicate_subscriptions, []}
     ],
+    expire_bundle_subscription_items: [
+      schedule: "7 * * * *",
+      task: {Sanbase.Billing, :expire_bundle_subscription_items, []}
+    ],
+    cancel_stale_replaced_subscriptions: [
+      schedule: "17 * * * *",
+      task: {Sanbase.Billing, :cancel_stale_replaced_subscriptions, []}
+    ],
     create_free_basic_api: [
       schedule: "*/5 * * * *",
       task: {Sanbase.Billing, :create_free_basic_api, []}
@@ -107,6 +115,10 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "20 * * * *",
       task: {Sanbase.Accounts.User, :sync_subscribed_users_with_changed_email, []}
     ],
+    reconcile_api_business_onboarding_list: [
+      schedule: "15 4 * * *",
+      task: {Sanbase.Email.ApiBusinessOnboardingList, :reconcile, []}
+    ],
     update_all_uniswap_san_staked_users: [
       schedule: "4-59/30 * * * *",
       task: {Sanbase.Accounts.User.UniswapStaking, :update_all_uniswap_san_staked_users, []}
@@ -115,13 +127,23 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "7-59/30 * * * *",
       task: {Sanbase.Billing, :sync_liquidity_subscriptions_staked_users, []}
     ],
-    sync_stripe_transactions: [
-      schedule: "30 00 * * *",
-      task: {Sanbase.Billing.StripeSync, :run, []}
+    # Mirrors the invoices settled from a Stripe credit balance - crypto and wire
+    # payments - which produce no card charge.
+    sync_stripe_credit_payments: [
+      schedule: "45 00 * * *",
+      task: {Sanbase.Billing.CreditPayments.Sync, :run, []}
     ],
-    intercom_to_kafka: [
-      schedule: "30 01 * * *",
-      task: {Sanbase.Intercom, :intercom_to_kafka, []}
+    # Mirrors every Stripe invoice and its lines, card paid or not, for the Business
+    # Clients page: revenue, churn and renewal are all derived from the lines.
+    sync_stripe_invoices: [
+      schedule: "00 01 * * *",
+      task: {Sanbase.Billing.InvoiceMirror.Sync, :run, []}
+    ],
+    # Freezes each business client's numbers and the month's churn and renewal on the
+    # 1st, after the invoice sync above has picked up the renewals of the last day.
+    business_clients_monthly_snapshot: [
+      schedule: "30 03 1 * *",
+      task: {Sanbase.Billing.BusinessClients.Snapshots, :run, []}
     ],
     sync_newly_registered_to_intercom: [
       schedule: "30 03 * * *",

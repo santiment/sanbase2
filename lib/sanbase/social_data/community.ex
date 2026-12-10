@@ -3,36 +3,61 @@ defmodule Sanbase.SocialData.Community do
 
   alias Sanbase.Utils.Config
 
-  require Logger
   require Mockery.Macro
 
   defp http_client, do: Mockery.Macro.mockable(HTTPoison)
 
   @recv_timeout 25_000
   @sources [:telegram, :reddit]
+  # Count every message in the project's own channels. Metricshub keys the response
+  # data by this search text.
+  @search_text "*"
+  @endpoint "/social_volume_unit"
 
   def community_messages_count(selector, from, to, interval, source)
       when source in [:all, "all", :total, "total"] do
-    result =
-      @sources
-      |> Sanbase.Parallel.flat_map(
-        fn source ->
-          {:ok, result} = community_messages_count(selector, from, to, interval, source)
-          result
-        end,
-        max_concurrency: 4
-      )
-      |> Sanbase.Utils.Transform.sum_by_datetime(:mentions_count)
+    @sources
+    |> Sanbase.Parallel.map(
+      fn source -> community_messages_count(selector, from, to, interval, source) end,
+      max_concurrency: 4,
+      # Outlast the HTTP recv_timeout so the request returns its own error
+      timeout: @recv_timeout + 5_000,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, data}, {:ok, acc} ->
+        {:cont, {:ok, data ++ acc}}
 
-    {:ok, result}
+      {:error, _} = error, _acc ->
+        {:halt, error}
+
+      {:exit, {source, reason}}, _acc ->
+        error =
+          warn_result(
+            "Dropped community messages count for source #{source} and #{inspect(selector)}. Reason: #{inspect(reason)}"
+          )
+
+        {:halt, error}
+    end)
+    |> Sanbase.Utils.Transform.maybe_apply_function(
+      &Sanbase.Utils.Transform.sum_by_datetime(&1, :mentions_count)
+    )
   end
 
   def community_messages_count(%{slug: slug}, from, to, interval, source) do
     community_messages_count_request(slug, from, to, interval, source |> to_string())
     |> case do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
-        {:ok, result} = Jason.decode(body)
-        community_messages_count_result(result)
+        case Jason.decode(body) do
+          {:ok, result} ->
+            community_messages_count_result(result)
+
+          {:error, error} ->
+            error_result(
+              "Cannot decode community messages count response for project #{slug}: #{Exception.message(error)}"
+            )
+        end
 
       {:ok, %HTTPoison.Response{status_code: status}} ->
         warn_result(
@@ -51,7 +76,7 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_request(slug, from, to, interval, source) do
-    url = "#{metrics_hub_url()}/social_volume_unit"
+    url = "#{metrics_hub_url()}#{@endpoint}"
 
     options = [
       recv_timeout: @recv_timeout,
@@ -61,7 +86,7 @@ defmodule Sanbase.SocialData.Community do
         {"to_timestamp", to |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
         {"interval", interval},
         {"source", to_string(source)},
-        {"search_text", "*"},
+        {"search_text", @search_text},
         {"include_units", "own"}
       ]
     ]
@@ -70,17 +95,24 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_result(%{"data" => data}) do
-    result =
-      data
-      |> Enum.map(fn {timestamp, value} ->
-        %{
-          datetime: Sanbase.Utils.DateTime.from_iso8601!(timestamp),
-          mentions_count: value
-        }
-      end)
-      |> Enum.sort_by(& &1.datetime, {:asc, DateTime})
+    case Sanbase.SocialData.Utils.element_timeseries(data, @search_text, @endpoint) do
+      {:ok, timeseries} ->
+        result =
+          timeseries
+          |> Enum.map(fn {timestamp, value} ->
+            %{
+              datetime: Sanbase.Utils.DateTime.from_iso8601!(timestamp),
+              mentions_count: value
+            }
+          end)
+          |> Enum.sort_by(& &1.datetime, {:asc, DateTime})
 
-    {:ok, result}
+        {:ok, result}
+
+      {:error, _error} ->
+        # The details are logged and reported to Sentry by element_timeseries/3
+        {:error, "Error fetching community messages count."}
+    end
   end
 
   defp community_messages_count_result(%{"error" => %{"message" => error_msg}}) do
@@ -88,7 +120,7 @@ defmodule Sanbase.SocialData.Community do
   end
 
   defp community_messages_count_result(result) do
-    Logger.error("Unexpected community messages count result: #{inspect(result)}")
+    Sanbase.SocialData.Utils.report_unexpected_response(@endpoint, inspect(result, limit: 5))
     {:error, "Error fetching community messages count."}
   end
 

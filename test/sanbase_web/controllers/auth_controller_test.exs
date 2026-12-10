@@ -87,6 +87,20 @@ defmodule SanbaseWeb.AuthControllerTest do
       assert get_session(conn, :__san_include_jwt_in_redirect_url) == false
     end
 
+    test "logs the redirect URLs without their query", %{conn: conn} do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn
+          |> Plug.Test.init_test_session(%{})
+          |> get("/auth/google", %{
+            "success_redirect_url" => "sanbase://home?access_token=client-secret"
+          })
+        end)
+
+      assert log =~ "success_redirect_url_stored=sanbase://home"
+      refute log =~ "client-secret"
+    end
+
     test "handles URL-encoded sanbase:// URLs", %{conn: conn} do
       # This is what actually happens in production!
       # The URL comes in as "sanbase%3A%2F%2Fauth%2F%3Fauth%3Dgoogle"
@@ -142,6 +156,30 @@ defmodule SanbaseWeb.AuthControllerTest do
     end
   end
 
+  describe "maybe_extend_with_jwt_tokens/3" do
+    @tokens %{access_token: "access.jwt", refresh_token: "refresh.jwt"}
+
+    test "appends the tokens to a sanbase:// deep link when requested" do
+      url = AuthController.maybe_extend_with_jwt_tokens("sanbase://home?tab=x", @tokens, true)
+
+      assert url == "sanbase://home?tab=x&access_token=access.jwt&refresh_token=refresh.jwt"
+    end
+
+    test "never appends the tokens to an https URL, even when requested" do
+      url = "https://app.santiment.net/dashboards?signup=true"
+
+      assert AuthController.maybe_extend_with_jwt_tokens(url, @tokens, true) == url
+    end
+
+    test "does not append the tokens when not requested" do
+      assert AuthController.maybe_extend_with_jwt_tokens("sanbase://home", @tokens, false) ==
+               "sanbase://home"
+
+      assert AuthController.maybe_extend_with_jwt_tokens("sanbase://home", @tokens, nil) ==
+               "sanbase://home"
+    end
+  end
+
   describe "validate_redirect_url/1" do
     test "accepts sanbase:// scheme with any path" do
       assert AuthController.validate_redirect_url("sanbase://home") == true
@@ -158,6 +196,8 @@ defmodule SanbaseWeb.AuthControllerTest do
       assert AuthController.validate_redirect_url("https://insights.santiment.net") == true
       assert AuthController.validate_redirect_url("https://queries.santiment.net") == true
       assert AuthController.validate_redirect_url("https://app-stage.santiment.net") == true
+      assert AuthController.validate_redirect_url("https://business.santiment.net") == true
+      assert AuthController.validate_redirect_url("https://business-stage.santiment.net") == true
     end
 
     test "rejects invalid schemes" do

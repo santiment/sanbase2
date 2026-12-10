@@ -5,10 +5,28 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
   This tool provides a unified view of all trending data - words with their documents
   and stories - in a single response across all crypto projects.
 
+  ## When to use vs `trending_stories_tool`
+
+  This is a superset of `trending_stories_tool`: same stories, plus trending
+  words, their context and AI-generated bull/bear summaries. It calls an LLM, so
+  it is slower and has a tighter per-tool rate-limit sub-cap than every other
+  tool. If only trending stories are needed, call `trending_stories_tool`
+  instead; set `include_words: false` / `include_stories: false` to drop a half
+  that is not needed. Do not call both tools for the same question.
+
   ## Parameters
 
   - `time_period` - Time period for trending data (e.g., '1h', '6h', '1d', '7d'). Defaults to '1h' (last hour).
-  - `size` - Number of items per category to return (max 30). Defaults to 10.
+  - `size` - Number of items per category to return (max 10). Defaults to 10.
+
+  Trends are computed every hour, and each hourly snapshot already ranks what
+  trended over the 24 hours before it (hype score against the previous 14
+  days). So the tool returns snapshots 24 hours apart, oldest first:
+  one for a time_period up to '1d', one per day beyond that (e.g. '3d' gives 3),
+  at most 7. Together they cover the whole window. The more snapshots, the
+  fewer items each holds (`size` for one or two, down to 3 for a week).
+  `metadata.coverage` says what the snapshots cover and `metadata.covered_since`
+  where coverage starts; past 7 days, older days are not covered.
   - `include_stories` - Include trending stories in response. Defaults to true.
   - `include_words` - Include trending words in response. Defaults to true.
 
@@ -55,7 +73,13 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
 
   require Logger
 
-  @max_trend_periods 2
+  # Each hourly snapshot ranks the 24 hours before it.
+  @snapshot_span_hours 24
+  # One snapshot per day of the window, up to a week.
+  @max_snapshots 7
+  # Items across all snapshots, so a week costs about what two snapshots did.
+  @items_budget 20
+  @min_items_per_snapshot 3
 
   @impl true
   def annotations do
@@ -72,7 +96,8 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
       required: false,
       description: """
       Time period for trending data (e.g., '1h', '6h', '1d', '7d').
-      This parameter defines how far back to look for trending data.
+      Each returned snapshot covers the 24 hours before its datetime, so up to
+      '1d' one snapshot is returned, and one per day beyond that (max 7).
 
       Defaults to '1h' (last hour).
       """
@@ -81,7 +106,7 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
     field(:size, :integer,
       required: false,
       description: """
-      Number of items per category to return (max 30).
+      Number of items per category to return (max 10).
 
       Defaults to 10.
       """
@@ -129,18 +154,18 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
           include_words
         )
 
-      trends_data = limit_trend_periods(trends_data)
-
       response_data =
         %{
           trends: trends_data,
-          metadata: %{
-            time_period: time_period,
-            size: validated_size,
-            period_start: DateTime.to_iso8601(from_datetime),
-            period_end: DateTime.to_iso8601(to_datetime),
-            included_data_types: build_included_types(include_stories, include_words)
-          },
+          metadata:
+            %{
+              time_period: time_period,
+              size: validated_size,
+              period_start: DateTime.to_iso8601(from_datetime),
+              period_end: DateTime.to_iso8601(to_datetime),
+              included_data_types: build_included_types(include_stories, include_words)
+            }
+            |> add_coverage(trends_data, from_datetime, to_datetime),
           errors: errors
         }
         |> Utils.truncate_response()
@@ -159,7 +184,19 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
          include_stories,
          include_words
        ) do
-    interval = determine_interval(from_datetime, to_datetime)
+    # Hourly snapshots, from at least one span back so a short window still
+    # finds the latest snapshot despite social data latency. Snapshots are
+    # picked before the words are enriched: enrichment fetches documents and
+    # calls an LLM for every word it gets.
+    interval = "1h"
+    snapshots = snapshot_count(from_datetime, to_datetime)
+    per_snapshot = items_per_snapshot(snapshots, size)
+
+    from_datetime =
+      Enum.min(
+        [from_datetime, DateTime.add(to_datetime, -@snapshot_span_hours * 3600, :second)],
+        DateTime
+      )
 
     # Launch parallel tasks for data fetching with explicit tracking
     stories_task =
@@ -190,6 +227,9 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
     # Process results and collect errors using explicit data type identification
     {stories_data, stories_errors} = extract_typed_result(results, :stories, include_stories)
     {words_data, words_errors} = extract_typed_result(results, :words, include_words)
+
+    stories_data = pick_snapshots(stories_data, :top_stories, snapshots, per_snapshot)
+    words_data = pick_snapshots(words_data, :top_words, snapshots, per_snapshot)
 
     # Fetch documents for trending words
     {enriched_words, document_errors} = enrich_words_with_documents(words_data)
@@ -229,19 +269,31 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
           {data, []}
 
         {_task, {:ok, {^data_type, data}}} ->
-          error_msg = "Unexpected data format for #{data_type}: #{inspect(data)}"
-          Logger.warning(error_msg)
-          {[], [error_msg]}
+          {[],
+           [
+             Sanbase.Utils.ErrorHandling.internal_error_message(
+               "Unexpected data format for #{data_type}",
+               data
+             )
+           ]}
 
         {_task, {^data_type, data}} ->
-          error_msg = "Unexpected data format for #{data_type}: #{inspect(data)}"
-          Logger.warning(error_msg)
-          {[], [error_msg]}
+          {[],
+           [
+             Sanbase.Utils.ErrorHandling.internal_error_message(
+               "Unexpected data format for #{data_type}",
+               data
+             )
+           ]}
 
         {_task, {:error, error}} ->
-          error_msg = "Failed to fetch #{data_type}: #{inspect(error)}"
-          Logger.warning(error_msg)
-          {[], [error_msg]}
+          {[],
+           [
+             Sanbase.Utils.ErrorHandling.internal_error_message(
+               "Failed to fetch #{data_type}",
+               error
+             )
+           ]}
 
         {_task, nil} ->
           error_msg = "Timeout fetching #{data_type}"
@@ -254,9 +306,13 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
           {[], [error_msg]}
 
         other ->
-          error_msg = "Unexpected result format for #{data_type}: #{inspect(other)}"
-          Logger.warning(error_msg)
-          {[], [error_msg]}
+          {[],
+           [
+             Sanbase.Utils.ErrorHandling.internal_error_message(
+               "Unexpected result format for #{data_type}",
+               other
+             )
+           ]}
       end
     else
       {[], []}
@@ -345,12 +401,6 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
       end)
 
     {enriched_words, []}
-  end
-
-  defp enrich_words_with_documents(words_data) do
-    error_msg = "Invalid words_data format for enrichment: #{inspect(words_data)}"
-    Logger.warning(error_msg)
-    {[], [error_msg]}
   end
 
   defp collect_words_and_documents(words_data) do
@@ -545,17 +595,6 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
     "AI summarization temporarily unavailable. #{doc_count} documents found discussing this trending word."
   end
 
-  defp determine_interval(from_datetime, to_datetime) do
-    diff_hours = DateTime.diff(to_datetime, from_datetime, :hour)
-
-    cond do
-      diff_hours <= 24 -> "1h"
-      # 1 week
-      diff_hours <= 168 -> "6h"
-      true -> "1d"
-    end
-  end
-
   defp format_story(story) do
     %{
       title: story.title,
@@ -594,19 +633,80 @@ defmodule Sanbase.MCP.CombinedTrendsTool do
     types
   end
 
-  defp limit_trend_periods(trends_data) do
-    trends_data
-    |> maybe_take_recent(:trending_stories, @max_trend_periods)
-    |> maybe_take_recent(:trending_words, @max_trend_periods)
+  defp snapshot_count(from_datetime, to_datetime) do
+    hours = DateTime.diff(to_datetime, from_datetime, :second) / 3600
+
+    hours
+    |> Kernel./(@snapshot_span_hours)
+    |> Float.ceil()
+    |> trunc()
+    |> max(1)
+    |> min(@max_snapshots)
   end
 
-  defp maybe_take_recent(data, key, max) do
-    case Map.get(data, key) do
-      list when is_list(list) and length(list) > max ->
-        Map.put(data, key, Enum.take(list, -max))
+  defp items_per_snapshot(snapshots, size) do
+    @items_budget |> div(snapshots) |> max(@min_items_per_snapshot) |> min(size)
+  end
+
+  # `periods` is ascending by datetime. Keeps the newest snapshot and then, going
+  # back, the newest one at least a span older than the last kept, so the kept
+  # snapshots are about a day apart and do not overlap.
+  defp pick_snapshots(periods, items_key, count, per_snapshot) when is_list(periods) do
+    periods
+    |> Enum.reverse()
+    |> Enum.reduce([], fn period, kept ->
+      cond do
+        length(kept) >= count -> kept
+        kept == [] -> [period]
+        far_enough_back?(period, hd(kept)) -> [period | kept]
+        true -> kept
+      end
+    end)
+    |> Enum.map(fn period ->
+      Map.update(period, items_key, [], fn items ->
+        items |> Enum.sort_by(&(&1[:score] || 0), :desc) |> Enum.take(per_snapshot)
+      end)
+    end)
+  end
+
+  defp far_enough_back?(period, newer_period) do
+    DateTime.diff(snapshot_datetime(newer_period), snapshot_datetime(period), :second) >=
+      @snapshot_span_hours * 3600
+  end
+
+  defp snapshot_datetime(%{datetime: datetime}),
+    do: Sanbase.Utils.DateTime.from_iso8601!(datetime)
+
+  defp add_coverage(metadata, trends_data, from, to) do
+    datetimes =
+      [:trending_stories, :trending_words]
+      |> Enum.flat_map(&List.wrap(Map.get(trends_data, &1)))
+      |> Enum.map(&snapshot_datetime/1)
+
+    case datetimes do
+      [] ->
+        metadata
 
       _ ->
-        data
+        earliest = Enum.min(datetimes, DateTime)
+        latest = Enum.max(datetimes, DateTime)
+        covered_since = DateTime.add(earliest, -@snapshot_span_hours * 3600, :second)
+
+        shortfall =
+          if DateTime.compare(covered_since, from) == :gt and
+               DateTime.diff(to, from, :hour) > @snapshot_span_hours * @max_snapshots,
+             do:
+               " The requested time_period is longer than #{@max_snapshots} days; earlier days are not covered.",
+             else: ""
+
+        metadata
+        |> Map.put(:covered_since, DateTime.to_iso8601(covered_since))
+        |> Map.put(
+          :coverage,
+          "Each snapshot ranks what trended over the #{@snapshot_span_hours} hours before its " <>
+            "datetime. Together they cover #{DateTime.to_iso8601(covered_since)} to " <>
+            "#{DateTime.to_iso8601(latest)}." <> shortfall
+        )
     end
   end
 

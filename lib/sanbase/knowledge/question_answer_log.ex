@@ -12,6 +12,12 @@ defmodule Sanbase.Knowledge.QuestionAnswerLog do
     field(:is_successful, :boolean)
     field(:errors, :string)
     field(:question_type, :string)
+    field(:reranker, :string)
+    field(:context_expansion, :boolean)
+    field(:model, :string)
+    # The resolved Sanbase.Knowledge.QueryPlan (see QueryPlan.to_map/1): how the
+    # question was interpreted — rewritten search text, sort, browse, date window.
+    field(:query_plan, :map)
 
     belongs_to(:user, Sanbase.Accounts.User)
 
@@ -28,10 +34,14 @@ defmodule Sanbase.Knowledge.QuestionAnswerLog do
       :user_id,
       :is_successful,
       :errors,
-      :question_type
+      :question_type,
+      :reranker,
+      :context_expansion,
+      :model,
+      :query_plan
     ])
     |> validate_required([:question, :answer, :is_successful, :source, :question_type])
-    |> validate_inclusion(:question_type, ["ask_ai", "smart_search"])
+    |> validate_inclusion(:question_type, ["ask_ai", "smart_search", "mcp_search", "mcp_answer"])
   end
 
   def create(args) do

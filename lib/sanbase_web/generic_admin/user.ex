@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.GenericAdmin.User do
   @behaviour SanbaseWeb.GenericAdmin
   alias Sanbase.Accounts.User
-  alias SanbaseWeb.GenericAdminController
 
   @schema_module User
 
@@ -16,11 +15,9 @@ defmodule SanbaseWeb.GenericAdmin.User do
         :id,
         :username,
         :email,
-        :twitter_id,
         :is_superuser,
-        :san_balance,
         :metric_access_level,
-        :is_mcp_banned
+        :are_activity_traces_hidden
       ],
       edit_fields: [
         :is_superuser,
@@ -30,7 +27,8 @@ defmodule SanbaseWeb.GenericAdmin.User do
         :metric_access_level,
         :feature_access_level,
         :available_metrics_lookback_days,
-        :is_mcp_banned
+        :is_mcp_banned,
+        :are_activity_traces_hidden
       ],
       fields_override: %{
         metric_access_level: %{
@@ -57,6 +55,41 @@ defmodule SanbaseWeb.GenericAdmin.User do
         }
       }
     }
+  end
+
+  @doc """
+  Custom show-page actions, mapped to the permission each needs.
+  `GenericAdminController.show_action/2` dispatches only what is listed here.
+  `view_user_overview` and `view_user_metrics_usage` get `:show` because they only
+  redirect to a page with its own role gate; everything else mutates the user, so
+  the controller runs it only on POST (CSRF-checked), never on GET.
+  """
+  def show_actions() do
+    %{
+      view_user_overview: :show,
+      view_user_metrics_usage: :show,
+      reset_api_call_limits: :edit,
+      reset_queries_credits_spent: :edit,
+      mcp_ban_user: :edit,
+      mcp_unban_user: :edit,
+      hide_activity_traces_user: :edit,
+      unhide_activity_traces_user: :edit
+    }
+  end
+
+  @doc """
+  GenericAdmin hook called after a successful create/update. When the
+  admin edit form flipped `:are_activity_traces_hidden`, fan the cache
+  refresh out to the rest of the cluster so the change applies
+  immediately on every web pod instead of waiting up to 30 minutes for
+  the TTL.
+  """
+  def after_filter(%Sanbase.Accounts.User{}, %Ecto.Changeset{} = changeset, _changes) do
+    if Map.has_key?(changeset.changes, :are_activity_traces_hidden) do
+      Sanbase.Accounts.ProtectedUser.refresh()
+    end
+
+    :ok
   end
 
   def has_many(user) do
@@ -117,8 +150,9 @@ defmodule SanbaseWeb.GenericAdmin.User do
       %{
         resource: "user_apikey_tokens",
         resource_name: "Apikey tokens",
+        actions: [:delete],
         rows: Sanbase.Accounts.UserApikeyToken.user_tokens_structs(user) |> elem(1),
-        fields: [:id, :token],
+        fields: [:id, :token, :revoked_at, :inserted_at],
         funcs: %{},
         create_link_kv: []
       },
@@ -150,6 +184,26 @@ defmodule SanbaseWeb.GenericAdmin.User do
     {:ok, executions_details} = Sanbase.Queries.user_executions_summary(user.id)
 
     [
+      %{
+        name: "Overview Dashboard",
+        fields: [
+          %{
+            field_name: "user overview",
+            data: "Subscription, all creations with depth, and abuse flags"
+          }
+        ],
+        actions: [:view_user_overview]
+      },
+      %{
+        name: "Metrics Usage",
+        fields: [
+          %{
+            field_name: "metrics usage",
+            data: "Metrics, signals and queries called (API key and webapp), from api_call_data"
+          }
+        ],
+        actions: [:view_user_metrics_usage]
+      },
       %{
         name: "Api Calls Limits",
         fields: [
@@ -198,6 +252,20 @@ defmodule SanbaseWeb.GenericAdmin.User do
           %{field_name: "mcp_banned_reason", data: user.mcp_banned_reason || "-"}
         ],
         actions: if(user.is_mcp_banned, do: [:mcp_unban_user], else: [:mcp_ban_user])
+      },
+      %{
+        name: "Activity Traces (NDA Privacy)",
+        fields: [
+          %{
+            field_name: "are_activity_traces_hidden",
+            data: inspect(user.are_activity_traces_hidden)
+          }
+        ],
+        actions:
+          if(user.are_activity_traces_hidden,
+            do: [:unhide_activity_traces_user],
+            else: [:hide_activity_traces_user]
+          )
       }
     ]
   end
@@ -210,31 +278,59 @@ defmodule SanbaseWeb.GenericAdmin.User do
     end
   end
 
+  def view_user_overview(conn, %{id: id}) do
+    Phoenix.Controller.redirect(conn, to: "/admin/user_overview?user_id=#{id}")
+  end
+
+  def view_user_metrics_usage(conn, %{id: id}) do
+    Phoenix.Controller.redirect(conn, to: "/admin/user_metrics_usage?user_id=#{id}")
+  end
+
   def reset_api_call_limits(conn, %{id: id}) do
     {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
 
     Sanbase.ApiCallLimit.reset(user)
 
-    GenericAdminController.show(conn, %{"resource" => "users", "id" => user.id})
+    redirect_to_user(conn, user.id, "API call limits reset.")
   end
 
   def reset_queries_credits_spent(conn, %{id: user_id}) do
     Sanbase.Math.to_integer(user_id)
     |> Sanbase.ModeratorQueries.reset_user_monthly_credits()
 
-    GenericAdminController.show(conn, %{"resource" => "users", "id" => user_id})
+    redirect_to_user(conn, user_id, "Queries credits spent reset.")
   end
 
   def mcp_ban_user(conn, %{id: id}) do
     {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
     User.mcp_ban!(user, "Banned via admin")
-    GenericAdminController.show(conn, %{"resource" => "users", "id" => user.id})
+    redirect_to_user(conn, user.id, "User banned from MCP.")
   end
 
   def mcp_unban_user(conn, %{id: id}) do
     {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
     User.mcp_unban!(user)
-    GenericAdminController.show(conn, %{"resource" => "users", "id" => user.id})
+    redirect_to_user(conn, user.id, "User unbanned from MCP.")
+  end
+
+  def hide_activity_traces_user(conn, %{id: id}) do
+    {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
+    User.hide_activity_traces!(user)
+    redirect_to_user(conn, user.id, "Activity traces hidden.")
+  end
+
+  def unhide_activity_traces_user(conn, %{id: id}) do
+    {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
+    User.unhide_activity_traces!(user)
+    redirect_to_user(conn, user.id, "Activity traces unhidden.")
+  end
+
+  # Mutating actions arrive as a POST: redirect back to the user page
+  # (post/redirect/get) so a browser refresh does not resubmit the action.
+  defp redirect_to_user(conn, user_id, message) do
+    conn
+    |> Phoenix.Controller.put_flash(:info, message)
+    |> Phoenix.Controller.redirect(to: "/admin/generic/#{user_id}?resource=users")
   end
 
   def user_link(row) do

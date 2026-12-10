@@ -6,7 +6,10 @@ defmodule Sanbase.Insight.Post do
   import Ecto.Query
   import Ecto.Changeset
   import Sanbase.Insight.EventEmitter, only: [emit_event: 3]
-  import Sanbase.Utils.ErrorHandling, only: [changeset_errors: 1]
+
+  import Sanbase.Utils.ErrorHandling,
+    only: [changeset_errors: 1, maybe_transform_changeset_error: 2]
+
   import Sanbase.Utils.Transform, only: [to_bang: 1]
 
   alias Sanbase.Tag
@@ -14,7 +17,6 @@ defmodule Sanbase.Insight.Post do
   alias Sanbase.Accounts.User
   alias Sanbase.Project
   alias Sanbase.Insight.{Post, PostImage, ImageUrl, Category}
-  alias Sanbase.Timeline.TimelineEvent
   alias Sanbase.Metric.MetricPostgresData
   alias Sanbase.Chart.Configuration
   alias Sanbase.Utils.Config
@@ -86,7 +88,6 @@ defmodule Sanbase.Insight.Post do
 
     has_many(:chart_configurations, Configuration)
     has_many(:images, PostImage, on_delete: :nilify_all, on_replace: :nilify)
-    has_many(:timeline_events, TimelineEvent, on_delete: :delete_all)
     has_many(:votes, Sanbase.Vote, on_delete: :delete_all)
 
     many_to_many(:tags, Tag,
@@ -128,44 +129,164 @@ defmodule Sanbase.Insight.Post do
   end
 
   def find_most_similar_insight_chunks(embedding, size) when is_list(embedding) do
+    find_most_similar_insight_chunks(embedding, size, [])
+  end
+
+  @doc """
+  As `find_most_similar_insight_chunks/2`, with optional publication-date bounds.
+
+  `opts` may carry `:published_after` and/or `:published_before` (`Date`s) to
+  restrict results to insights published within that window (inclusive). Used by
+  the Knowledge retrieval plan for range queries like "in the last 7 days".
+  """
+  def find_most_similar_insight_chunks(embedding, size, opts) when is_list(embedding) do
     query =
       from(
         e in PostEmbedding,
         inner_join: p in Post,
+        as: :post,
         on: e.post_id == p.id,
+        where: p.ready_state == ^@published and p.state == ^@approved and p.is_deleted != true,
         select: %{
           post_id: e.post_id,
           post_title: p.title,
+          published_at: p.published_at,
+          is_paywall_required: p.is_paywall_required,
           text_chunk: e.text_chunk,
+          chunk_index: e.chunk_index,
           similarity: fragment("1 - (embedding <=> ?)", ^embedding)
         },
         order_by: [desc: fragment("1 - (embedding <=> ?)", ^embedding)],
         limit: ^size
       )
+      |> apply_published_bounds(opts)
 
-    result = Sanbase.Repo.all(query)
+    result = Sanbase.Repo.VectorQuery.all(query)
     {:ok, result}
   end
 
-  def find_most_similar_insights(embedding, size) when is_list(embedding) do
+  def find_most_similar_insights(embedding, size, opts \\ []) when is_list(embedding) do
     query =
       from(
         e in PostEmbedding,
         inner_join: p in Post,
+        as: :post,
         on: e.post_id == p.id,
         where: p.ready_state == ^@published and p.state == ^@approved and p.is_deleted != true,
-        group_by: [e.post_id, p.title],
+        group_by: [e.post_id, p.title, p.published_at],
         select: %{
           post_id: e.post_id,
           post_title: p.title,
+          published_at: p.published_at,
           similarity: fragment("MAX(1 - (embedding <=> ?))", ^embedding)
         },
         order_by: [desc: fragment("MAX(1 - (embedding <=> ?))", ^embedding)],
         limit: ^size
       )
+      |> apply_published_bounds(opts)
 
-    result = Sanbase.Repo.all(query)
+    result = Sanbase.Repo.VectorQuery.all(query)
     {:ok, result}
+  end
+
+  @doc """
+  The newest published insights that have embeddings, newest-first — no
+  similarity ranking.
+
+  Backs the Knowledge *browse* path (`QueryPlan.has_topic == false`, e.g.
+  "summarize the latest insights"): with no topic to embed, cosine ranking is
+  noise, so retrieval is purely date-ordered. `opts` takes the same
+  `:published_after` / `:published_before` bounds as the similarity queries.
+  Entries carry `similarity: nil` so they share the shape of similarity hits
+  without pretending a score exists.
+  """
+  def find_newest_insights(size, opts \\ []) do
+    result =
+      newest_embedded_posts_query(size, opts)
+      |> select([post: p], %{post_id: p.id, post_title: p.title, published_at: p.published_at})
+      |> Sanbase.Repo.all()
+      |> Enum.map(&Map.put(&1, :similarity, nil))
+
+    {:ok, result}
+  end
+
+  @doc """
+  Chunks of the `post_count` newest published insights (see
+  `find_newest_insights/2`), ordered newest-post-first and by `chunk_index`
+  within a post — i.e. each post reads in document order. Same `opts` bounds.
+
+  Per post, only the first `post_count` chunks (by 0-based `chunk_index`) are
+  fetched: the prompt takes at most `post_count` chunks in total, so even the
+  degenerate single-post case never needs more — and `text_chunk` is wide, so
+  fetching a long post's full tail would be pure transfer waste.
+  """
+  def find_newest_insight_chunks(post_count, opts \\ []) do
+    newest_ids = newest_embedded_posts_query(post_count, opts) |> select([post: p], p.id)
+
+    query =
+      from(
+        e in PostEmbedding,
+        inner_join: p in Post,
+        on: e.post_id == p.id,
+        where: e.post_id in subquery(newest_ids) and e.chunk_index < ^post_count,
+        order_by: [desc: p.published_at, desc: p.id, asc: e.chunk_index],
+        select: %{
+          post_id: e.post_id,
+          post_title: p.title,
+          published_at: p.published_at,
+          is_paywall_required: p.is_paywall_required,
+          text_chunk: e.text_chunk,
+          chunk_index: e.chunk_index
+        }
+      )
+
+    result =
+      query
+      |> Sanbase.Repo.all()
+      |> Enum.map(&Map.put(&1, :similarity, nil))
+
+    {:ok, result}
+  end
+
+  # The `size` newest visible posts that have at least one embedding (posts
+  # without embeddings contribute no retrievable text). Ties on published_at
+  # break by id so the order is total and pagination-stable.
+  defp newest_embedded_posts_query(size, opts) do
+    embedded_post_ids = from(e in PostEmbedding, select: e.post_id, distinct: true)
+
+    from(
+      p in Post,
+      as: :post,
+      where: p.ready_state == ^@published and p.state == ^@approved and p.is_deleted != true,
+      where: p.id in subquery(embedded_post_ids),
+      order_by: [desc: p.published_at, desc: p.id],
+      limit: ^size
+    )
+    |> apply_published_bounds(opts)
+  end
+
+  # Inclusive publication-date bounds for the Knowledge retrieval plan
+  # (`:published_after` / `:published_before` `Date`s in `opts`; `nil` or absent
+  # leaves the query untouched). `published_before` is inclusive of the given
+  # day, so it filters strictly before the START of the next day. Requires the
+  # post binding to be named `:post`.
+  defp apply_published_bounds(query, opts) do
+    query
+    |> filter_published_after(Keyword.get(opts, :published_after))
+    |> filter_published_before(Keyword.get(opts, :published_before))
+  end
+
+  defp filter_published_after(query, nil), do: query
+
+  defp filter_published_after(query, %Date{} = date) do
+    from([post: p] in query, where: p.published_at >= ^NaiveDateTime.new!(date, ~T[00:00:00]))
+  end
+
+  defp filter_published_before(query, nil), do: query
+
+  defp filter_published_before(query, %Date{} = date) do
+    next_day_start = NaiveDateTime.new!(Date.add(date, 1), ~T[00:00:00])
+    from([post: p] in query, where: p.published_at < ^next_day_start)
   end
 
   @doc ~s"""
@@ -543,8 +664,8 @@ defmodule Sanbase.Insight.Post do
             :ok = Sanbase.Insight.Search.update_document_tokens(post.id)
             {:ok, post}
 
-          {:error, error} ->
-            {:error, error}
+          error ->
+            maybe_transform_changeset_error(error, "Cannot update insight with id #{post_id}")
         end
 
       {:ok, %__MODULE__{user_id: another_user_id}} when user_id != another_user_id ->
@@ -684,6 +805,17 @@ defmodule Sanbase.Insight.Post do
   end
 
   @doc """
+  Fetch public (published and approved) insights by ids, in the order of the ids.
+  """
+  def public_by_ids(post_ids, opts) when is_list(post_ids) do
+    opts = Keyword.put_new(opts, :preload, @preloads)
+
+    base_query()
+    |> filter_published_and_approved()
+    |> Sanbase.Entity.Query.by_ids_with_order(post_ids, opts)
+  end
+
+  @doc """
   Fetch public (published and approved) insights.
   """
   def public_insights(opts \\ []) do
@@ -703,15 +835,6 @@ defmodule Sanbase.Insight.Post do
   def public_insights_by_tags(tags, opts \\ []) when is_list(tags) do
     public_insights_query(opts)
     |> by_tags(tags)
-    |> Repo.all()
-  end
-
-  @doc """
-  All published and approved insights that given user has voted for
-  """
-  def all_insights_user_voted_for(user_id, opts \\ []) do
-    public_insights_query(opts)
-    |> user_has_voted_for(user_id)
     |> Repo.all()
   end
 
@@ -812,13 +935,6 @@ defmodule Sanbase.Insight.Post do
         # Auto-categorize the insight (only if no human categories exist)
         async_categorize_post(post)
 
-        # Create a timeline event
-        TimelineEvent.maybe_create_event_async(
-          TimelineEvent.publish_insight_type(),
-          post,
-          publish_changeset
-        )
-
         {:ok, post}
 
       error ->
@@ -896,12 +1012,6 @@ defmodule Sanbase.Insight.Post do
   defp filter_published_and_approved(query) do
     query
     |> where([p], p.ready_state == ^@published and p.state == ^@approved)
-  end
-
-  defp user_has_voted_for(query, user_id) do
-    query
-    |> join(:left, [p], v in assoc(p, :votes))
-    |> where([_p, v], v.user_id == ^user_id)
   end
 
   defp maybe_order_by_published_at(query, opts) do

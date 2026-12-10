@@ -23,6 +23,23 @@ defmodule Sanbase.MCP.RateLimitTest do
       end)
     end
 
+    test "does not count calls to the team MCP servers", %{user: user} do
+      with_overrides(%{global: %{free: %{minute: 3}}}, fn ->
+        for _ <- 1..3 do
+          {:ok, _} =
+            ToolInvocation.create(%{
+              user_id: user.id,
+              tool_name: "execute_sql",
+              server: "mcp_dev",
+              is_successful: true,
+              duration_ms: 100
+            })
+        end
+
+        assert {:ok, true} = ToolInvocation.check_rate_limit(user.id, :free)
+      end)
+    end
+
     test "returns error when hour limit is reached", %{user: user} do
       with_overrides(%{global: %{free: %{hour: 3}}}, fn ->
         insert_invocations(user.id, "fetch_metric_data_tool", 3)
@@ -151,8 +168,17 @@ defmodule Sanbase.MCP.RateLimitTest do
       Application.put_env(:sanbase, Sanbase.MCP.ToolInvocation, original)
     end
 
+    test "matches superusers regardless of their email" do
+      assert ToolInvocation.team_member?(%{is_superuser: true, email: "external@example.com"})
+      # The factory hands out @santiment.net emails, so override it to make sure
+      # the flag alone is what matches here.
+      user = insert(:user, is_superuser: true, email: "external-superuser@example.com")
+      assert ToolInvocation.team_member?(user)
+    end
+
     test "returns false for unrelated emails and missing input" do
       refute ToolInvocation.team_member?(%{email: "external@example.com"})
+      refute ToolInvocation.team_member?(%{is_superuser: false, email: "external@example.com"})
       refute ToolInvocation.team_member?(%{email: nil})
       refute ToolInvocation.team_member?(nil)
     end
@@ -163,6 +189,39 @@ defmodule Sanbase.MCP.RateLimitTest do
       assert :free == Restrictions.tier_for_user(nil)
       user = insert(:user)
       assert :free == Restrictions.tier_for_user(user)
+    end
+
+    test "a bundle customer gets the max tier, not the free one" do
+      # MCP is sold with the packages, and every bundle subscription is named `BUNDLE`.
+      # Without a clause for that name it falls to the SANAPI catch-all and a paying
+      # customer silently gets 15 calls a minute.
+      user = insert(:user)
+      product_api_id = Sanbase.Billing.Product.product_api()
+
+      plan =
+        Sanbase.Repo.get_by(Sanbase.Billing.Plan,
+          name: "BUNDLE",
+          interval: "month",
+          product_id: product_api_id
+        ) ||
+          insert(:plan_pro,
+            id: 9901,
+            name: "BUNDLE",
+            product_id: product_api_id,
+            interval: "month",
+            amount: 0,
+            is_private: true,
+            stripe_id: "plan_bundle_month_" <> Ecto.UUID.generate()
+          )
+
+      insert(:subscription_pro,
+        user_id: user.id,
+        plan_id: plan.id,
+        status: :active,
+        stripe_id: "sub_bundle_" <> Ecto.UUID.generate()
+      )
+
+      assert :max == Restrictions.tier_for_user(user)
     end
   end
 

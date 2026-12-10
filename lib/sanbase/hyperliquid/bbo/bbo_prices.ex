@@ -13,7 +13,13 @@ defmodule Sanbase.Hyperliquid.Bbo.BboPrices do
   """
 
   import Sanbase.Hyperliquid.Bbo.BboSqlQuery,
-    only: [timeseries_data_query: 4]
+    only: [
+      timeseries_data_query: 4,
+      first_datetime_query: 1,
+      last_datetime_computed_at_query: 1
+    ]
+
+  import Sanbase.Utils.Transform, only: [maybe_unwrap_ok_value: 1]
 
   alias Sanbase.ClickhouseRepo
   alias Sanbase.Project.SourceSlugMapping
@@ -65,29 +71,50 @@ defmodule Sanbase.Hyperliquid.Bbo.BboPrices do
     end)
   end
 
-  # Hyperliquid quotes some low-priced assets per 1000 underlying tokens. The
-  # only signal is a lowercase "k" prefix on the coin name (e.g. "kPEPE",
-  # "kSHIB", "kBONK", "kLUNC", "kFLOKI"); the convention is "k" for kilo, so
-  # one quoted contract represents 1000 of the underlying. Raw fields from
-  # Hyperliquid are therefore:
+  @doc ~s"""
+  Return `weighted_mid_price` as a `%{datetime: _, value: _}` timeseries - the
+  `price_usd` metric for the `hyperliquid` source. Buckets where the value
+  cannot be computed carry a nil value, as for every other metric.
+  """
+  @spec price_usd_timeseries_data(String.t(), DateTime.t(), DateTime.t(), String.t()) ::
+          {:ok, [%{datetime: DateTime.t(), value: float() | nil}]} | {:error, String.t()}
+  def price_usd_timeseries_data(slug, from, to, interval) do
+    with {:ok, data} <- timeseries_data(slug, from, to, interval) do
+      {:ok, Enum.map(data, &%{datetime: &1.datetime, value: &1.weighted_mid_price})}
+    end
+  end
+
+  @doc ~s"""
+  Return the datetime of the oldest BBO record for `slug`.
+  """
+  @spec first_datetime(String.t()) :: {:ok, DateTime.t()} | {:error, String.t()}
+  def first_datetime(slug) do
+    first_datetime_query(slug)
+    |> ClickhouseRepo.query_transform(fn [timestamp] -> DateTime.from_unix!(timestamp) end)
+    |> maybe_unwrap_ok_value()
+  end
+
+  @doc ~s"""
+  Return the datetime of the newest BBO record for `slug`.
+  """
+  @spec last_datetime_computed_at(String.t()) :: {:ok, DateTime.t()} | {:error, String.t()}
+  def last_datetime_computed_at(slug) do
+    last_datetime_computed_at_query(slug)
+    |> ClickhouseRepo.query_transform(fn [timestamp] -> DateTime.from_unix!(timestamp) end)
+    |> maybe_unwrap_ok_value()
+  end
+
+  # Hyperliquid quotes some low-priced assets per 1000 underlying tokens, signalled only by
+  # a lowercase "k" prefix on the coin name ("kPEPE", "kSHIB", ...): `px` is USD per 1000
+  # tokens and `sz` a number of 1000-token contracts. Native-token units preserving notional
+  # (`price * volume`) therefore divide price by 1000 and multiply volume by 1000.
   #
-  #   * `px` — USD per 1000 underlying tokens
-  #   * `sz` — number of contracts (each = 1000 underlying tokens)
-  #
-  # To expose values in native-token units while preserving notional
-  # (`price * volume`), price is divided by 1000 and volume is multiplied by
-  # 1000 for k-prefixed coins.
-  #
-  # This convention is NOT formally documented in the Hyperliquid docs
-  # (perpetuals info endpoint, tick/lot size, contract specifications). The
-  # live `POST /info {"type":"meta"}` response exposes `name`, `szDecimals`,
-  # `maxLeverage`, `marginTableId`, `marginMode` per asset — none of which is
-  # a price/size multiplier. The encoding was verified empirically against
-  # `POST /info {"type":"l2Book","coin":"kPEPE"}`: a quoted `px=0.003691` with
-  # `sz=202527` gives notional `0.003691 * 202527 ≈ $748`, which only matches
-  # realistic order sizes if `px` is per 1000 PEPE and `sz` is in contracts.
-  # Matching on the name prefix is the only option short of hardcoding a list,
-  # which would go stale as Hyperliquid adds new k-assets.
+  # The convention is NOT documented and `POST /info {"type":"meta"}` exposes no
+  # price/size multiplier - only `name`, `szDecimals`, `maxLeverage`, `marginTableId`,
+  # `marginMode`. Verified against `POST /info {"type":"l2Book","coin":"kPEPE"}`:
+  # `px=0.003691` with `sz=202527` is a notional of ~$748, realistic only if `px` is per
+  # 1000 PEPE and `sz` is in contracts. Matching the prefix beats a hardcoded list that
+  # goes stale as Hyperliquid adds k-assets.
   defp k_factor(sanbase_slug) do
     case SourceSlugMapping.get_source_slug(sanbase_slug, @source) do
       "k" <> _ -> 1000

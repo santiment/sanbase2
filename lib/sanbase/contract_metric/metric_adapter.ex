@@ -96,15 +96,19 @@ defmodule Sanbase.Contract.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, %{contract_address: contract_address})
+  def last_datetime_computed_at(_metric, %{contract_address: contract_address}, _opts)
       when is_binary(contract_address) do
     query_struct = last_datetime_computed_at_query(contract_address)
 
-    ClickhouseRepo.query_transform(query_struct, fn [unix] -> DateTime.from_unix!(unix) end)
+    # A contract with no receipts has no data, not the epoch
+    ClickhouseRepo.query_transform(query_struct, fn
+      [nil] -> nil
+      [unix] -> DateTime.from_unix!(unix)
+    end)
     |> maybe_unwrap_ok_value()
   end
 
-  def last_datetime_computed_at(_metric, selector) when is_map(selector) do
+  def last_datetime_computed_at(_metric, selector, _opts) when is_map(selector) do
     {:error, unsupported_selector_error(selector)}
   end
 
@@ -116,6 +120,8 @@ defmodule Sanbase.Contract.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "1m",
+       stabilization_period: nil,
+       can_mutate: nil,
        default_aggregation: :count,
        available_aggregations: @aggregations,
        available_selectors: [:contract_address],

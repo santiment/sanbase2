@@ -25,21 +25,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.HistoricalBalanceResolver do
     end
   end
 
-  def usd_value_address_change(_root, args, _resolution) do
-    with {:ok, selector} <- args_to_address_selector(args) do
-      case HistoricalBalance.usd_value_address_change(selector, args.datetime) do
-        {:ok, result} ->
-          {:ok, result}
-
-        {:error, error} ->
-          {:error,
-           handle_graphql_error("USD value address change", selector.address, error,
-             description: "address"
-           )}
-      end
-    end
-  end
-
   def historical_balance(
         _root,
         %{from: from, to: to, interval: interval, address: address} = args,
@@ -56,24 +41,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.HistoricalBalanceResolver do
       |> maybe_handle_graphql_error(fn error ->
         handle_graphql_error(
           "Historical Balances",
-          inspect(selector),
-          error,
-          description: "selector"
-        )
-      end)
-    end
-  end
-
-  def address_historical_balance_change(
-        _root,
-        %{from: from, to: to, addresses: addresses} = args,
-        _resolution
-      ) do
-    with {:ok, selector} <- args_to_historical_balance_selector(args) do
-      HistoricalBalance.balance_change(selector, addresses, from, to)
-      |> maybe_handle_graphql_error(fn error ->
-        handle_graphql_error(
-          "Historical Balance Change per Address",
           inspect(selector),
           error,
           description: "selector"

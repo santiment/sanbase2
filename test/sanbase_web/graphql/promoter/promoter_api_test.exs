@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.PromoterApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -20,19 +20,18 @@ defmodule SanbaseWeb.Graphql.PromoterApiTest do
       http_resp = %HTTPoison.Response{body: resp_json, status_code: 200}
       resp = resp_json |> Jason.decode!()
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.post/3, {:ok, http_resp})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        promoter = execute_mutation(context.conn, mutation, "createPromoter")
-        promotion = promoter["promotions"] |> hd()
+      Mimic.stub(HTTPoison, :post, fn _, _, _ -> {:ok, http_resp} end)
 
-        assert promoter["email"] == resp["email"]
-        assert promoter["earningsBalance"] == resp["earnings_balance"]["cash"]
-        assert promoter["currentBalance"] == resp["current_balance"]["cash"]
-        assert promoter["paidBalance"] == resp["paid_balance"]
+      promoter = execute_mutation(context.conn, mutation, "createPromoter")
+      promotion = promoter["promotions"] |> hd()
 
-        assert promotion["visitorsCount"] ==
-                 resp["promotions"] |> hd() |> Map.get("visitors_count")
-      end)
+      assert promoter["email"] == resp["email"]
+      assert promoter["earningsBalance"] == resp["earnings_balance"]["cash"]
+      assert promoter["currentBalance"] == resp["current_balance"]["cash"]
+      assert promoter["paidBalance"] == resp["paid_balance"]
+
+      assert promotion["visitorsCount"] ==
+               resp["promotions"] |> hd() |> Map.get("visitors_count")
     end
 
     test "errors when API returns error json", context do
@@ -41,11 +40,10 @@ defmodule SanbaseWeb.Graphql.PromoterApiTest do
       error_resp = ~s|{"error":"something wrong"}|
       http_resp = %HTTPoison.Response{body: error_resp, status_code: 404}
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.post/3, {:ok, http_resp})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        error = execute_mutation_with_error(context.conn, mutation)
-        assert error == "something wrong"
-      end)
+      Mimic.stub(HTTPoison, :post, fn _, _, _ -> {:ok, http_resp} end)
+
+      error = execute_mutation_with_error(context.conn, mutation)
+      assert error == "something wrong"
     end
   end
 
@@ -57,22 +55,21 @@ defmodule SanbaseWeb.Graphql.PromoterApiTest do
       http_resp = %HTTPoison.Response{body: resp_json, status_code: 200}
       resp = resp_json |> Jason.decode!()
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.get/2, {:ok, http_resp})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        promoter = execute_query(context.conn, query, "showPromoter")
-        promotion = promoter["promotions"] |> hd()
+      Mimic.stub(HTTPoison, :get, fn _, _ -> {:ok, http_resp} end)
 
-        assert promoter["email"] == resp["email"]
-        assert promoter["earningsBalance"] == resp["earnings_balance"]["cash"]
-        assert promoter["currentBalance"] == resp["current_balance"]["cash"]
-        assert promoter["paidBalance"] == resp["paid_balance"]
+      promoter = execute_query(context.conn, query, "showPromoter")
+      promotion = promoter["promotions"] |> hd()
 
-        assert promoter["dashboardUrl"] ==
-                 "https://santiment.firstpromoter.com/view_dashboard_as?at=#{resp["auth_token"]}"
+      assert promoter["email"] == resp["email"]
+      assert promoter["earningsBalance"] == resp["earnings_balance"]["cash"]
+      assert promoter["currentBalance"] == resp["current_balance"]["cash"]
+      assert promoter["paidBalance"] == resp["paid_balance"]
 
-        assert promotion["visitorsCount"] ==
-                 resp["promotions"] |> hd() |> Map.get("visitors_count")
-      end)
+      assert promoter["dashboardUrl"] ==
+               "https://santiment.firstpromoter.com/view_dashboard_as?at=#{resp["auth_token"]}"
+
+      assert promotion["visitorsCount"] ==
+               resp["promotions"] |> hd() |> Map.get("visitors_count")
     end
 
     test "errors when API returns error json", context do
@@ -81,11 +78,10 @@ defmodule SanbaseWeb.Graphql.PromoterApiTest do
       error_resp = ~s|{"error":"something wrong"}|
       http_resp = %HTTPoison.Response{body: error_resp, status_code: 404}
 
-      Sanbase.Mock.prepare_mock2(&HTTPoison.get/2, {:ok, http_resp})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        error = execute_query_with_error(context.conn, query, "showPromoter")
-        assert error == "something wrong"
-      end)
+      Mimic.stub(HTTPoison, :get, fn _, _ -> {:ok, http_resp} end)
+
+      error = execute_query_with_error(context.conn, query, "showPromoter")
+      assert error == "something wrong"
     end
   end
 

@@ -5,22 +5,30 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
   import Absinthe.Resolution.Helpers, except: [async: 1]
   import SanbaseWeb.Graphql.Helpers.Utils, only: [requested_fields: 1]
 
-  alias Sanbase.InternalServices.Ethauth
+  alias Sanbase.Accounts
   alias Sanbase.Accounts.User
   alias Sanbase.Accounts.UserFollower
   alias Sanbase.Accounts.UserSettings
   alias SanbaseWeb.Graphql.SanbaseDataloader
 
-  def moderator?(%User{roles: roles}, _args, _resolution) do
-    flag = Enum.any?(roles, fn user_role -> user_role.role.name == "Santiment Moderator" end)
+  def moderator?(%User{} = user, _args, resolution),
+    do: user_has_role(user, "Santiment Moderator", resolution)
 
-    {:ok, flag}
-  end
+  def santiment_team_member?(%User{} = user, _args, resolution),
+    do: user_has_role(user, "Santiment Team Member", resolution)
 
-  def santiment_team_member?(%User{roles: roles}, _args, _resolutiond) do
-    flag = Enum.any?(roles, fn user_role -> user_role.role.name == "Santiment Team Member" end)
-
-    {:ok, flag}
+  # Roles may not be preloaded (e.g. sql_query.user); load them
+  defp user_has_role(%User{id: user_id, roles: roles}, role_name, %{context: %{loader: loader}}) do
+    if Ecto.assoc_loaded?(roles) and Enum.all?(roles, &Ecto.assoc_loaded?(&1.role)) do
+      {:ok, Enum.any?(roles, fn user_role -> user_role.role.name == role_name end)}
+    else
+      loader
+      |> Dataloader.load(SanbaseDataloader, :user_role_names, user_id)
+      |> on_load(fn loader ->
+        role_names = Dataloader.get(loader, SanbaseDataloader, :user_role_names, user_id) || []
+        {:ok, role_name in role_names}
+      end)
+    end
   end
 
   def feature_access_level(%User{feature_access_level: level}, _args, _resolution) do
@@ -81,11 +89,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
   end
 
   def last_sanbase_activity(%User{} = user, _args, _resolutiond) do
-    # Take advantage of the fact that there are 2 JWTs - one short-lived (5 minutes) access token
-    # and one long-lived (30 days) refresh token. When making a request, if the access token is
-    # expired, the refresh token is exchagned for a new access token and this operation is recorded
-    # in the database by bumping the `last_exchanged_at` field
-    # API calls with apikey does is not reflected here
+    # Two JWTs: a 5-minute access token and a 30-day refresh token. An expired access token
+    # is exchanged for a new one, bumping `last_exchanged_at`. Apikey calls do not show here.
     with {:ok, datetime} <- SanbaseWeb.Guardian.Token.user_id_last_activity(user.id) do
       {:ok, format_activity_bucket(DateTime.utc_now(), datetime)}
     end
@@ -149,6 +154,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
     Sanbase.Clickhouse.ApiCallData.api_call_history(user.id, from, to, interval, auth_method)
   end
 
+  def api_call_limits(_root, _args, %{context: %{auth: %{current_user: user}}}) do
+    Sanbase.ApiCallLimit.usage_and_limits(:user, user)
+  end
+
   def api_calls_count(
         %User{} = user,
         %{from: from, to: to} = args,
@@ -165,15 +174,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
       ) do
     first_login_requested? = "firstLogin" in requested_fields(resolution)
 
-    # Appart from finishing the registration process, this code will also set the
-    # firstLogin: true, which is **very** important for the analytics, as the frontend
-    # uses it to emit events.
-    # The frontend can execute some other currentUser queries that do not request this field
-    # before executing any request that does include this field.
-    # In such cases these queries could actually trigger the firstLogin: true
-    # and any other query that actually asks for it will see false.
-    # Fix this by finishing the registration process and putting firstLogin: true
-    # only when the `firstLogin` field is requested.
+    # Besides finishing registration this sets firstLogin: true, which the frontend uses for
+    # analytics. A currentUser query not requesting the field would consume it and leave the
+    # one that does seeing false, so both happen only when `firstLogin` is requested.
     case first_login_requested? and User.RegistrationState.login_to_finish_registration?(user) do
       false ->
         {:ok, user}
@@ -184,15 +187,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
             {:ok, user}
 
           true ->
-            # This happens when the user has been created via Google/Twitter OAuth
-            # In such case the /auth/google or /auth/twitter endpoint does not return a
-            # user (like in emailLoginVerify) and the first_login: true will be put
-            # in the first `currentUser` call.
+            # Users created via Google/Twitter OAuth: those endpoints return no user, so
+            # first_login: true is set on the first `currentUser` call.
             case Sanbase.Accounts.forward_registration(user, "login", %{origin_url: origin_url}) do
-              # :keep_state indicates that the change did not update because it has
-              # been already changed by a concurrent request in the same or on
-              # another node. :evolve state shows that this is the process that
-              # updated the state, so this is the true first login
+              # :keep_state means a concurrent request already changed the state;
+              # :evolve_state means this process did, so this is the true first login.
               {:ok, :evolve_state, user} -> {:ok, %{user | first_login: true}}
               {:ok, :keep_state, user} -> {:ok, user}
             end
@@ -326,20 +325,37 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
          {:ok, _acl} <- Sanbase.ApiCallLimit.reset(user),
          {:ok, _settings} <-
            UserSettings.update_self_reset_api_rate_limits_datetime(user, DateTime.utc_now()) do
-      user = Sanbase.Repo.preload(user, :user_settings, force: true)
-      {:ok, user}
+      {:ok, Accounts.reload_user_settings(user)}
     end
+  end
+
+  def eth_address_link_challenge(_root, %{address: address}, %{
+        context: %{auth: %{auth_method: :user_token, current_user: user}}
+      }) do
+    Sanbase.Accounts.EthLoginChallenge.create_link(address, user.id)
   end
 
   def add_user_eth_address(
         _root,
-        %{signature: signature, address: address, message_hash: _message_hash},
+        %{signature: _, address: _} = args,
         %{context: %{auth: %{auth_method: :user_token, current_user: user}}}
       ) do
-    with true <- Ethauth.valid_signature?(address, signature),
-         {:ok, _} <- Sanbase.Accounts.EthAccount.create(user.id, address) do
-      {:ok, user}
-    else
+    case Sanbase.Accounts.Auth.add_eth_address(user, args) do
+      {:ok, user} ->
+        {:ok, user}
+
+      false ->
+        {:error,
+         "Could not add an ethereum address for user #{user.id}. Reason: Invalid signature"}
+
+      {:error, :invalid_challenge} ->
+        {:error,
+         "Could not add an ethereum address for user #{user.id}. Reason: Invalid or expired challenge"}
+
+      {:error, :legacy_eth_login_disabled} ->
+        {:error,
+         "Could not add an ethereum address for user #{user.id}. Reason: Sign a challenge from ethAddressLinkChallenge and pass its nonce"}
+
       {:error, error_or_changeset} ->
         reason =
           case error_or_changeset do
@@ -378,18 +394,20 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
       |> Enum.into(%{})
 
     user
-    |> User.changeset(args)
-    |> Sanbase.Repo.update()
+    |> Accounts.update_terms_and_conditions(args)
     |> case do
       {:ok, user} ->
         {:ok, user}
 
-      {:error, changeset} ->
+      {:error, %Ecto.Changeset{} = changeset} ->
         {
           :error,
           message: "Cannot update current user's terms and conditions",
           details: changeset_errors(changeset)
         }
+
+      {:error, _error} ->
+        {:error, "Cannot update current user's terms and conditions"}
     end
   end
 
@@ -414,7 +432,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
   end
 
   def update_profile(_root, args, %{context: %{auth: %{current_user: user}}}) do
-    case User.update(user, args) do
+    # `avatalUrl` is the old misspelled argument name, kept for existing clients
+    {avatal_url, args} = Map.pop(args, :avatal_url)
+    args = if avatal_url, do: Map.put_new(args, :avatar_url, avatal_url), else: args
+
+    case Accounts.update_profile(user, args) do
       {:ok, user} ->
         {:ok, user}
 

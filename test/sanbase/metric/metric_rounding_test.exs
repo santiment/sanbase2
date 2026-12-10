@@ -1,5 +1,5 @@
 defmodule Sanbase.MetricRoundingTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   test "data is rounded up to 6 decimals" do
     # Define this in a separate file to avoid conflicts with the global setup_all mock

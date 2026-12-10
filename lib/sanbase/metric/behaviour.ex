@@ -231,7 +231,7 @@ defmodule Sanbase.Metric.Behaviour do
 
   @callback first_datetime(metric, selector, opts) :: first_datetime_result
 
-  @callback last_datetime_computed_at(metric, selector) :: last_datetime_computed_at_result
+  @callback last_datetime_computed_at(metric, selector, opts) :: last_datetime_computed_at_result
 
   @callback human_readable_name(metric) :: human_readable_name_result
 
@@ -243,7 +243,16 @@ defmodule Sanbase.Metric.Behaviour do
 
   @callback available_slugs(metric, opts) :: available_slugs_result
 
+  @callback available_non_crypto_asset_slugs(metric, slugs :: list(slug), opts) ::
+              available_slugs_result
+
   @callback available_versions(metric) :: available_versions_result()
+
+  @doc ~s"""
+  The scope of the metric's versions - it decides their names and their access.
+  Adapters that don't implement it are in the "global" scope.
+  """
+  @callback version_scope(metric) :: String.t()
 
   @callback available_metrics() :: list(metric)
 
@@ -291,7 +300,12 @@ defmodule Sanbase.Metric.Behaviour do
     # the following 2 callbacks are implemented
     available_label_fqns: 1,
     available_label_fqns: 2,
+    # Only adapters that can serve non-crypto assets (price / clickhouse)
+    # implement this; the rest yield no non-crypto assets.
+    available_non_crypto_asset_slugs: 3,
     # Non-ch metrics don't have versioning yet
-    available_versions: 1
+    available_versions: 1,
+    # Only adapters whose versions differ from the global ones (github, social)
+    version_scope: 1
   ]
 end

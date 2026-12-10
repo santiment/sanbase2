@@ -30,17 +30,6 @@ defmodule Sanbase.Telegram do
 
   plug(Tesla.Middleware.Headers, [{"Content-Type", "application/json"}])
 
-  def channel_id_valid?(chat_id) do
-    params = %{chat_id: chat_id} |> Jason.encode!()
-
-    with {:ok, %Tesla.Env{status: 200, body: body}} <- post("getChat", params),
-         {:ok, %{"ok" => true}} <- Jason.decode(body) do
-      true
-    else
-      _ -> false
-    end
-  end
-
   @doc ~s"""
   Get the already existing deeplink or creates a new one if there is none.
   A telegram bot and a user can have at most 1 chat channel, so we can have at most
@@ -101,7 +90,7 @@ defmodule Sanbase.Telegram do
   The chat_id is the `@<alias name>` of a channel when the channel is pubic
   The chat_id is `-100<chat id>` when the channel is private
   """
-  @spec send_message_to_chat_id(non_neg_integer(), message, nil | %User{}) ::
+  @spec send_message_to_chat_id(integer() | String.t(), message, nil | %User{}) ::
           {:ok, any()} | {:error, String.t()}
   def send_message_to_chat_id(chat_id, text, user \\ nil) do
     content =
@@ -113,41 +102,48 @@ defmodule Sanbase.Telegram do
       }
       |> Jason.encode!()
 
+    recipient = describe_recipient(chat_id, user)
+
     case post("sendMessage", content) do
       {:ok, %Tesla.Env{status: 200, body: body}} ->
         {:ok, body}
 
       {:ok, %Tesla.Env{status: 400, body: json_body}} ->
-        body = Jason.decode!(json_body)
-
         error_msg =
-          "Telegram message not senterror 400. Reason: #{Map.get(body, "description", "Bad request")}"
+          "Telegram message not sent (#{recipient}). Error status 400. Reason: #{error_description(json_body, "Bad request")}"
 
         Logger.info(error_msg)
         {:error, error_msg}
 
       {:ok, %Tesla.Env{status: 403}} ->
-        user_data = if user, do: "User with id #{user.id}", else: "User"
-
         error_msg =
-          "Telegram message not sent error 403. Reason: #{user_data} has blocked the telegram bot."
+          "Telegram message not sent (#{recipient}). Error status 403. Reason: The recipient has blocked the telegram bot."
 
         Logger.info(error_msg)
         {:error, error_msg}
 
       {:ok, %Tesla.Env{status: 404, body: json_body}} ->
-        body = Jason.decode!(json_body)
-
         error_msg =
-          "Telegram message not sent error 404. Reason: #{Map.get(body, "description", "Chat ID not found")}"
+          "Telegram message not sent (#{recipient}). Error status 404. Reason: #{error_description(json_body, "Chat ID not found")}"
 
         Logger.info(error_msg)
         {:error, error_msg}
 
-      error ->
-        Logger.warning("Telegram message not sent. Reason: #{inspect(error)}")
-        {:error, "Telegram message not sent."}
-        error
+      # Do not inspect Tesla.Env/Tesla.Error - their request URL embeds the bot token
+      {:ok, %Tesla.Env{status: status}} ->
+        error_msg = "Telegram message not sent (#{recipient}). Error status #{status}."
+        Logger.warning(error_msg)
+        {:error, error_msg}
+
+      %Tesla.Error{reason: reason} ->
+        error_msg = "Telegram message not sent (#{recipient}). Reason: #{inspect(reason)}"
+        Logger.warning(error_msg)
+        {:error, error_msg}
+
+      {:error, reason} ->
+        error_msg = "Telegram message not sent (#{recipient}). Reason: #{inspect(reason)}"
+        Logger.warning(error_msg)
+        {:error, error_msg}
     end
   end
 
@@ -251,4 +247,19 @@ defmodule Sanbase.Telegram do
   defp generate_link(user_token) do
     "https://telegram.me/#{Config.module_get(__MODULE__, :bot_username)}?start=#{user_token}"
   end
+
+  defp describe_recipient(chat_id, %User{id: user_id}),
+    do: "chat_id=#{chat_id} user_id=#{user_id}"
+
+  defp describe_recipient(chat_id, _user), do: "chat_id=#{chat_id}"
+
+  # The body of an error response is not guaranteed to be JSON (e.g. a proxy error page)
+  defp error_description(json_body, default) when is_binary(json_body) do
+    case Jason.decode(json_body) do
+      {:ok, %{"description" => description}} when is_binary(description) -> description
+      _ -> default
+    end
+  end
+
+  defp error_description(_body, default), do: default
 end

@@ -33,6 +33,11 @@ defmodule Sanbase.Billing.Subscription do
   @trial_days 14
   @san_holder_coupon "SAN_HOLDER_1000"
 
+  # SanAPI plans that include Sanbase PRO or higher. Institutional and Enterprise are
+  # matched by prefix, the same way `StandardAccessChecker.max_plan?/2` matches them.
+  @api_plans_with_sanbase ["BUSINESS_PRO", "BUSINESS_MAX"]
+  @api_plan_prefixes_with_sanbase ["INSTITUTIONAL", "ENTERPRISE"]
+
   # Unused due to disabling of annual discounts
   # @one_month_discount_days 30
   # @during_trial_discount_percent_off 50
@@ -66,6 +71,24 @@ defmodule Sanbase.Billing.Subscription do
 
     field(:payment_intent, :map, virtual: true)
 
+    # Only for bundle subscriptions, recomputed when the items change so access checks
+    # never decode items or call Stripe. NULL otherwise; see §5.4 of
+    # docs/composable-api-plans-handover.md. `on_replace: :delete`, not `:update`: merging
+    # would keep the old value of a field the new calculation omits, so a customer who
+    # dropped a package could keep part of what it gave them.
+    embeds_one(:bundle_entitlement, Sanbase.Billing.Plan.Bundle.Entitlement, on_replace: :delete)
+
+    # An add-on granted by sales and applied from the admin panel - extra API calls,
+    # full history on individual packages. Deliberately a separate column from
+    # `bundle_entitlement`: that one is recomputed from the Stripe items on every
+    # `customer.subscription.updated`, so a grant stored inside it would be erased by
+    # the next webhook. NULL unless someone granted something; see §8 task GR.
+    embeds_one(:grant, Sanbase.Billing.Subscription.Grant, on_replace: :delete)
+
+    # Only bundle subscriptions have items - that is how the two are told apart without
+    # asking Stripe.
+    has_many(:items, Sanbase.Billing.Subscription.Item, on_delete: :delete_all)
+
     belongs_to(:user, User)
     belongs_to(:plan, Plan)
 
@@ -90,14 +113,167 @@ defmodule Sanbase.Billing.Subscription do
     |> foreign_key_constraint(:plan_id, name: :subscriptions_plan_id_fkey)
   end
 
+  @doc ~s"""
+  Sets the resolved bundle entitlement, replacing any previous one outright.
+
+  Deliberately separate from `changeset/2`: an entitlement is what a customer is
+  allowed to use and how much of it, so it is only ever written by the code that
+  works it out from the subscription's items - never carried in with ordinary
+  subscription attributes.
+
+  The replacement is wholesale rather than a merge. Building on top of the stored
+  value would let a field the new calculation leaves out keep its old value, so a
+  customer who dropped a package could silently keep part of what it granted.
+  """
+  @spec bundle_entitlement_changeset(%__MODULE__{}, map() | nil) :: Ecto.Changeset.t()
+  def bundle_entitlement_changeset(%__MODULE__{} = subscription, nil) do
+    subscription
+    |> change()
+    |> put_embed(:bundle_entitlement, nil)
+  end
+
+  def bundle_entitlement_changeset(%__MODULE__{} = subscription, attrs) when is_map(attrs) do
+    changeset = subscription |> change()
+
+    # Built from a blank struct so nothing carries over from the stored value.
+    %Plan.Bundle.Entitlement{}
+    |> Plan.Bundle.Entitlement.changeset(attrs)
+    |> case do
+      %{valid?: true} = entitlement_changeset ->
+        put_embed(
+          changeset,
+          :bundle_entitlement,
+          Ecto.Changeset.apply_changes(entitlement_changeset)
+        )
+
+      invalid ->
+        changeset
+        |> put_embed(:bundle_entitlement, invalid)
+        |> Map.put(:valid?, false)
+    end
+  end
+
+  @doc ~s"""
+  The stored bundle entitlement, or `nil` for anything that is not a bundle.
+
+  Total on purpose. Callers hold whatever the request context gave them - a
+  subscription, `nil` for an anonymous or free user, or an unloaded association -
+  and every one of those means the same thing here: no entitlement. Keeping the
+  `nil` handling in one place stops each call site inventing its own.
+  """
+  @spec bundle_entitlement(%__MODULE__{} | nil | term()) :: Plan.Bundle.Entitlement.t() | nil
+  def bundle_entitlement(%__MODULE__{
+        bundle_entitlement: %Plan.Bundle.Entitlement{} = entitlement
+      }),
+      do: entitlement
+
+  def bundle_entitlement(_), do: nil
+
+  @doc ~s"""
+  Sets the sales-applied grant, replacing any previous one outright.
+
+  Separate from `changeset/2` for the same reason `bundle_entitlement_changeset/2`
+  is: a grant is an entitlement decision, written only by the admin path that
+  records who granted it, never carried in with ordinary subscription attributes.
+
+  Pass `nil` to remove the grant. The replacement is wholesale - a partial update
+  would let a package dropped from the new grant keep the metrics the old one
+  expanded for it.
+  """
+  @spec grant_changeset(%__MODULE__{}, map() | nil) :: Ecto.Changeset.t()
+  def grant_changeset(%__MODULE__{} = subscription, nil) do
+    subscription
+    |> change()
+    |> put_embed(:grant, nil)
+  end
+
+  def grant_changeset(%__MODULE__{} = subscription, attrs) when is_map(attrs) do
+    changeset = subscription |> change()
+
+    %__MODULE__.Grant{}
+    |> __MODULE__.Grant.changeset(attrs)
+    |> case do
+      %{valid?: true} = grant_changeset ->
+        put_embed(changeset, :grant, Ecto.Changeset.apply_changes(grant_changeset))
+
+      invalid ->
+        changeset
+        |> put_embed(:grant, invalid)
+        |> Map.put(:valid?, false)
+    end
+  end
+
+  @doc ~s"""
+  The stored grant, or `nil` when there is none.
+
+  Total for the same reason `bundle_entitlement/1` is: callers hold whatever the
+  request context gave them, and a missing subscription, an anonymous user and an
+  unloaded association all mean the same thing here.
+  """
+  @spec grant(%__MODULE__{} | nil | term()) :: __MODULE__.Grant.t() | nil
+  def grant(%__MODULE__{grant: %__MODULE__.Grant{} = grant}), do: grant
+  def grant(_), do: nil
+
+  @doc ~s"""
+  Bundle subscriptions, newest first, with their user, plan and items loaded.
+
+  Keyed on the plan *name* rather than a plan id, so it keeps working when more
+  `BUNDLE` marker rows are added (a second interval, or a Sanbase one later).
+
+  Ordered by `inserted_at` before `id` because a subscription synced from Stripe
+  takes its `inserted_at` from the Stripe creation time
+  (`create_subscription_db/3`), so insertion order and chronological order can
+  differ. `id` is the tie-breaker, which keeps the order stable.
+
+  Bounded by `limit` so an admin listing cannot degrade as the table grows. This
+  is not pagination - it is a ceiling. Add paging here when the count approaches
+  it.
+  """
+  @spec list_bundle_subscriptions(pos_integer()) :: [%__MODULE__{}]
+  def list_bundle_subscriptions(limit \\ 200) do
+    bundle_pattern = "BUNDLE%"
+
+    from(s in __MODULE__,
+      join: p in Plan,
+      on: s.plan_id == p.id,
+      where: like(p.name, ^bundle_pattern),
+      order_by: [desc: s.inserted_at, desc: s.id],
+      limit: ^limit,
+      preload: [:user, :items, plan: :product]
+    )
+    |> Repo.all()
+  end
+
+  @doc ~s"""
+  One bundle subscription by id, preloaded the same way the listing is, or `nil`.
+
+  Read fresh rather than picked out of a list an admin page loaded earlier: the
+  page can sit open while the row is changed or deleted elsewhere, and acting on
+  the stale struct raises `Ecto.StaleEntryError` instead of reporting that the row
+  is gone.
+  """
+  @spec get_bundle_subscription(pos_integer()) :: %__MODULE__{} | nil
+  def get_bundle_subscription(id) when is_integer(id) do
+    bundle_pattern = "BUNDLE%"
+
+    from(s in __MODULE__,
+      join: p in Plan,
+      on: s.plan_id == p.id,
+      where: s.id == ^id and like(p.name, ^bundle_pattern),
+      preload: [:user, :items, plan: :product]
+    )
+    |> Repo.one()
+  end
+
+  def get_bundle_subscription(_), do: nil
+
   def create(params, opts \\ []) do
     %__MODULE__{}
     |> changeset(params)
     |> Repo.insert(Keyword.take(opts, [:on_conflict]))
     |> case do
       {:ok, %{id: nil}} = result ->
-        # If opts has on_conflict: :nothing and a new subscription is not created
-        # the id will be nil. In this case do not emit an event
+        # With on_conflict: :nothing and no new subscription the id is nil - no event.
         result
 
       result ->
@@ -171,8 +347,15 @@ defmodule Sanbase.Billing.Subscription do
   @spec subscribe(%User{}, %Plan{}, string_or_nil, string_or_nil) ::
           {:ok, %__MODULE__{}} | {:error, %Stripe.Error{} | String.t()}
   def subscribe(user, plan, card_token \\ nil, coupon \\ nil) do
+    serialize_new_offering_purchase(user, plan, fn ->
+      do_subscribe(user, plan, card_token, coupon)
+    end)
+  end
+
+  defp do_subscribe(user, plan, card_token, coupon) do
     with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, coupon),
          :ok <- has_active_subscriptions(user, plan),
+         :ok <- ensure_plan_is_for_sale(user, plan),
          {:ok, user} <- Billing.create_or_update_stripe_customer(user, card_token),
          {:ok, stripe_subscription} <- create_stripe_subscription(user, plan, coupon),
          {:ok, db_subscription} <- create_subscription_db(stripe_subscription, user, plan) do
@@ -188,8 +371,15 @@ defmodule Sanbase.Billing.Subscription do
   Subscribe user with payment_method_id to a plan.
   """
   def subscribe2(user, plan, payment_method_id, coupon \\ nil) do
+    serialize_new_offering_purchase(user, plan, fn ->
+      do_subscribe2(user, plan, payment_method_id, coupon)
+    end)
+  end
+
+  defp do_subscribe2(user, plan, payment_method_id, coupon) do
     with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, coupon),
          :ok <- has_active_subscriptions(user, plan),
+         :ok <- ensure_plan_is_for_sale(user, plan),
          {:ok, user} <- StripeApi.attach_payment_method_to_customer(user, payment_method_id),
          {:ok, stripe_subscription} <- create_stripe_subscription(user, plan, coupon),
          {:ok, db_subscription} <- create_subscription_db(stripe_subscription, user, plan) do
@@ -201,7 +391,28 @@ defmodule Sanbase.Billing.Subscription do
     end
   end
 
-  # Cancel asynchronously to avoid blocking the request. If it fails it is ok but capture the error in sentry
+  # Only the new offering (Institutional, Enterprise) is serialized.
+  # `ensure_plan_is_for_sale/2` reads the customer's live SanAPI subscriptions and
+  # then charges, so without a lock two overlapping requests both pass that read and
+  # both create a billable Stripe subscription - see `Subscription.PurchaseLock`.
+  # `Bundle.Lifecycle.subscribe/2` takes the same lock, so all three flows exclude
+  # each other per user.
+  #
+  # Every other plan keeps the exact path it had before, lock and all: their only
+  # coexistence rule is `has_active_subscriptions/2`, which is unchanged, and
+  # holding a connection across Stripe for the whole existing catalogue is a cost
+  # with nothing to buy.
+  defp serialize_new_offering_purchase(user, %Plan{name: "INSTITUTIONAL" <> _}, fun) do
+    __MODULE__.PurchaseLock.with_lock(user.id, fun)
+  end
+
+  defp serialize_new_offering_purchase(user, %Plan{name: "ENTERPRISE" <> _}, fun) do
+    __MODULE__.PurchaseLock.with_lock(user.id, fun)
+  end
+
+  defp serialize_new_offering_purchase(_user, _plan, fun), do: fun.()
+
+  # Async so the request is not blocked. Failure is acceptable, but report it to sentry.
   def maybe_cancel_async(user_id, plan) do
     run = fn ->
       try do
@@ -301,9 +512,12 @@ defmodule Sanbase.Billing.Subscription do
   Stripe docs: https://stripe.com/docs/billing/subscriptions/upgrading-downgrading#switching
   """
   def update_subscription(%__MODULE__{} = db_subscription, plan) do
+    db_subscription = Repo.preload(db_subscription, :plan)
+
     # don't allow upgrade/downgrade for incomplete and canceled subscriptions
-    with false <-
-           db_subscription.status in [:incomplete, :incomplete_expired, :canceled, :unpaid],
+    with :ok <- check_can_upgrade_downgrade(db_subscription),
+         :ok <- check_same_product(db_subscription, plan),
+         :ok <- check_trial_allowed_on_plan(db_subscription, plan),
          {:ok, stripe_subscription} <- StripeApi.upgrade_downgrade(db_subscription, plan),
          {:ok, db_subscription} <-
            sync_subscription_with_stripe(stripe_subscription, db_subscription),
@@ -311,6 +525,66 @@ defmodule Sanbase.Billing.Subscription do
       {:ok, db_subscription}
     end
   end
+
+  defp check_can_upgrade_downgrade(%__MODULE__{status: status})
+       when status in [:incomplete, :incomplete_expired, :canceled, :unpaid] do
+    {:error,
+     %__MODULE__.Error{
+       message: "Cannot upgrade or downgrade a subscription with status #{status}"
+     }}
+  end
+
+  defp check_can_upgrade_downgrade(%__MODULE__{}), do: :ok
+
+  # Trial eligibility is "the user has no subscription for this product", answered from
+  # the plan each subscription is on *now*. Moving a subscription to another product's
+  # plan would leave the user with no subscription for the original product and so make
+  # them eligible for its trial again - repeatable for unlimited trials. Changing
+  # product is a new purchase and goes through `subscribe`, which also runs the
+  # cross-product cancellations in `maybe_cancel_subscriptions/2`.
+  defp check_same_product(
+         %__MODULE__{plan: %Plan{product_id: product_id}},
+         %Plan{product_id: product_id}
+       ),
+       do: :ok
+
+  defp check_same_product(%__MODULE__{}, %Plan{} = plan) do
+    {:error,
+     %__MODULE__.Error{
+       message:
+         "Cannot move this subscription to #{Plan.plan_full_name(plan)} as it is a " <>
+           "different product. Subscribe to it instead."
+     }}
+  end
+
+  # Stripe keeps `trial_end` when only the price changes, so a trialing subscription
+  # takes its trial to the new plan. See `Billing.trial_plan_change_allowed?/2` for which
+  # moves that is acceptable for. The rest are refused rather than ending the trial
+  # here: ending a trial charges the card immediately, which a plan change must not do.
+  defp check_trial_allowed_on_plan(
+         %__MODULE__{plan: %Plan{} = current_plan} = subscription,
+         %Plan{} = plan
+       ) do
+    if trialing?(subscription) and not Billing.trial_plan_change_allowed?(current_plan, plan) do
+      {:error,
+       %__MODULE__.Error{
+         message:
+           "#{Plan.plan_full_name(plan)} is not available during the free trial. " <>
+             "You can change to it once the trial has ended."
+       }}
+    else
+      :ok
+    end
+  end
+
+  # `trial_end` is checked as well as the status so a row whose status has not been
+  # synced from Stripe yet is still treated as trialing.
+  defp trialing?(%__MODULE__{status: :trialing}), do: true
+
+  defp trialing?(%__MODULE__{trial_end: %DateTime{} = trial_end}),
+    do: DateTime.compare(trial_end, DateTime.utc_now()) == :gt
+
+  defp trialing?(%__MODULE__{}), do: false
 
   @doc """
   Cancel subscription.
@@ -368,14 +642,12 @@ defmodule Sanbase.Billing.Subscription do
   end
 
   def pay_now(current_user, subscription_id) do
-    subscription = by_id(subscription_id)
-
-    case subscription.user_id != current_user.id do
-      true ->
-        {:error, "User is not authorized to pay for this subscription"}
-
-      false ->
+    case by_id(subscription_id) do
+      %__MODULE__{user_id: user_id} = subscription when user_id == current_user.id ->
         pay_now(subscription)
+
+      _ ->
+        {:error, "User is not authorized to pay for this subscription"}
     end
   end
 
@@ -531,6 +803,21 @@ defmodule Sanbase.Billing.Subscription do
     |> Sanbase.Repo.all()
   end
 
+  @doc ~s"""
+  The ids of the users with an active or trialing SanAPI plan that includes Sanbase.
+  """
+  def get_api_plans_with_sanbase_user_ids() do
+    __MODULE__
+    |> Query.all_active_and_trialing_subscriptions()
+    |> join(:inner, [sub], p in assoc(sub, :plan))
+    |> where([_sub, p], p.product_id == @product_api)
+    |> select([sub, p], {sub.user_id, p.name})
+    |> Sanbase.Repo.all()
+    |> Enum.flat_map(fn {user_id, plan_name} ->
+      if api_plan_includes_sanbase?(plan_name), do: [user_id], else: []
+    end)
+  end
+
   def trialing_sanbase_pro?(subscription) do
     subscription = Repo.preload(subscription, :plan)
 
@@ -552,23 +839,32 @@ defmodule Sanbase.Billing.Subscription do
     end
   end
 
-  @spec get_user_subscription(any, any) :: {:error, any} | {:ok, any}
-  def get_user_subscription(user_id, product_id) do
-    Ecto.Multi.new()
-    |> Ecto.Multi.run(:get_user_id, fn _repo, _changes ->
-      case Sanbase.Accounts.LinkedUser.get_primary_user_id(user_id) do
-        {:ok, primary_user_id} -> {:ok, primary_user_id}
-        {:error, _} -> {:ok, user_id}
+  @doc ~s"""
+  Whether the user has Sanbase PRO or higher, either from a Sanbase subscription or
+  from a SanAPI plan that includes Sanbase (Business, Institutional, Enterprise).
+  """
+  def user_has_sanbase_pro_access?(user_id) do
+    user_has_sanbase_pro?(user_id) or
+      case get_user_subscription(user_id, @product_api) do
+        {:ok, %__MODULE__{plan: %{name: name}}} -> api_plan_includes_sanbase?(name)
+        _ -> false
       end
-    end)
-    |> Ecto.Multi.run(:get_current_subscription, fn _repo, %{get_user_id: user_id} ->
-      {:ok, current_subscription(user_id, product_id)}
-    end)
-    |> Repo.transaction()
-    |> case do
-      {:ok, %{get_current_subscription: subscription}} -> {:ok, subscription}
-      {:error, _name, error, _} -> {:error, error}
-    end
+  end
+
+  @doc ~s"""
+  Whether the SanAPI plan includes Sanbase PRO or higher.
+  """
+  @spec api_plan_includes_sanbase?(String.t() | nil) :: boolean()
+  def api_plan_includes_sanbase?(plan_name) when is_binary(plan_name) do
+    plan_name in @api_plans_with_sanbase or
+      String.starts_with?(plan_name, @api_plan_prefixes_with_sanbase)
+  end
+
+  def api_plan_includes_sanbase?(_plan_name), do: false
+
+  @spec get_user_subscription(any, any) :: {:ok, %__MODULE__{} | nil}
+  def get_user_subscription(user_id, product_id) do
+    {:ok, current_subscription(user_id, product_id)}
   end
 
   @doc """
@@ -580,6 +876,19 @@ defmodule Sanbase.Billing.Subscription do
 
   def current_subscription(user_id, product_id) when is_integer(user_id) do
     fetch_current_subscription(user_id, product_id)
+  end
+
+  @doc """
+  Same as `current_subscription/2` for the authenticated user of a request. The
+  auth map built by `SanbaseWeb.Graphql.AuthPlug` already holds the user's current
+  subscriptions, so no query is made. Without them, falls back to a query.
+  """
+  def current_subscription_from_auth(%{subscriptions_by_product: %{} = subscriptions}, product_id) do
+    Map.get(subscriptions, product_id)
+  end
+
+  def current_subscription_from_auth(%{current_user: %User{} = user}, product_id) do
+    current_subscription(user, product_id)
   end
 
   def current_subscription_plan(user_id, product_id) do
@@ -610,6 +919,34 @@ defmodule Sanbase.Billing.Subscription do
         :ok
     end
   end
+
+  # Institutional and Enterprise belong to the new SanAPI offering and answer to its
+  # commercial rules, not only to `has_active_subscriptions/2` above - that compares plan
+  # ids and would sell one to a customer already on a bundle, leaving two live SanAPI
+  # subscriptions billing. Every other plan behaves as before.
+  defp ensure_plan_is_for_sale(user, %Plan{name: "INSTITUTIONAL" <> _}) do
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.ensure_can_subscribe_institutional(user) do
+      :ok -> :ok
+      {:error, message} -> {:error, %__MODULE__.Error{message: message}}
+    end
+  end
+
+  # A withdrawn plan. Delisting it from `product_with_plans/0` is not enough: `subscribe`
+  # takes a plan id and `is_private` gates nothing (§15 Q14), so `ENTERPRISE_BASIC` stayed
+  # buyable by anyone who knew the id was 105 - the charge went through, then every
+  # authenticated request raised `CaseClauseError` in `Plan.plan_name/1`.
+  defp ensure_plan_is_for_sale(_user, %Plan{name: "RETIRED_" <> _}) do
+    {:error, %__MODULE__.Error{message: "This plan is no longer available for purchase"}}
+  end
+
+  defp ensure_plan_is_for_sale(user, %Plan{name: "ENTERPRISE" <> _}) do
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.ensure_can_subscribe_enterprise(user) do
+      :ok -> :ok
+      {:error, message} -> {:error, %__MODULE__.Error{message: message}}
+    end
+  end
+
+  defp ensure_plan_is_for_sale(_user, _plan), do: :ok
 
   # Add 80% off Sanbase Basic subscription for first month
   defp create_stripe_subscription(user, %Plan{id: plan_id} = plan, _)
@@ -662,13 +999,16 @@ defmodule Sanbase.Billing.Subscription do
 
     trial_end_unix = Sanbase.Utils.DateTime.days_after(@trial_days) |> DateTime.to_unix()
 
+    # Which plans are trialled at all is decided by `Billing.trial_plan?/1`, the same
+    # check `update_subscription/2` uses to stop a trial moving to another plan.
     cond do
-      product_id == @product_sanbase and Billing.eligible_for_sanbase_trial?(user.id, plan) ->
+      not Billing.trial_plan?(plan) ->
+        defaults
+
+      product_id == @product_sanbase and Billing.eligible_for_sanbase_trial?(user.id) ->
         Map.put(defaults, :trial_end, trial_end_unix)
 
-      # BUSINESS plans are excluded from API trial
-      product_id == @product_api and plan.name not in ~w(BUSINESS_PRO BUSINESS_MAX) and
-          Billing.eligible_for_api_trial?(user.id) ->
+      product_id == @product_api and Billing.eligible_for_api_trial?(user.id) ->
         Map.put(defaults, :trial_end, trial_end_unix)
 
       true ->
@@ -751,11 +1091,25 @@ defmodule Sanbase.Billing.Subscription do
   def add_payment_intent(result, _), do: result
 
   defp fetch_plan_id(db_subscription, stripe_subscription) do
-    stripe_plan_id = (stripe_subscription.items.data |> hd()).plan.id
+    # In order: a legacy single-item sub reports a Stripe Plan id, resolved locally; a
+    # Price API sub reports `price` and no `plan`, whose legacy plan id resolves the same
+    # way; anything unresolvable keeps the local plan_id. Bundle items only hit the last
+    # two - their price ids live in `bundle_prices`, so the local BUNDLE marker is kept.
+    case stripe_subscription.items.data do
+      [%{plan: %{id: stripe_plan_id}} | _] when is_binary(stripe_plan_id) ->
+        case Plan.by_stripe_id(stripe_plan_id) do
+          %Plan{id: plan_id} -> plan_id
+          nil -> db_subscription.plan_id
+        end
 
-    case Plan.by_stripe_id(stripe_plan_id) do
-      %Plan{id: plan_id} -> plan_id
-      nil -> db_subscription.plan_id
+      [%{price: %{id: stripe_price_id}} | _] when is_binary(stripe_price_id) ->
+        case Plan.by_stripe_id(stripe_price_id) do
+          %Plan{id: plan_id} -> plan_id
+          nil -> db_subscription.plan_id
+        end
+
+      _ ->
+        db_subscription.plan_id
     end
   end
 

@@ -1,7 +1,13 @@
 defmodule Sanbase.MCP.DataCatalog do
   @moduledoc "Centralized catalog of available metrics and slugs for MCP tools"
 
+  require Logger
+
   @available_metrics Sanbase.MCP.DataCatalog.AvailableMetrics.list()
+
+  # Sanbase.AvailableSlugs (an ETS table of all projects) in prod and dev, a
+  # direct DB lookup in tests where projects are inserted on the fly.
+  @available_slugs_module Application.compile_env(:sanbase, :available_slugs_module)
 
   @spec get_all_projects() :: list(map())
   def get_all_projects() do
@@ -43,16 +49,30 @@ defmodule Sanbase.MCP.DataCatalog do
   end
 
   def available_metrics() do
+    # A curated metric can be unavailable in a given environment (registry
+    # mismatch, deprecation). Skip those rather than crashing the whole catalog —
+    # otherwise a single missing metric 500s every MCP metric tool.
     @available_metrics
-    |> Enum.map(fn m ->
-      {:ok, metadata} = Sanbase.Metric.metadata(m.name)
-      # metatata.docs is a list of structs and structs cannot be serialized to JSON
-      docs = metadata.docs |> Enum.map(fn d -> %{url: d.link} end)
+    |> Enum.flat_map(fn m ->
+      case Sanbase.Metric.metadata(m.name) do
+        {:ok, metadata} ->
+          # metadata.docs is a list of structs and structs cannot be serialized to JSON
+          docs = metadata.docs |> Enum.map(fn d -> %{url: d.link} end)
 
-      m
-      |> Map.put(:documentation_urls, docs)
-      |> Map.put(:min_interval, metadata.min_interval)
-      |> Map.put(:default_aggregation, metadata.default_aggregation)
+          [
+            m
+            |> Map.put(:documentation_urls, docs)
+            |> Map.put(:min_interval, metadata.min_interval)
+            |> Map.put(:default_aggregation, metadata.default_aggregation)
+          ]
+
+        error ->
+          Logger.warning(
+            "MCP data catalog dropping metric #{m.name}: metadata lookup failed: #{inspect(error)}"
+          )
+
+          []
+      end
     end)
   end
 
@@ -163,8 +183,15 @@ defmodule Sanbase.MCP.DataCatalog do
       " Use the metrics_and_assets_discovery_tool to see all available metrics."
   end
 
-  @doc "Validate if a slug exists"
-  def valid_slug?(slug), do: slug in available_slugs()
+  @doc """
+  Validate if a slug exists.
+
+  Checks every project, not only the top-500 list the discovery tool shows:
+  `assets_by_metric_tool` ranks the whole asset universe, and a slug it returns
+  (e.g. `steth`, which may have no CMC rank) must be accepted by the other tools.
+  """
+  def valid_slug?(slug) when is_binary(slug), do: @available_slugs_module.valid_slug?(slug)
+  def valid_slug?(_slug), do: false
 
   @doc "Validate metric and slug combination"
   def validate_metric_slug_combination(metric, slug) do

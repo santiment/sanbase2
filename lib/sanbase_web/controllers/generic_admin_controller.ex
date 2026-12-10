@@ -18,7 +18,8 @@ defmodule SanbaseWeb.GenericAdminController do
   | `update`      | PATCH  | `/admin/generic/:id?resource=X` | Update existing record |
   | `delete`      | DELETE | `/admin/generic/:id?resource=X` | Delete record |
   | `search`      | GET    | `/admin/generic/search?resource=X&search[...]` | Filtered listing |
-  | `show_action` | GET    | `/admin/generic/show_action?resource=X&id=Y&action=Z` | Custom action |
+  | `show_action` | GET    | `/admin/generic/show_action?resource=X&id=Y&action=Z` | Read-only custom action (`:show` permission) |
+  | `show_action` | POST   | `/admin/generic/show_action?resource=X&id=Y&action=Z` | Any custom action; required for mutating ones |
 
   ## Request lifecycle
 
@@ -33,6 +34,117 @@ defmodule SanbaseWeb.GenericAdminController do
 
   alias Sanbase.Repo
   alias SanbaseWeb.GenericAdmin
+
+  # The permission a mutating action needs. create/update reuse the new/edit
+  # permission — the form and the write it submits are one privilege.
+  @action_permission %{new: :new, create: :new, edit: :edit, update: :edit, delete: :delete}
+
+  plug(:require_action_allowed when action in [:new, :create, :edit, :update, :delete])
+  plug(:require_csrf_token when action == :show_action)
+  plug(:require_show_action_allowed when action == :show_action)
+
+  # The resource's `:actions` list, already narrowed to what the caller's admin
+  # role may do, decides which buttons render. The routes stay reachable
+  # without them, so every mutating action re-checks it here — otherwise a
+  # resource declaring `actions: []` is only read-only in the UI.
+  defp require_action_allowed(%Plug.Conn{} = conn, _opts) do
+    resource = conn.params["resource"] || ""
+    action = Map.fetch!(@action_permission, action_name(conn))
+
+    case resource_module_map(conn)[resource] do
+      %{actions: actions} ->
+        if action in actions, do: conn, else: forbid_action(conn, resource, action)
+
+      _ ->
+        forbid_action(conn, resource, action)
+    end
+  end
+
+  # The admin scope skips CSRF protection (`SanbaseWeb.Plug.AdminPodOnly`), but
+  # every mutating custom action goes through POST show_action, so check the token
+  # here. The SameSite=Lax session cookie blocks only cross-site POSTs, not ones
+  # from a same-site origin. The show page form sends the token.
+  defp require_csrf_token(%Plug.Conn{method: "POST"} = conn, _opts) do
+    conn
+    |> put_private(:plug_skip_csrf_protection, false)
+    |> Plug.CSRFProtection.call(Plug.CSRFProtection.init([]))
+  end
+
+  defp require_csrf_token(%Plug.Conn{} = conn, _opts), do: conn
+
+  # Custom show-page actions can't live in `:actions`, which only ever holds
+  # [:show, :new, :edit, :delete], so they come from `show_actions/0` instead.
+  defp require_show_action_allowed(%Plug.Conn{} = conn, _opts) do
+    resource = conn.params["resource"] || ""
+    action = conn.params["action"] || ""
+
+    case Map.fetch(declared_show_actions(conn, resource), action) do
+      {:ok, {function, permission}} ->
+        cond do
+          not show_action_permitted?(conn, permission) ->
+            forbid_action(conn, resource, function)
+
+          # A mutating action over GET is a CSRF vector: the SameSite=Lax session
+          # cookie is sent on a cross-site link click, and no CSRF token is checked
+          # on GET. Only POST (CSRF-checked by `require_csrf_token/2`) may change data.
+          conn.method != "POST" and not read_only_show_action?(permission) ->
+            conn
+            |> put_flash(:error, "#{function} changes data and must be submitted with POST.")
+            |> redirect(to: ~p"/admin/generic/#{conn.params["id"] || ""}?resource=#{resource}")
+            |> halt()
+
+          true ->
+            assign(conn, :show_action_function, function)
+        end
+
+      :error ->
+        forbid_action(conn, resource, "run that action on")
+    end
+  end
+
+  # `:show` actions only navigate (they redirect to a page with its own role
+  # gate), so they may stay plain GET links.
+  defp read_only_show_action?(:show), do: true
+  defp read_only_show_action?(_permission), do: false
+
+  # String-keyed, so an unknown param never reaches `String.to_existing_atom/1`.
+  defp declared_show_actions(%Plug.Conn{} = conn, resource) do
+    case resource_module_map(conn)[resource] do
+      %{admin_module: admin_module} ->
+        GenericAdmin.call_module_function_or_default(admin_module, :show_actions, [], %{})
+        |> Map.new(fn {function, permission} ->
+          {Atom.to_string(function), {function, permission}}
+        end)
+
+      _ ->
+        %{}
+    end
+  end
+
+  # `:show` means "anyone the /admin pipeline already let through".
+  defp show_action_permitted?(%Plug.Conn{}, :show), do: true
+
+  defp show_action_permitted?(%Plug.Conn{} = conn, permission) do
+    Sanbase.Admin.Permissions.can?(permission,
+      roles: conn.assigns[:current_user_role_names] || []
+    )
+  end
+
+  defp forbid_action(%Plug.Conn{} = conn, resource, action) do
+    # A Viewer is told how to get the Editor role. An Editor or Owner was refused
+    # because the resource does not allow the action, which no role changes.
+    message =
+      if SanbaseWeb.AdminEditPermission.can_edit?(conn),
+        do: "Not allowed to #{action} #{resource}.",
+        else:
+          "Not allowed to #{action} #{resource}. " <>
+            SanbaseWeb.AdminEditPermission.denied_message(conn.assigns[:current_user])
+
+    conn
+    |> put_flash(:error, message)
+    |> redirect(to: ~p"/admin/generic?resource=#{resource}")
+    |> halt()
+  end
 
   defp resource_module_map(%Plug.Conn{} = conn) do
     SanbaseWeb.GenericAdmin.resource_module_map(conn)
@@ -58,14 +170,24 @@ defmodule SanbaseWeb.GenericAdminController do
       {"Reports", ~p"/admin/reports"},
       {"Custom Plans", ~p"/admin/custom_plans"},
       {"Monitored Twitter Handles", ~p"/admin/monitored_twitter_handle_live"},
-      {"Tweets Prediction", ~p"/admin/tweets_prediction"},
       {"Ecosystem Project Labels Suggestions", ~p"/forms/suggest_ecosystems"},
       {"User Forms", ~p"/forms"},
       {"Admin Forms", ~p"/admin/admin_forms"},
+      {"Major Topics", ~p"/admin/major_topics"},
       {"Metric Registry", ~p"/admin/metric_registry"},
+      {"Metric Versions", ~p"/admin/metric_versions"},
+      {"Memory Stats", ~p"/admin/memory_stats"},
+      {"AI Bot Review", ~p"/admin/ai_bot_review"},
       {"SES Events", ~p"/admin/ses_events"},
       {"User Roles", ~p"/admin/user_roles"},
+      {"User Overview", ~p"/admin/user_overview"},
+      {"User Rankings", ~p"/admin/user_rankings"},
       {"Invoice Archives", ~p"/admin/invoices"},
+      {"Credit Payments", ~p"/admin/credit_payments"},
+      {"Business Clients", ~p"/admin/business_clients"},
+      {"Bundle Packages", ~p"/admin/bundle_packages"},
+      {"Bundle Subscriptions", ~p"/admin/bundle_subscriptions"},
+      {"Subscription Grants", ~p"/admin/subscription_grants"},
       {"Broadcast Notifications Overview", ~p"/admin/notifications/broadcast/overview"}
     ]
   end
@@ -86,13 +208,23 @@ defmodule SanbaseWeb.GenericAdminController do
     render(conn, "home.html")
   end
 
-  def index(%Plug.Conn{} = conn, %{"resource" => resource} = params) do
-    page = params["page"] || 0
-    page_size = params["page_size"] || 10
+  def index(%Plug.Conn{} = conn, %{"resource" => "promo_trials"}) do
+    Phoenix.Controller.redirect(conn, to: "/admin/promo_trials")
+  end
 
-    render(%Plug.Conn{} = conn, "index.html",
-      table: resource_to_table_params(conn, resource, %{page: page, page_size: page_size})
-    )
+  def index(%Plug.Conn{} = conn, %{"resource" => resource} = params) do
+    case module_from_resource(conn, resource) do
+      nil ->
+        conn |> put_status(:not_found) |> render("error.html", message: "Unknown resource.")
+
+      _module ->
+        page = params["page"] || 0
+        page_size = params["page_size"] || 10
+
+        render(%Plug.Conn{} = conn, "index.html",
+          table: resource_to_table_params(conn, resource, %{page: page, page_size: page_size})
+        )
+    end
   end
 
   def index(%Plug.Conn{} = conn, _) do
@@ -140,32 +272,21 @@ defmodule SanbaseWeb.GenericAdminController do
         %Plug.Conn{} = conn,
         %{"resource" => resource, "search" => %{"filters" => filters}} = params
       ) do
-    module = module_from_resource(conn, resource)
+    case module_from_resource(conn, resource) do
+      nil ->
+        conn |> put_status(:not_found) |> render("error.html", message: "Unknown resource.")
+
+      module ->
+        do_search(conn, resource, module, filters, params)
+    end
+  end
+
+  defp do_search(%Plug.Conn{} = conn, resource, module, filters, params) do
     preloads = resource_module_map(conn)[resource][:preloads] || []
     page = to_integer(params["page"] || 0)
     page_size = to_integer(params["page_size"] || 10)
 
-    base_query = from(m in module)
-
-    # Convert map of filters to list and sort by keys to maintain order
-    filters_list =
-      filters
-      |> Map.to_list()
-      |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.map(&elem(&1, 1))
-
-    query =
-      Enum.reduce(filters_list, base_query, fn %{"field" => field, "value" => value}, query ->
-        case field do
-          "id" ->
-            {id, ""} = Integer.parse(value)
-            where(query, [m], m.id == ^id)
-
-          field ->
-            condition = build_field_condition(field, value, module)
-            where(query, ^condition)
-        end
-      end)
+    query = build_query_with_filters(module, filters)
 
     sort_field = sort_field(module)
     query = order_by(query, [m], desc: field(m, ^sort_field))
@@ -191,9 +312,67 @@ defmodule SanbaseWeb.GenericAdminController do
     )
   end
 
-  def show(%Plug.Conn{} = conn, %{"resource" => resource, "id" => id}) do
+  @doc """
+  Exports all rows of a resource (respecting the active search filters) as a CSV
+  download. Only available for resources that opt in with `csv_export: true` in
+  their `resource/0` config — admin auth alone does not enable bulk export.
+  """
+  def export(%Plug.Conn{} = conn, %{"resource" => resource} = params) do
     resource_config = resource_module_map(conn)[resource]
-    module = module_from_resource(conn, resource)
+
+    if resource_config && resource_config[:csv_export] do
+      module = resource_config[:module]
+      admin_module = resource_config[:admin_module]
+      preloads = resource_config[:preloads] || []
+
+      filters = get_in(params, ["search", "filters"])
+
+      query =
+        case filters do
+          filters when is_map(filters) and map_size(filters) > 0 ->
+            build_query_with_filters(module, filters)
+
+          _ ->
+            from(m in module)
+        end
+
+      sort_field = sort_field(module)
+
+      rows =
+        query
+        |> order_by([m], desc: field(m, ^sort_field))
+        |> preload(^preloads)
+        |> Repo.all()
+        |> Enum.map(
+          &GenericAdmin.call_module_function_or_default(admin_module, :before_filter, [&1], &1)
+        )
+
+      %{fields: fields, funcs: funcs, field_type_map: field_type_map} =
+        resource_params(conn, resource, :index)
+
+      conn
+      |> put_resp_content_type("text/csv")
+      |> put_resp_header(
+        "content-disposition",
+        ~s(attachment; filename="#{resource}.csv")
+      )
+      |> send_resp(200, build_csv(rows, fields, funcs, field_type_map))
+    else
+      conn
+      |> put_flash(:error, "CSV export is not enabled for #{resource}.")
+      |> redirect(to: ~p"/admin/generic?resource=#{resource}")
+    end
+  end
+
+  def show(%Plug.Conn{} = conn, %{"resource" => resource, "id" => id}) do
+    case module_from_resource(conn, resource) do
+      nil -> conn |> put_status(:not_found) |> render("error.html", message: "Unknown resource.")
+      module -> do_show(conn, resource, module, id)
+    end
+  end
+
+  defp do_show(%Plug.Conn{} = conn, resource, module, id) do
+    resource_config = resource_module_map(conn)[resource]
     admin_module = resource_config[:admin_module]
     data = Repo.get(module, id) |> Repo.preload(resource_config[:preloads] || [])
 
@@ -223,7 +402,8 @@ defmodule SanbaseWeb.GenericAdminController do
         data: data,
         assocs: assocs,
         belongs_to:
-          GenericAdmin.call_module_function_or_default(admin_module, :belongs_to, [data], []),
+          GenericAdmin.call_module_function_or_default(admin_module, :belongs_to, [data], [])
+          |> filter_belongs_to_actions(conn, resource),
         has_many: has_many
       }
       |> Map.merge(resource_params(conn, resource, :show))
@@ -272,31 +452,69 @@ defmodule SanbaseWeb.GenericAdminController do
 
   def delete(%Plug.Conn{} = conn, %{"id" => id, "resource" => resource}) do
     resource_config = resource_module_map(conn)[resource]
-    module = module_from_resource(conn, resource)
+    record = Repo.get(resource_config[:module], id)
 
-    if :delete in resource_config[:actions] do
-      Repo.get(module, id)
-      |> Repo.delete()
-      |> case do
-        {:ok, _} ->
-          conn
-          |> put_flash(:info, "#{resource} item deleted successfully.")
-          |> redirect(to: ~p"/admin/generic?resource=#{resource}")
+    # A resource can replace the hard delete, e.g. to revoke and keep the row.
+    resource_config[:admin_module]
+    |> GenericAdmin.call_module_function_or_default(:delete_record, [record], nil)
+    |> case do
+      nil -> Repo.delete(record)
+      result -> result
+    end
+    |> case do
+      {:ok, record} ->
+        {kind, message} =
+          resource_config[:admin_module]
+          |> GenericAdmin.call_module_function_or_default(:after_delete, [record], :ok)
+          |> case do
+            {:error, error} ->
+              {:error, "#{resource} item deleted, but after_delete error: #{inspect(error)}"}
 
-        {:error, changeset} ->
-          conn
-          |> put_flash(:error, "Error deleting #{resource}: #{inspect(changeset.errors)}")
-          |> redirect(to: ~p"/admin/generic/#{id}?resource=#{resource}")
-      end
+            _ ->
+              {:info, "#{resource} item deleted successfully."}
+          end
+
+        conn
+        |> put_flash(kind, message)
+        |> redirect(to: ~p"/admin/generic?resource=#{resource}")
+
+      {:error, changeset} ->
+        conn
+        |> put_flash(:error, "Error deleting #{resource}: #{inspect(changeset.errors)}")
+        |> redirect(to: ~p"/admin/generic/#{id}?resource=#{resource}")
     end
   end
 
-  def show_action(%Plug.Conn{} = conn, %{"action" => action, "resource" => resource, "id" => id}) do
+  # `require_show_action_allowed/2` resolved and authorized the function name.
+  def show_action(%Plug.Conn{} = conn, %{"resource" => resource, "id" => id}) do
     admin_module = resource_module_map(conn)[resource][:admin_module]
-    apply(admin_module, String.to_existing_atom(action), [conn, %{resource: resource, id: id}])
+    apply(admin_module, conn.assigns.show_action_function, [conn, %{resource: resource, id: id}])
   end
 
   # private
+
+  # Cosmetic only — `require_show_action_allowed/2` is what enforces this.
+  defp filter_belongs_to_actions(belongs_to, %Plug.Conn{} = conn, resource) do
+    declared = declared_show_actions(conn, resource)
+
+    # Each surviving action carries whether it is read-only, so the template can
+    # render it as a GET link or as a CSRF-protected POST form.
+    Enum.map(belongs_to, fn section ->
+      Map.update(section, :actions, [], fn actions ->
+        Enum.flat_map(actions, fn action ->
+          case Map.fetch(declared, Atom.to_string(action)) do
+            {:ok, {_function, permission}} ->
+              if show_action_permitted?(conn, permission),
+                do: [%{name: action, read_only?: read_only_show_action?(permission)}],
+                else: []
+
+            :error ->
+              []
+          end
+        end)
+      end)
+    end)
+  end
 
   defp save_and_redirect(
          conn,
@@ -469,6 +687,7 @@ defmodule SanbaseWeb.GenericAdminController do
       resource: resource,
       resource_name: resource_name,
       singular: resource_config[:singular] || resource,
+      csv_export: resource_config[:csv_export] || false,
       fields: fields,
       funcs: funcs,
       actions: resource_config[:actions],
@@ -660,8 +879,78 @@ defmodule SanbaseWeb.GenericAdminController do
         dynamic([m], ilike(field(m, ^field), ^value))
 
       true ->
-        dynamic([m], field(m, ^field) == ^value)
+        # A value that cannot be cast to the field type (e.g. a slug for an
+        # id field) cannot match any row.
+        case Ecto.Type.cast(field_type, value) do
+          {:ok, _} -> dynamic([m], field(m, ^field) == ^value)
+          _ -> dynamic(false)
+        end
     end
+  end
+
+  # Builds an Ecto query that applies the search filters (map keyed by index,
+  # each value a %{"field" => ..., "value" => ...}). Shared by `search` and `export`.
+  defp build_query_with_filters(module, filters) do
+    base_query = from(m in module)
+
+    # Convert map of filters to list and sort by keys to maintain order
+    filters_list =
+      filters
+      |> Map.to_list()
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(&elem(&1, 1))
+
+    Enum.reduce(filters_list, base_query, fn %{"field" => field, "value" => value}, query ->
+      condition = build_field_condition(field, value, module)
+      where(query, ^condition)
+    end)
+  end
+
+  defp build_csv(rows, fields, funcs, field_type_map) do
+    header = Enum.map(fields, &to_string/1)
+
+    data_rows =
+      Enum.map(rows, fn row ->
+        Enum.map(fields, &csv_cell_value(row, &1, funcs, field_type_map))
+      end)
+
+    NimbleCSV.RFC4180.dump_to_iodata([header | data_rows])
+  end
+
+  defp csv_cell_value(row, field, funcs, field_type_map) do
+    value = if funcs[field], do: funcs[field].(row), else: Map.get(row, field)
+    format_csv_value(value, Map.get(field_type_map, field))
+  end
+
+  # Mirrors the on-screen value resolution but produces plain text for CSV:
+  # value_modifier output that is HTML (e.g. a resource link) is stripped to its
+  # text content, lists are joined, and maps are JSON-encoded.
+  defp format_csv_value(value, type) do
+    cond do
+      match?({:safe, _}, value) ->
+        value |> Phoenix.HTML.safe_to_string() |> strip_html()
+
+      is_nil(value) ->
+        ""
+
+      is_list(value) ->
+        Enum.map_join(value, ", ", &to_string/1)
+
+      is_map(value) and not is_struct(value) ->
+        Jason.encode!(value)
+
+      type == :map ->
+        if is_binary(value), do: value, else: Jason.encode!(value)
+
+      true ->
+        to_string(value)
+    end
+  end
+
+  defp strip_html(string) do
+    string
+    |> String.replace(~r/<[^>]*>/, "")
+    |> String.trim()
   end
 
   defp sort_field(module) do

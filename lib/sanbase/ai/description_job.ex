@@ -212,25 +212,73 @@ defmodule Sanbase.AI.DescriptionJob do
   def run_generation(entity, entity_type, refinement_prompt \\ "") do
     user_message = do_build_user_message(entity, entity_type)
 
-    with {:ok, base_description} <- OpenAIClient.chat_completion(@system_prompt, user_message) do
+    with {:ok, base_description} <-
+           openai_client().chat_completion(@system_prompt, user_message, []) do
+      base_description = normalize_description(base_description)
+
       if refinement_prompt && String.trim(refinement_prompt) != "" do
-        refine(base_description, refinement_prompt)
+        with {:ok, refined} <- refine(base_description, refinement_prompt) do
+          {:ok, normalize_description(refined)}
+        end
       else
         {:ok, base_description}
       end
     end
   end
 
+  @doc """
+  Strips the padding models like to add - an indented lead sentence, trailing
+  spaces, a stray blank line at the end. The padding is visible wherever the
+  description is rendered and gets copied verbatim when an AI description is
+  promoted to the entity's real description.
+
+  ## Examples
+
+      iex> Sanbase.AI.DescriptionJob.normalize_description("   Lead sentence.\n\nTags: x  \n\n")
+      "Lead sentence.\n\nTags: x"
+  """
+  @spec normalize_description(String.t()) :: String.t()
+  def normalize_description(text) when is_binary(text) do
+    text
+    |> drop_echoed_original()
+    |> String.split("\n")
+    |> Enum.map(&(&1 |> strip_heading_marker() |> String.trim_trailing()))
+    |> Enum.join("\n")
+    |> String.trim()
+  end
+
+  def normalize_description(text), do: text
+
+  # When refining, models sometimes answer with both versions under headings
+  # ("## Original description" / "## Refined description") even when told not
+  # to. Only one version can be stored, so keep what follows the last marker.
+  @refined_marker ~r/^[ \t]*\#*[ \t]*(?:refined|rewritten|new|final)[ \t]+(?:description|version)[ \t]*:?[ \t]*$/im
+  defp drop_echoed_original(text) do
+    case Regex.split(@refined_marker, text, parts: 2) do
+      [_echoed_original, refined] -> refined
+      _ -> text
+    end
+  end
+
+  # The description format has no headings, so a markdown heading marker is the
+  # model decorating its answer - drop the marker, keep the sentence.
+  defp strip_heading_marker(line) do
+    String.replace(line, ~r/^\s*\#{1,6}\s+/, "")
+  end
+
   @doc "Persist `ai_description` for a single entity."
   def save_ai_description(:insights, id, text) do
+    text = normalize_description(text)
     Repo.update_all(from(p in Post, where: p.id == ^id), set: [ai_description: text])
   end
 
   def save_ai_description(:charts, id, text) do
+    text = normalize_description(text)
     Repo.update_all(from(c in Configuration, where: c.id == ^id), set: [ai_description: text])
   end
 
   def save_ai_description(type, id, text) when type in [:screeners, :watchlists] do
+    text = normalize_description(text)
     Repo.update_all(from(ul in UserList, where: ul.id == ^id), set: [ai_description: text])
   end
 
@@ -239,21 +287,44 @@ defmodule Sanbase.AI.DescriptionJob do
   Rewrite the description below according to the user's refinement instructions.
   Preserve the structured format (lead sentence + labeled fields + tags) unless
   the instructions explicitly ask to change it.
-  Return ONLY the refined description.
+
+  Your entire reply is stored and shown to users as the description itself, so:
+  - Output ONLY the rewritten description.
+  - Do NOT repeat, quote or summarise the original description.
+  - Do NOT add headings, labels ("Refined description:"), preambles or notes.
+  - Start directly with the rewritten lead sentence.
   """
 
   defp refine(base_description, refinement_instructions) do
+    # The description to rewrite goes first and the instructions last, so the
+    # instructions are the model's most recent context and the reply is the
+    # rewrite alone. Sections are labelled with plain text rather than markdown
+    # headings, which models tend to mirror back into their answer.
     user_message = """
-    ## Original description
+    DESCRIPTION TO REWRITE:
 
     #{base_description}
 
-    ## Refinement instructions
+    REWRITE INSTRUCTIONS:
 
     #{refinement_instructions}
+
+    Reply with the rewritten description only.
     """
 
-    OpenAIClient.chat_completion(@refinement_system_prompt, user_message)
+    with {:ok, refined} <-
+           openai_client().chat_completion(@refinement_system_prompt, user_message, []) do
+      case normalize_description(refined) do
+        # Nothing but the echoed original - keep the base description rather
+        # than storing an empty field.
+        "" -> {:ok, base_description}
+        description -> {:ok, description}
+      end
+    end
+  end
+
+  defp openai_client do
+    Application.get_env(:sanbase, :openai_client, OpenAIClient)
   end
 
   # ─── GenServer callbacks ───────────────────────────────────────────────────
@@ -425,7 +496,7 @@ defmodule Sanbase.AI.DescriptionJob do
   end
 
   defp do_build_user_message(%Configuration{} = config, :charts) do
-    metrics = Enum.join(config.metrics || [], ", ")
+    metrics = config |> chart_metrics() |> Enum.join(", ")
 
     """
     Type: Chart
@@ -454,4 +525,94 @@ defmodule Sanbase.AI.DescriptionJob do
     """
     |> String.trim()
   end
+
+  # A chart keeps its metrics in up to three places, depending on how old the
+  # saving frontend was: `metrics_json` (the richest - one entry per plotted
+  # metric, with the slug it is plotted for), `options["widgets"][]["wm"]`
+  # (per-pane metric lists for multi-widget layouts) and the legacy `metrics`
+  # array. Newer charts leave `metrics` empty, so fall back through all three
+  # and use the first one that yields anything.
+  defp chart_metrics(%Configuration{} = config) do
+    Enum.find_value(
+      [
+        metrics_from_json(config),
+        metrics_from_widgets(config),
+        config.metrics || []
+      ],
+      [],
+      fn source ->
+        case clean_metrics(source) do
+          [] -> nil
+          metrics -> metrics
+        end
+      end
+    )
+  end
+
+  defp clean_metrics(metrics) do
+    metrics
+    |> Enum.map(&decode_metric_key/1)
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.reject(&uuid?/1)
+    |> Enum.uniq()
+  end
+
+  # A pane holding a user-defined formula (the frontend's "fx" metric) carries a
+  # client-generated UUID instead of a metric name - the expression itself lives
+  # only in the frontend's own part of `options`. Feeding the UUID to the LLM
+  # makes it invent a metric, so leave those panes out.
+  defp uuid?(metric) do
+    match?({:ok, _}, Ecto.UUID.cast(metric))
+  end
+
+  defp metrics_from_json(%Configuration{metrics_json: metrics_json})
+       when is_map(metrics_json) do
+    metrics_json
+    |> Enum.sort_by(fn {key, _value} -> metrics_json_position(key) end)
+    |> Enum.map(fn
+      {_key, %{"metric" => metric} = entry} when is_binary(metric) ->
+        case entry["slug"] do
+          slug when is_binary(slug) and slug != "" -> "#{metric} (#{slug})"
+          _ -> metric
+        end
+
+      {_key, _value} ->
+        nil
+    end)
+  end
+
+  defp metrics_from_json(_config), do: []
+
+  # Keys are stringified pane indexes, so sort them numerically to keep the
+  # chart's own metric order ("10" must not sort before "2").
+  defp metrics_json_position(key) do
+    case Integer.parse(to_string(key)) do
+      {position, ""} -> {0, position, ""}
+      _ -> {1, 0, to_string(key)}
+    end
+  end
+
+  defp metrics_from_widgets(%Configuration{options: %{"widgets" => widgets}})
+       when is_list(widgets) do
+    Enum.flat_map(widgets, fn
+      %{"wm" => widget_metrics} when is_list(widget_metrics) -> widget_metrics
+      _ -> []
+    end)
+  end
+
+  defp metrics_from_widgets(_config), do: []
+
+  # Extended metric keys encode the metric together with its arguments, e.g.
+  # "[1;daily_active_addresses;tether;USDT]" or
+  # "[3;percent_of_holders_distribution_combined_balance;1_to_10;10_to_100]".
+  # Only the metric name is useful to the LLM.
+  defp decode_metric_key("[" <> rest = key) do
+    case rest |> String.trim_trailing("]") |> String.split(";") do
+      [_arity, metric | _rest] -> metric
+      _ -> key
+    end
+  end
+
+  defp decode_metric_key(key) when is_binary(key), do: key
+  defp decode_metric_key(_key), do: nil
 end

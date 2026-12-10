@@ -81,118 +81,67 @@ defmodule Sanbase.Alert.SchedulerTest do
       is_repeating: false
     })
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.MetricAdapter.aggregated_timeseries_data/5,
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, fn _, _, _, _, _ ->
       {:ok, %{project.slug => 5000}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      ut = Sanbase.Repo.get(UserTrigger, trigger.id)
-      assert ut.trigger.is_repeating == false
-      assert ut.trigger.is_active == true
-
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
-             end) =~
-               "In total 1/1 metric_signal alerts were sent successfully"
-
-      ut = Sanbase.Repo.get(UserTrigger, trigger.id)
-      assert ut.trigger.is_repeating == false
-      assert ut.trigger.is_active == false
-
-      # Once triggered because of is_repeating: false, is_active
-      # has been changed to false
-      UserTrigger.update_user_trigger(user.id, %{
-        id: trigger.id,
-        is_active: true
-      })
-
-      ut = Sanbase.Repo.get(UserTrigger, trigger.id)
-      assert ut.trigger.is_repeating == false
-      assert ut.trigger.is_active == true
-
-      assert capture_log(fn ->
-               Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
-             end) =~
-               "In total 1/1 metric_signal alerts were sent successfully"
-
-      ut = Sanbase.Repo.get(UserTrigger, trigger.id)
-      assert ut.trigger.is_repeating == false
-      assert ut.trigger.is_active == false
     end)
+
+    ut = Sanbase.Repo.get(UserTrigger, trigger.id)
+    assert ut.trigger.is_repeating == false
+    assert ut.trigger.is_active == true
+
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
+           end) =~
+             "In total 1/1 metric_signal alerts were sent successfully"
+
+    ut = Sanbase.Repo.get(UserTrigger, trigger.id)
+    assert ut.trigger.is_repeating == false
+    assert ut.trigger.is_active == false
+
+    # Once triggered because of is_repeating: false, is_active
+    # has been changed to false
+    UserTrigger.update_user_trigger(user.id, %{
+      id: trigger.id,
+      is_active: true
+    })
+
+    ut = Sanbase.Repo.get(UserTrigger, trigger.id)
+    assert ut.trigger.is_repeating == false
+    assert ut.trigger.is_active == true
+
+    assert capture_log(fn ->
+             Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
+           end) =~
+             "In total 1/1 metric_signal alerts were sent successfully"
+
+    ut = Sanbase.Repo.get(UserTrigger, trigger.id)
+    assert ut.trigger.is_repeating == false
+    assert ut.trigger.is_active == false
   end
 
   test "successful signal is written in signals_historical_activity", context do
     %{mock_fun: mock_fun, user: user, project: project} = context
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
 
-      activity = HistoricalActivity |> Sanbase.Repo.all() |> List.first()
+    Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
 
-      assert activity.user_id == user.id
+    activity = HistoricalActivity |> Sanbase.Repo.all() |> List.first()
 
-      # Test payload
-      [{identifier, payload}] = Enum.take(activity.payload, 1)
-      assert identifier == project.slug
-      assert String.contains?(payload, "is above 300")
-      assert String.contains?(payload, project.name)
+    assert activity.user_id == user.id
 
-      # Test data (kv list)
-      [{identifier, kv}] = Enum.take(activity.data["user_trigger_data"], 1)
-      assert identifier == project.slug
-      assert is_map(kv)
-      assert kv["type"] == MetricTriggerSettings.type()
-      assert kv["value"] == 5000
-    end)
-  end
+    # Test payload
+    [{identifier, payload}] = Enum.take(activity.payload, 1)
+    assert identifier == project.slug
+    assert String.contains?(payload, "is above 300")
+    assert String.contains?(payload, project.name)
 
-  test "successful signal is written in timeline_events", context do
-    %{
-      mock_fun: mock_fun,
-      user: user,
-      trigger: trigger,
-      project: project
-    } = context
-
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
-
-      Process.sleep(100)
-
-      Sanbase.Timeline.TimelineEvent |> Sanbase.Repo.all()
-
-      [_create_trigger_event, fired_trigger_event] =
-        Sanbase.Timeline.TimelineEvent
-        |> Sanbase.Repo.all()
-
-      assert fired_trigger_event.id != nil
-      assert fired_trigger_event.event_type == "trigger_fired"
-      assert fired_trigger_event.user_id == user.id
-      assert fired_trigger_event.user_trigger_id == trigger.id
-
-      # Test payload
-      [{identifier, payload}] = Enum.take(fired_trigger_event.payload, 1)
-      assert identifier == project.slug
-      assert String.contains?(payload, "is above 300")
-      assert String.contains?(payload, project.name)
-
-      # Test data (kv list)
-      [{identifier, kv}] = Enum.take(fired_trigger_event.data["user_trigger_data"], 1)
-      assert identifier == project.slug
-      assert is_map(kv)
-      assert kv["type"] == MetricTriggerSettings.type()
-      assert kv["value"] == 5000
-    end)
+    # Test data (kv list)
+    [{identifier, kv}] = Enum.take(activity.data["user_trigger_data"], 1)
+    assert identifier == project.slug
+    assert is_map(kv)
+    assert kv["type"] == MetricTriggerSettings.type()
+    assert kv["value"] == 5000
   end
 
   test "email channel for user without email", context do
@@ -216,33 +165,28 @@ defmodule Sanbase.Alert.SchedulerTest do
         settings: trigger_settings
       })
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      log =
-        capture_log(fn ->
-          Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
-        end)
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
 
-      # 1/2 because there is one alert with telegram channel created in the setup
-      assert log =~
-               "In total 1/2 active alerts of type metric_signal are not being computed because they cannot be sent"
+    log =
+      capture_log(fn ->
+        Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
+      end)
 
-      assert log =~
-               "The owners of these alerts have disabled the notification channels or has no telegram/email linked to their account"
+    # 1/2 because there is one alert with telegram channel created in the setup
+    assert log =~
+             "In total 1/2 active alerts of type metric_signal are not being computed because they cannot be sent"
 
-      ut = Sanbase.Repo.get(UserTrigger, trigger.id)
+    assert log =~
+             "The owners of these alerts have disabled the notification channels or has no telegram/email linked to their account"
 
-      # Previously "error" was put as the identifier instead the project's slug
-      # In case of email/telegram sending fails the last_triggered still needs
-      # to be updated properly as next run will trigger the signal again and
-      # appear multiple times in user's feed
-      assert Map.get(ut.trigger.last_triggered, "error") == nil
+    ut = Sanbase.Repo.get(UserTrigger, trigger.id)
 
-      assert Map.get(ut.trigger.last_triggered, project.slug) == nil
-    end)
+    # Previously "error" was put as the identifier instead the project's slug
+    # In case of email/telegram sending fails the last_triggered still needs
+    # to be updated properly as next run will trigger the signal again and
+    # appear multiple times in user's feed
+    assert Map.get(ut.trigger.last_triggered, "error") == nil
+
+    assert Map.get(ut.trigger.last_triggered, project.slug) == nil
   end
 end

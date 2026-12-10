@@ -10,16 +10,6 @@ defmodule Sanbase.Alert.DailyMetricTriggerSettingsTest do
   alias Sanbase.Metric
   alias Sanbase.Alert.Trigger.DailyMetricTriggerSettings
 
-  setup_all_with_mocks([
-    {
-      Sanbase.Timeline.TimelineEvent,
-      [:passthrough],
-      maybe_create_event_async: fn user_trigger_tuple, _, _ -> user_trigger_tuple end
-    }
-  ]) do
-    []
-  end
-
   setup do
     # Clean children on exit, otherwise DB calls from async tasks can be attempted
     clean_task_supervisor_children()
@@ -62,19 +52,14 @@ defmodule Sanbase.Alert.DailyMetricTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      [triggered] =
-        DailyMetricTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
 
-      assert triggered.id == trigger.id
-    end)
+    [triggered] =
+      DailyMetricTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
+
+    assert triggered.id == trigger.id
   end
 
   test "signal with metric works - percent change operation", context do
@@ -103,19 +88,14 @@ defmodule Sanbase.Alert.DailyMetricTriggerSettingsTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 5)
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      [triggered] =
-        DailyMetricTriggerSettings.type()
-        |> UserTrigger.get_active_triggers_by_type()
-        |> Evaluator.run()
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
 
-      assert triggered.id == trigger.id
-    end)
+    [triggered] =
+      DailyMetricTriggerSettings.type()
+      |> UserTrigger.get_active_triggers_by_type()
+      |> Evaluator.run()
+
+    assert triggered.id == trigger.id
   end
 
   test "can create triggers with all available metrics with min interval >= 1d",

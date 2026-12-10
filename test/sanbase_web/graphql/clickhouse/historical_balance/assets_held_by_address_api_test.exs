@@ -30,33 +30,34 @@ defmodule SanbaseWeb.Graphql.Clickhouse.AssetsHeldByAdderssApiTest do
 
     ethereum_usd_price = 1300
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Balance.assets_held_by_address/2, {:ok, data})
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.aggregated_timeseries_data/5,
-      # Ethereum's price usd
+    # Ethereum's price usd
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, _, _, _, _ ->
       {:ok, %{eth_project.slug => ethereum_usd_price}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = assets_held_by_address_query("0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", "ETH")
-
-      result =
-        conn
-        |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
-        |> json_response(200)
-        |> get_in(["data", "assetsHeldByAddress"])
-
-      assert %{
-               "balance" => 200.0,
-               "slug" => p2.slug,
-               "balanceUsd" => nil
-             } in result
-
-      assert %{
-               "balance" => 1.0e3,
-               "slug" => eth_project.slug,
-               "balanceUsd" => 1.0e3 * ethereum_usd_price
-             } in result
     end)
+
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
+      {:ok, data}
+    end)
+
+    query = assets_held_by_address_query("0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", "ETH")
+
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
+      |> json_response(200)
+      |> get_in(["data", "assetsHeldByAddress"])
+
+    assert %{
+             "balance" => 200.0,
+             "slug" => p2.slug,
+             "balanceUsd" => nil
+           } in result
+
+    assert %{
+             "balance" => 1.0e3,
+             "slug" => eth_project.slug,
+             "balanceUsd" => 1.0e3 * ethereum_usd_price
+           } in result
   end
 
   test "historical balances returns lists of results for BTC", context do
@@ -65,32 +66,33 @@ defmodule SanbaseWeb.Graphql.Clickhouse.AssetsHeldByAdderssApiTest do
     bitcoin_usd_price = 30_000
     data_btc = [%{balance: 200.0, slug: btc_project.slug}]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Balance.assets_held_by_address/2, {:ok, data_btc})
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Metric.aggregated_timeseries_data/5,
-      # Bitcoin's price in usd
+    # Bitcoin's price in usd
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, _, _, _, _ ->
       {:ok, %{btc_project.slug => bitcoin_usd_price}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = assets_held_by_address_query("0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", "BTC")
-
-      result =
-        conn
-        |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
-        |> json_response(200)
-
-      assert result == %{
-               "data" => %{
-                 "assetsHeldByAddress" => [
-                   %{
-                     "balance" => 200.0,
-                     "slug" => btc_project.slug,
-                     "balanceUsd" => 200.0 * bitcoin_usd_price
-                   }
-                 ]
-               }
-             }
     end)
+
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
+      {:ok, data_btc}
+    end)
+
+    query = assets_held_by_address_query("0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", "BTC")
+
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
+      |> json_response(200)
+
+    assert result == %{
+             "data" => %{
+               "assetsHeldByAddress" => [
+                 %{
+                   "balance" => 200.0,
+                   "slug" => btc_project.slug,
+                   "balanceUsd" => 200.0 * bitcoin_usd_price
+                 }
+               ]
+             }
+           }
   end
 
   test "historical balances results for BTC without timeseries data", context do
@@ -98,44 +100,47 @@ defmodule SanbaseWeb.Graphql.Clickhouse.AssetsHeldByAdderssApiTest do
 
     data_btc = [%{balance: 200.0, slug: btc_project.slug}]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Balance.assets_held_by_address/2, {:ok, data_btc})
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.Metric.aggregated_timeseries_data/5, {:ok, %{}})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      query = assets_held_by_address_query("0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", "BTC")
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, _, _, _, _ -> {:ok, %{}} end)
 
-      result =
-        conn
-        |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
-        |> json_response(200)
-
-      assert result == %{
-               "data" => %{
-                 "assetsHeldByAddress" => [
-                   %{
-                     "balance" => 200.0,
-                     "slug" => btc_project.slug,
-                     "balanceUsd" => nil
-                   }
-                 ]
-               }
-             }
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
+      {:ok, data_btc}
     end)
+
+    query = assets_held_by_address_query("0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", "BTC")
+
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
+      |> json_response(200)
+
+    assert result == %{
+             "data" => %{
+               "assetsHeldByAddress" => [
+                 %{
+                   "balance" => 200.0,
+                   "slug" => btc_project.slug,
+                   "balanceUsd" => nil
+                 }
+               ]
+             }
+           }
   end
 
   test "historical balances returns empty list", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.Balance.assets_held_by_address/2, {:ok, []})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      address = "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
-
-      query = assets_held_by_address_query(address, "ETH")
-
-      result =
-        context.conn
-        |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
-        |> json_response(200)
-
-      assert result == %{"data" => %{"assetsHeldByAddress" => []}}
+    Mimic.stub(Sanbase.Balance, :assets_held_by_address, fn _, _ ->
+      {:ok, []}
     end)
+
+    address = "0x4efb548a2cb8f0af7c591cef21053f6875b5d38f"
+
+    query = assets_held_by_address_query(address, "ETH")
+
+    result =
+      context.conn
+      |> post("/graphql", query_skeleton(query, "assetsHeldByAddress"))
+      |> json_response(200)
+
+    assert result == %{"data" => %{"assetsHeldByAddress" => []}}
   end
 
   defp assets_held_by_address_query(address, infrastructure) do

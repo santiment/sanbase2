@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.SharedAccessTokenAuthApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -72,61 +72,126 @@ defmodule SanbaseWeb.Graphql.SharedAccessTokenAuthApiTest do
     to = ~U[2016-10-01 00:00:00Z]
     result = {:ok, [%{datetime: from, value: 5}, %{datetime: to, value: 10}]}
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Metric.timeseries_data/6, result)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      expected_metric_result = %{
-        "data" => %{
-          "getMetric" => %{
-            "timeseriesData" => [
-              %{"datetime" => DateTime.to_iso8601(from), "value" => 5.0},
-              %{"datetime" => DateTime.to_iso8601(to), "value" => 10.0}
-            ]
-          }
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> result end)
+
+    expected_metric_result = %{
+      "data" => %{
+        "getMetric" => %{
+          "timeseriesData" => [
+            %{"datetime" => DateTime.to_iso8601(from), "value" => 5.0},
+            %{"datetime" => DateTime.to_iso8601(to), "value" => 10.0}
+          ]
         }
       }
+    }
 
-      conn = context.conn
-      slug = context.config_project.slug
-      p = insert(:random_project)
+    conn = context.conn
+    slug = context.config_project.slug
+    p = insert(:random_project)
 
-      # Fails because the context does not have the shared access token
-      # and the user does not have any subscription plan
-      assert %{"errors" => [_]} =
-               get_metric(conn, "defi_total_value_locked_usd", slug, from, to, "1d")
+    # Fails because the context does not have the shared access token
+    # and the user does not have any subscription plan
+    assert %{"errors" => [_]} =
+             get_metric(conn, "defi_total_value_locked_usd", slug, from, to, "1d")
 
-      assert %{"errors" => [_]} = get_metric(conn, "nvt", slug, from, to, "1d")
+    assert %{"errors" => [_]} = get_metric(conn, "nvt", slug, from, to, "1d")
 
-      assert %{"errors" => [_]} = get_metric(conn, "mvrv_usd", slug, from, to, "1d")
+    assert %{"errors" => [_]} = get_metric(conn, "mvrv_usd", slug, from, to, "1d")
 
-      # Add the shared access token to the connection. The calls that use the
-      # metrics and slugs in the chart layout will suceed.
+    # Add the shared access token to the connection. The calls that use the
+    # metrics and slugs in the chart layout will suceed.
+    conn =
+      context.conn
+      |> Plug.Conn.put_req_header(
+        "x-sharedaccess-authorization",
+        "SharedAccessToken #{token_uuid}"
+      )
+
+    # success calls
+    assert get_metric(conn, "defi_total_value_locked_usd", slug, from, to, "1d") ==
+             expected_metric_result
+
+    assert get_metric(conn, "nvt", slug, from, to, "1d") ==
+             expected_metric_result
+
+    assert get_metric(conn, "mvrv_usd", slug, from, to, "1d") ==
+             expected_metric_result
+
+    # Fail calls with the token
+
+    # This slug is not in the chart layout
+    assert %{"errors" => [_]} =
+             get_metric(conn, "defi_total_value_locked_usd", p.slug, from, to, "1d")
+
+    # The metric is not in the chart layout
+    assert %{"errors" => [_]} =
+             get_metric(conn, "dex_to_cexes_flow_change_30d", slug, from, to, "1d")
+  end
+
+  for subscription_factory <- [
+        :subscription_business_pro_monthly,
+        :subscription_business_max_monthly
+      ] do
+    test "#{subscription_factory} user can create a token that gives access", context do
+      user = insert(:user)
+      insert(unquote(subscription_factory), user: user)
+
+      chart_configuration =
+        insert(:chart_configuration,
+          user: user,
+          project: context.config_project,
+          is_public: true,
+          metrics: ["defi_total_value_locked_usd"]
+        )
+
+      token_uuid =
+        get_chart_configuration_shared_access_token(
+          setup_jwt_auth(build_conn(), user),
+          chart_configuration.id
+        )
+        |> get_in(["data", "getChartConfigurationSharedAccessToken", "uuid"])
+
+      assert is_binary(token_uuid) and byte_size(token_uuid) > 0
+
+      from = ~U[2015-01-01 00:00:00Z]
+      to = ~U[2016-10-01 00:00:00Z]
+      result = {:ok, [%{datetime: from, value: 5}]}
+
+      Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> result end)
+
       conn =
-        context.conn
-        |> Plug.Conn.put_req_header(
+        Plug.Conn.put_req_header(
+          context.conn,
           "x-sharedaccess-authorization",
           "SharedAccessToken #{token_uuid}"
         )
 
-      # success calls
-      assert get_metric(conn, "defi_total_value_locked_usd", slug, from, to, "1d") ==
-               expected_metric_result
+      slug = context.config_project.slug
 
-      assert get_metric(conn, "nvt", slug, from, to, "1d") ==
-               expected_metric_result
+      assert get_metric(conn, "defi_total_value_locked_usd", slug, from, to, "1d") == %{
+               "data" => %{
+                 "getMetric" => %{
+                   "timeseriesData" => [
+                     %{"datetime" => DateTime.to_iso8601(from), "value" => 5.0}
+                   ]
+                 }
+               }
+             }
+    end
+  end
 
-      assert get_metric(conn, "mvrv_usd", slug, from, to, "1d") ==
-               expected_metric_result
+  test "user without a Sanbase Pro or Business plan cannot create token", context do
+    chart_config = insert(:chart_configuration, user: context.user, is_public: true)
 
-      # Fail calls with the token
+    error =
+      get_chart_configuration_shared_access_token(
+        setup_jwt_auth(build_conn(), context.user),
+        chart_config.id
+      )
+      |> get_in(["errors", Access.at(0), "message"])
 
-      # This slug is not in the chart layout
-      assert %{"errors" => [_]} =
-               get_metric(conn, "defi_total_value_locked_usd", p.slug, from, to, "1d")
-
-      # The metric is not in the chart layout
-      assert %{"errors" => [_]} =
-               get_metric(conn, "dex_to_cexes_flow_change_30d", slug, from, to, "1d")
-    end)
+    assert error ==
+             "Generating a Shared Access Token from a chart layout is allowed only for Sanbase Pro, Business, Institutional and Enterprise users."
   end
 
   test "cannot create token for private layout", context do

@@ -51,11 +51,10 @@ defmodule Sanbase.Queries.QueryMetadata do
     }
   end
 
-  def from_ai_chat(user_id) do
+  def from_mcp_dev(user_id) when is_integer(user_id) do
     %{
-      sanbase_user_id: system_user().id,
-      requesting_user_id: user_id,
-      product: "AI_CHAT",
+      sanbase_user_id: user_id,
+      product: "MCP_DEV",
       query_ran_from_prod_marker: @prod?
     }
   end

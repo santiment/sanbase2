@@ -39,6 +39,9 @@ defmodule Sanbase.Accounts.User do
 
   @derive {Inspect,
            except: [
+             :email,
+             :email_candidate,
+             :stripe_customer_id,
              :salt,
              :email_token,
              :email_token_generated_at,
@@ -95,6 +98,8 @@ defmodule Sanbase.Accounts.User do
     # GDPR related fields
     field(:privacy_policy_accepted, :boolean, default: false)
     field(:marketing_accepted, :boolean, default: false)
+    # A newsletter signup from a website form, applied once the email is verified
+    field(:newsletter_opt_in_pending, :boolean, default: false)
 
     field(:metric_access_level, :string, default: "released")
     field(:feature_access_level, :string, default: "released")
@@ -104,12 +109,13 @@ defmodule Sanbase.Accounts.User do
     field(:mcp_banned_at, :utc_datetime)
     field(:mcp_banned_reason, :string)
 
+    field(:are_activity_traces_hidden, :boolean, default: false)
+
     has_one(:user_settings, UserSettings, on_delete: :delete_all)
     has_one(:user_onboarding, UserOnboarding, on_delete: :delete_all)
 
     has_one(:telegram_user_tokens, Telegram.UserToken, on_delete: :delete_all)
     has_one(:uniswap_staking, User.UniswapStaking, on_delete: :delete_all)
-    has_many(:timeline_events, Sanbase.Timeline.TimelineEvent, on_delete: :delete_all)
     has_many(:eth_accounts, EthAccount, on_delete: :delete_all)
     has_many(:votes, Vote, on_delete: :delete_all)
     has_many(:apikey_tokens, UserApikeyToken, on_delete: :delete_all)
@@ -170,6 +176,7 @@ defmodule Sanbase.Accounts.User do
       :is_registered,
       :is_superuser,
       :marketing_accepted,
+      :newsletter_opt_in_pending,
       :privacy_policy_accepted,
       :salt,
       :stripe_customer_id,
@@ -186,7 +193,8 @@ defmodule Sanbase.Accounts.User do
       :twitter_handle,
       :is_mcp_banned,
       :mcp_banned_at,
-      :mcp_banned_reason
+      :mcp_banned_reason,
+      :are_activity_traces_hidden
     ])
     |> normalize_user_identificator(:username, attrs[:username])
     |> normalize_user_identificator(:email, attrs[:email])
@@ -209,10 +217,50 @@ defmodule Sanbase.Accounts.User do
     )
   end
 
+  @doc """
+  Narrow changeset for the terms & conditions / marketing consent mutation.
+  Only these two fields may be set through this path so that no privileged
+  fields (is_superuser, access levels, stripe_customer_id, ...) can ever be
+  reached from the public mutation's arguments.
+
+  ## Example
+
+      User.terms_changeset(user, %{privacy_policy_accepted: true, marketing_accepted: false})
+  """
+  @spec terms_changeset(%User{}, map()) :: Ecto.Changeset.t()
+  def terms_changeset(%User{} = user, attrs \\ %{}) do
+    user
+    |> cast(attrs, [:privacy_policy_accepted, :marketing_accepted])
+  end
+
   def san_balance(user), do: __MODULE__.SanBalance.san_balance(user)
   def san_balance_or_zero(user), do: __MODULE__.SanBalance.san_balance_or_zero(user)
 
-  def create(attrs) do
+  @doc ~s"""
+  Create a new user. Every signup path (email, Google, Twitter, wallet and admin
+  login) creates users through this function.
+
+  Returns `{:error, :registrations_disabled}` when the `user_registration`
+  feature toggle is disabled. Existing users are found before this is called, so
+  they can still log in.
+
+  Options:
+    - `skip_registration_check: true` - create the user even when registration is
+      disabled. Only for internal tooling (seeds, load tests), never for a path
+      reachable from a request.
+  """
+  @spec create(map(), Keyword.t()) ::
+          {:ok, t()} | {:error, Ecto.Changeset.t()} | {:error, :registrations_disabled}
+  def create(attrs, opts \\ []) do
+    if Keyword.get(opts, :skip_registration_check, false) or
+         Sanbase.FeatureToggle.user_registration_enabled?() do
+      do_create(attrs)
+    else
+      {:error, :registrations_disabled}
+    end
+  end
+
+  defp do_create(attrs) do
     attrs = if attrs[:salt], do: attrs, else: Map.put(attrs, :salt, generate_salt())
 
     attrs =
@@ -266,6 +314,20 @@ defmodule Sanbase.Accounts.User do
     end
   end
 
+  def hide_activity_traces!(%__MODULE__{} = user) do
+    user
+    |> cast(%{are_activity_traces_hidden: true}, [:are_activity_traces_hidden])
+    |> Repo.update!()
+    |> tap(fn _ -> Sanbase.Accounts.ProtectedUser.refresh() end)
+  end
+
+  def unhide_activity_traces!(%__MODULE__{} = user) do
+    user
+    |> cast(%{are_activity_traces_hidden: false}, [:are_activity_traces_hidden])
+    |> Repo.update!()
+    |> tap(fn _ -> Sanbase.Accounts.ProtectedUser.refresh() end)
+  end
+
   def atomic_update_registration_state(user_id, old_state, new_state, _opts \\ []) do
     from(
       user in __MODULE__,
@@ -295,14 +357,15 @@ defmodule Sanbase.Accounts.User do
   def by_id(user_id, opts \\ [])
 
   def by_id(user_id, opts) when is_integer(user_id) do
-    query = from(u in __MODULE__, where: u.id == ^user_id) |> maybe_preload(opts)
+    query = from(u in __MODULE__, where: u.id == ^user_id)
 
     query =
       case Keyword.get(opts, :lock_for_update, false) do
-        false -> query
-        true -> query |> lock("FOR UPDATE")
+        false -> query |> maybe_join_preload(opts)
+        # Postgres cannot lock the nullable side of an outer join, so a locking
+        # query keeps one preload query per association.
+        true -> query |> lock("FOR UPDATE") |> maybe_preload(opts)
       end
-      |> maybe_preload(opts)
 
     case Sanbase.Repo.one(query) do
       nil -> {:error, "Cannot fetch the user with id #{user_id}"}
@@ -357,9 +420,9 @@ defmodule Sanbase.Accounts.User do
         u in __MODULE__,
         inner_join: uat in Sanbase.Accounts.UserApikeyToken,
         on: u.id == uat.user_id,
-        where: uat.token == ^token
+        where: uat.token == ^token and is_nil(uat.revoked_at)
       )
-      |> maybe_preload(opts)
+      |> maybe_join_preload(Keyword.put_new(opts, :join_preloads, true))
 
     case Sanbase.Repo.one(query) do
       %__MODULE__{} = user -> {:ok, user}
@@ -406,7 +469,14 @@ defmodule Sanbase.Accounts.User do
   end
 
   def by_selector(selector, opts \\ [])
-  def by_selector(%{id: id}, opts), do: by_id(Sanbase.Math.to_integer(id), opts)
+
+  def by_selector(%{id: id}, opts) do
+    case Sanbase.Utils.EctoCommon.cast_id(id) do
+      {:ok, user_id} -> by_id(user_id, opts)
+      :error -> {:error, "Invalid user id: #{inspect(id)}"}
+    end
+  end
+
   def by_selector(%{email: email}, opts), do: by_email(email, opts)
   def by_selector(%{username: username}, opts), do: by_username(username, opts)
   def by_selector(%{twitter_id: twitter_id}, opts), do: by_twitter_id(twitter_id, opts)
@@ -426,7 +496,8 @@ defmodule Sanbase.Accounts.User do
     end
   end
 
-  def find_or_insert_by(field, value, attrs \\ %{})
+  # `opts` are passed to create/2, see its docs.
+  def find_or_insert_by(field, value, attrs \\ %{}, opts \\ [])
       when field in [:email, :username, :twitter_id] do
     # When this function is used to create a new user during login/singup process
     # it **must** be followed by calling `Sanbase.Accounts.forward_registration/2`
@@ -444,7 +515,7 @@ defmodule Sanbase.Accounts.User do
             %{field => value, salt: User.generate_salt(), first_login: true}
           )
 
-        create(user_create_attrs)
+        create(user_create_attrs, opts)
 
       user ->
         {:ok, user}
@@ -534,6 +605,30 @@ defmodule Sanbase.Accounts.User do
       false ->
         query
     end
+  end
+
+  # With `join_preloads: true` the default preloads are loaded in the same query
+  # with joins instead of one query per association. Used on the per-request
+  # authentication path, where it saves 3-4 queries.
+  defp maybe_join_preload(query, opts) do
+    join? =
+      Keyword.get(opts, :join_preloads, false) and Keyword.get(opts, :preload?, true) and
+        not Keyword.has_key?(opts, :preload)
+
+    case join? do
+      true -> join_preloads(query)
+      false -> maybe_preload(query, opts)
+    end
+  end
+
+  defp join_preloads(query) do
+    from(u in query,
+      left_join: ur in assoc(u, :roles),
+      left_join: r in assoc(ur, :role),
+      left_join: ea in assoc(u, :eth_accounts),
+      left_join: us in assoc(u, :user_settings),
+      preload: [roles: {ur, role: r}, eth_accounts: ea, user_settings: us]
+    )
   end
 
   defp maybe_preload_struct({:ok, %__MODULE__{} = user}), do: {:ok, Repo.preload(user, @preloads)}

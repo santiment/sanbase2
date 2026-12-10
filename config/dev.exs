@@ -9,6 +9,8 @@ import Config
 config :phoenix_live_view, debug_heex_annotations: true
 config :sanbase, Sanbase, url: {:system, "SANBASE_URL", "https://app-stage.santiment.net"}
 
+config :sanbase, SanbaseWeb.Prometheus, disabled: true
+
 port = String.to_integer(System.get_env("PORT") || "4000")
 
 config :sanbase, SanbaseWeb.Endpoint,
@@ -16,8 +18,8 @@ config :sanbase, SanbaseWeb.Endpoint,
     compress: true,
     port: port,
     protocol_options: [
-      # Bump up cowboy2's timeout to 100 seconds
-      idle_timeout: 100_000
+      # Match the prod web idle_timeout (see docs/timeouts.md)
+      idle_timeout: 120_000
     ]
   ],
   url: [host: "localhost"],
@@ -37,9 +39,12 @@ config :sanbase, SanbaseWeb.Endpoint,
     ]
   ]
 
+# truncate must be an integer, not :infinity — Logger.Formatter passes it verbatim
+# as :chars_limit to Erlang report callbacks, and io_lib only accepts an integer
+# or :unlimited there, so :infinity makes every OTP report crash the formatter
 config :logger,
   level: :debug,
-  truncate: :infinity
+  truncate: 1_000_000
 
 # Do not include metadata nor timestamps in development logs
 config :logger, :console, format: "[$time][$level][$metadata] $message\n"

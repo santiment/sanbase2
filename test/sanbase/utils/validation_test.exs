@@ -3,43 +3,6 @@ defmodule Sanbase.Utils.ValidationTest do
 
   alias Sanbase.Utils.Validation
 
-  describe "valid_percent?/1" do
-    test "accepts valid percentages" do
-      assert Validation.valid_percent?(0) == :ok
-      assert Validation.valid_percent?(50) == :ok
-      assert Validation.valid_percent?(-50) == :ok
-      assert Validation.valid_percent?(-100) == :ok
-    end
-
-    test "rejects percentages below -100" do
-      assert {:error, _} = Validation.valid_percent?(-101)
-    end
-
-    test "rejects non-numeric values" do
-      assert {:error, _} = Validation.valid_percent?("50")
-    end
-  end
-
-  describe "valid_threshold?/1" do
-    test "accepts positive numbers" do
-      assert Validation.valid_threshold?(1) == :ok
-      assert Validation.valid_threshold?(0.5) == :ok
-      assert Validation.valid_threshold?(100) == :ok
-    end
-
-    test "rejects zero" do
-      assert {:error, _} = Validation.valid_threshold?(0)
-    end
-
-    test "rejects negative numbers" do
-      assert {:error, _} = Validation.valid_threshold?(-1)
-    end
-
-    test "rejects non-numbers" do
-      assert {:error, _} = Validation.valid_threshold?("5")
-    end
-  end
-
   describe "valid_time_window?/1" do
     test "accepts valid time windows" do
       assert Validation.valid_time_window?("1d") == :ok
@@ -59,32 +22,6 @@ defmodule Sanbase.Utils.ValidationTest do
 
     test "rejects non-string values" do
       assert {:error, _} = Validation.valid_time_window?(123)
-    end
-  end
-
-  describe "time_window_is_whole_days?/1" do
-    test "accepts whole day intervals" do
-      assert Validation.time_window_is_whole_days?("1d") == :ok
-      assert Validation.time_window_is_whole_days?("7d") == :ok
-    end
-
-    test "rejects non-whole day intervals" do
-      assert {:error, _} = Validation.time_window_is_whole_days?("5h")
-      assert {:error, _} = Validation.time_window_is_whole_days?("30m")
-    end
-  end
-
-  describe "time_window_bigger_than?/2" do
-    test "passes when time window is bigger" do
-      assert Validation.time_window_bigger_than?("2d", "1d") == :ok
-    end
-
-    test "passes when time windows are equal" do
-      assert Validation.time_window_bigger_than?("1d", "1d") == :ok
-    end
-
-    test "fails when time window is smaller" do
-      assert {:error, _} = Validation.time_window_bigger_than?("1h", "1d")
     end
   end
 
@@ -130,16 +67,6 @@ defmodule Sanbase.Utils.ValidationTest do
 
     test "accepts URL without path when require_path is false" do
       assert Validation.valid_url?("https://example.com", require_path: false) == :ok
-    end
-  end
-
-  describe "valid_url_simple?/1" do
-    test "returns true for valid URL" do
-      assert Validation.valid_url_simple?("https://example.com") == true
-    end
-
-    test "returns false for URL without scheme" do
-      assert Validation.valid_url_simple?("example.com") == false
     end
   end
 
@@ -195,6 +122,116 @@ defmodule Sanbase.Utils.ValidationTest do
     test "still rejects empty / scheme-less URLs" do
       assert {:error, _} = Validation.valid_public_url?("")
       assert {:error, _} = Validation.valid_public_url?("not-a-url")
+    end
+  end
+
+  describe "valid_webhook_url?/1" do
+    test "accepts https URLs with a domain name host" do
+      assert Validation.valid_webhook_url?("https://example.com/hook") == :ok
+      assert Validation.valid_webhook_url?("https://hooks.slack.com/services/x") == :ok
+    end
+
+    test "rejects http URLs" do
+      assert {:error, error} = Validation.valid_webhook_url?("http://example.com/hook")
+      assert error =~ "must use the https scheme"
+    end
+
+    test "rejects non-http(s) schemes" do
+      assert {:error, _} = Validation.valid_webhook_url?("ftp://example.com/hook")
+    end
+
+    test "rejects public IPv4 literal hosts" do
+      assert {:error, error} = Validation.valid_webhook_url?("https://8.8.8.8/hook")
+      assert error =~ "is an IP address"
+
+      assert {:error, _} = Validation.valid_webhook_url?("https://1.1.1.1/hook")
+    end
+
+    test "rejects shortened IPv4 literal hosts" do
+      assert {:error, _} = Validation.valid_webhook_url?("https://8.8/hook")
+    end
+
+    test "rejects public IPv6 literal hosts" do
+      assert {:error, error} = Validation.valid_webhook_url?("https://[2606:4700::1111]/hook")
+      assert error =~ "is an IP address"
+    end
+
+    test "rejects private / reserved hosts even over https" do
+      assert {:error, _} = Validation.valid_webhook_url?("https://127.0.0.1/hook")
+      assert {:error, _} = Validation.valid_webhook_url?("https://169.254.169.254/hook")
+      assert {:error, _} = Validation.valid_webhook_url?("https://localhost/hook")
+      assert {:error, _} = Validation.valid_webhook_url?("https://[::1]/hook")
+    end
+
+    test "rejects empty / scheme-less URLs" do
+      assert {:error, _} = Validation.valid_webhook_url?("")
+      assert {:error, _} = Validation.valid_webhook_url?("example.com/hook")
+    end
+  end
+
+  describe "IP.resolves_to_blocked_ip?/1" do
+    test "hosts resolving to loopback are blocked" do
+      assert Sanbase.Utils.IP.resolves_to_blocked_ip?("localhost") == true
+    end
+
+    test "public IP literals are not blocked" do
+      assert Sanbase.Utils.IP.resolves_to_blocked_ip?("8.8.8.8") == false
+    end
+
+    test "hosts that do not resolve are blocked" do
+      assert Sanbase.Utils.IP.resolves_to_blocked_ip?("does-not-exist.invalid") == true
+    end
+  end
+
+  describe "valid_webhook_url?/1 user info" do
+    test "rejects user info and an @ before the path" do
+      assert {:error, _} = Validation.valid_webhook_url?("https://user@example.com/hook")
+      assert {:error, _} = Validation.valid_webhook_url?("https://user:pass@example.com/hook")
+      assert {:error, _} = Validation.valid_webhook_url?("https://example.com?@internal.host/x")
+      assert {:error, _} = Validation.valid_webhook_url?("https://example.com#@internal.host/x")
+    end
+
+    test "allows an @ in the path or the query after the path" do
+      assert :ok = Validation.valid_webhook_url?("https://example.com/hook/@user")
+      assert :ok = Validation.valid_webhook_url?("https://example.com/hook?to=@user")
+    end
+  end
+
+  describe "IP.private_or_reserved?/1" do
+    alias Sanbase.Utils.IP
+
+    test "IPv6 forms that carry a private IPv4 address are blocked" do
+      # ::ffff:169.254.169.254, ::169.254.169.254, 64:ff9b::169.254.169.254, 2002:a9fe:a9fe::
+      assert IP.private_or_reserved?({0, 0, 0, 0, 0, 0xFFFF, 0xA9FE, 0xA9FE})
+      assert IP.private_or_reserved?({0, 0, 0, 0, 0, 0, 0xA9FE, 0xA9FE})
+      assert IP.private_or_reserved?({0x64, 0xFF9B, 0, 0, 0, 0, 0xA9FE, 0xA9FE})
+      assert IP.private_or_reserved?({0x2002, 0xA9FE, 0xA9FE, 0, 0, 0, 0, 1})
+      assert IP.private_or_reserved?({0x2002, 0x0A00, 0x0001, 0, 0, 0, 0, 1})
+    end
+
+    test "IPv6 forms that carry a public IPv4 address are not blocked" do
+      # 64:ff9b::8.8.8.8 and 2002:808:808::1
+      refute IP.private_or_reserved?({0x64, 0xFF9B, 0, 0, 0, 0, 0x0808, 0x0808})
+      refute IP.private_or_reserved?({0x2002, 0x0808, 0x0808, 0, 0, 0, 0, 1})
+    end
+
+    test "IPv6 site-local and multicast are blocked" do
+      assert IP.private_or_reserved?({0xFEC0, 0, 0, 0, 0, 0, 0, 1})
+      assert IP.private_or_reserved?({0xFF02, 0, 0, 0, 0, 0, 0, 1})
+    end
+
+    test "IPv4 benchmark and documentation ranges are blocked" do
+      assert IP.private_or_reserved?({198, 18, 0, 1})
+      assert IP.private_or_reserved?({198, 19, 255, 1})
+      assert IP.private_or_reserved?({192, 0, 2, 1})
+      assert IP.private_or_reserved?({198, 51, 100, 1})
+      assert IP.private_or_reserved?({203, 0, 113, 1})
+      refute IP.private_or_reserved?({198, 20, 0, 1})
+      refute IP.private_or_reserved?({8, 8, 8, 8})
+    end
+
+    test "a public IPv6 address is not blocked" do
+      refute IP.private_or_reserved?({0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111})
     end
   end
 end

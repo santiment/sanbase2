@@ -6,6 +6,7 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
   alias SanbaseWeb.Graphql.Complexity
   alias SanbaseWeb.Graphql.Middlewares.AccessControl
   alias SanbaseWeb.Graphql.Middlewares.AfterCacheTransform
+  alias SanbaseWeb.Graphql.Resolvers.HistogramValuesResolver
   alias SanbaseWeb.Graphql.Resolvers.MetricResolver
   alias SanbaseWeb.Graphql.Resolvers.MetricTransform
 
@@ -21,7 +22,10 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     value(:max)
     value(:business_pro)
     value(:business_max)
+    value(:institutional)
+    value(:enterprise)
     value(:custom)
+    value(:bundle)
   end
 
   enum :only_project_channels_spec_enum do
@@ -133,6 +137,7 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     field(:high, :string)
     field(:close, :string)
     field(:low, :string)
+    field(:computed_at, :string)
   end
 
   input_object :timeseries_data_per_slug_json_fields do
@@ -140,6 +145,7 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     field(:data, :string)
     field(:slug, :string)
     field(:value, :string)
+    field(:computed_at, :string)
   end
 
   enum :metric_data_type do
@@ -154,7 +160,21 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
   end
 
   object :metric_version do
+    @desc "Canonical version string, same as versionNum. Kept for existing clients."
     field(:version, :string)
+
+    @desc "Canonical version string, e.g. \"2.1.1\". Always accepted by getMetric(version:)."
+    field(:version_num, :string)
+
+    @desc ~s"""
+    Human-readable name of the version, e.g. "modern_pit:v1.1". Accepted by
+    getMetric(version:) in place of the number. Falls back to versionNum when
+    the version has no name.
+    """
+    field(:version_name, :string)
+
+    @desc "Optional description of what this version computes."
+    field(:description, :string)
   end
 
   object :broken_data do
@@ -206,11 +226,6 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     field(:value, :float)
   end
 
-  object :object_address_float_value do
-    field(:address, :address)
-    field(:value, :float)
-  end
-
   object :string_address_float_value do
     field(:address, :string)
     field(:balance, :float)
@@ -249,10 +264,6 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     field(:data, list_of(:string_address_float_value))
   end
 
-  object :object_address_float_value_list do
-    field(:data, list_of(:string_address_float_value))
-  end
-
   object :datetime_range_float_value_list do
     field(:data, list_of(:datetime_range_float_value))
   end
@@ -283,44 +294,17 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
       :string_address_string_label_float_value_list
     ])
 
-    resolve_type(fn
-      %{data: [value | _]}, _ when is_number(value) ->
-        :float_list
-
-      %{data: [value | _]}, _ when is_binary(value) ->
-        :string_list
-
-      %{data: [%{range: [r | _], value: value} | _]}, _
-      when is_number(r) and is_number(value) ->
-        :float_range_float_value_list
-
-      %{data: [%{range: [%DateTime{} | _], value: value} | _]}, _ when is_number(value) ->
-        :datetime_range_float_value_list
-
-      %{data: [%{address: address, label: label, value: value} | _]}, _
-      when is_binary(label) and is_binary(address) and is_number(value) ->
-        :string_address_string_label_float_value_list
-
-      %{data: [%{address: address, value: value} | _]}, _
-      when is_binary(address) and is_number(value) ->
-        :string_address_float_value_list
-
-      %{data: [%{datetime: %DateTime{}, value: [%{staking_pool: pool, valuation: v} | _]} | _]}, _
-      when is_binary(pool) and is_number(v) ->
-        :eth2_staking_pools_validators_count_over_time_list
-
-      %{data: [%{label: label, value: value} | _]}, _
-      when is_binary(label) and is_number(value) ->
-        :string_label_float_value_list
-
-      %{data: []}, _ ->
-        :float_list
-    end)
+    resolve_type(fn value, _ -> HistogramValuesResolver.resolve_type(value) end)
   end
 
   object :histogram_data do
     field(:labels, list_of(:string))
-    field(:values, :value_list)
+
+    field :values, :value_list do
+      # Return an error instead of an empty object when the query selects fields
+      # only on union members that do not match the shape of the data
+      resolve(&HistogramValuesResolver.values/3)
+    end
   end
 
   object :table_data do
@@ -393,6 +377,15 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     end
 
     @desc ~s"""
+    The list of tags (labels) attached to the metric. Tags are a
+    controlled-vocabulary labeling mechanism used, among other things, to expose
+    a curated subset of metrics on bundle subscription plans.
+    """
+    field :tags, non_null(list_of(non_null(:string))) do
+      cache_resolve(&MetricResolver.get_tags/3, ttl: 120)
+    end
+
+    @desc ~s"""
     List of slugs which can be provided to the `timeseriesDataJson` (and co.)
     field to fetch the metric.
     """
@@ -401,11 +394,33 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     end
 
     @desc ~s"""
+    List of group slugs (like `total_market` and `crypto_market`) which can be
+    provided to the `timeseriesDataJson` (and co.) field to fetch the metric.
+    These slugs refer to a group of projects, not to a single project, so they
+    are not part of `availableSlugs`.
+    """
+    field :available_group_slugs, list_of(:string) do
+      cache_resolve(&MetricResolver.get_available_group_slugs/3, ttl: 300)
+    end
+
+    @desc ~s"""
     List of projects which slug can be provided to the `timeseriesDataJson` (and co.)
     field to fetch the metric.
     """
     field :available_projects, list_of(:project) do
       cache_resolve(&MetricResolver.get_available_projects/3, ttl: 300)
+    end
+
+    @desc ~s"""
+    List of non-crypto assets (stocks, commodities, indices, forex, funds, bonds)
+    whose slug can be provided to the `timeseriesDataJson` (and co.) field to fetch
+    the metric.
+
+    Returns only the assets that actually have data for this metric, determined
+    per adapter by checking the `available_metrics` table.
+    """
+    field :available_non_crypto_assets, list_of(:non_crypto_asset) do
+      cache_resolve(&MetricResolver.get_available_non_crypto_assets/3, ttl: 300)
     end
 
     @desc ~s"""
@@ -508,11 +523,14 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     """
     field(:required_selectors, list_of(list_of(:selector_name)))
 
+    @desc ~s"""
+    The versions of the metric the caller can request with getMetric(version: ...):
+    the ones available in the caller's product (SanAPI for API keys, Sanbase for the
+    web app) and to the caller's plan. Version 1.0 is always included.
+    """
+    # Not cache_resolve: names are applied after the cached numeric list.
     field :available_versions, list_of(:metric_version) do
-      cache_resolve(&MetricResolver.get_available_versions/3,
-        ttl: 120,
-        include_user_details_in_key: true
-      )
+      resolve(&MetricResolver.get_available_versions/3)
     end
 
     @desc ~s"""
@@ -653,6 +671,7 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
       arg(:only_finalized_data, :boolean, default_value: false)
       arg(:caching_params, :caching_params_input_object)
       arg(:fields, :timeseries_data_json_fields)
+      arg(:include_computed_at, :boolean, default_value: false)
 
       complexity(&Complexity.from_to_interval/3)
       middleware(AccessControl, resolve_slugs_list: true)
@@ -672,6 +691,7 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
       arg(:only_finalized_data, :boolean, default_value: false)
       arg(:caching_params, :caching_params_input_object)
       arg(:fields, :timeseries_data_per_slug_json_fields)
+      arg(:include_computed_at, :boolean, default_value: false)
 
       complexity(&Complexity.from_to_interval_selector_weight/3)
       middleware(AccessControl, resolve_slugs_list: true)

@@ -556,97 +556,91 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
       alpha_user = insert(:user, metric_access_level: "alpha")
       conn = setup_jwt_auth(build_conn(), alpha_user)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/1,
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ ->
         {:ok, ["1.0", @experimental_version]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        query = """
-        {
-          getMetric(metric: "#{@metric_name}") {
-            metadata{ availableVersions { version } }
-          }
-        }
-        """
-
-        result =
-          conn
-          |> post("/graphql", query_skeleton(query))
-          |> json_response(200)
-
-        versions =
-          result
-          |> get_in(["data", "getMetric", "metadata", "availableVersions"])
-          |> Enum.map(& &1["version"])
-          |> Enum.sort()
-
-        assert "1.0" in versions
-        assert @experimental_version in versions
       end)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}") {
+          metadata{ availableVersions { version } }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      versions =
+        result
+        |> get_in(["data", "getMetric", "metadata", "availableVersions"])
+        |> Enum.map(& &1["version"])
+        |> Enum.sort()
+
+      assert "1.0" in versions
+      assert @experimental_version in versions
     end
 
     test "non-alpha user does not see Experimental versions in availableVersions" do
       beta_user = insert(:user, metric_access_level: "beta")
       conn = setup_jwt_auth(build_conn(), beta_user)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/1,
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ ->
         {:ok, ["1.0", @experimental_version]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        query = """
-        {
-          getMetric(metric: "#{@metric_name}") {
-            metadata{ availableVersions { version } }
-          }
-        }
-        """
-
-        result =
-          conn
-          |> post("/graphql", query_skeleton(query))
-          |> json_response(200)
-
-        versions =
-          result
-          |> get_in(["data", "getMetric", "metadata", "availableVersions"])
-          |> Enum.map(& &1["version"])
-
-        assert "1.0" in versions
-        refute @experimental_version in versions
       end)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}") {
+          metadata{ availableVersions { version } }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      versions =
+        result
+        |> get_in(["data", "getMetric", "metadata", "availableVersions"])
+        |> Enum.map(& &1["version"])
+
+      assert "1.0" in versions
+      refute @experimental_version in versions
     end
 
     test "released user does not see Experimental versions in availableVersions" do
       released_user = insert(:user, metric_access_level: "released")
       conn = setup_jwt_auth(build_conn(), released_user)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Metric.available_versions/1,
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ ->
         {:ok, ["1.0", @experimental_version]}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        query = """
-        {
-          getMetric(metric: "#{@metric_name}") {
-            metadata{ availableVersions { version } }
-          }
-        }
-        """
-
-        result =
-          conn
-          |> post("/graphql", query_skeleton(query))
-          |> json_response(200)
-
-        versions =
-          result
-          |> get_in(["data", "getMetric", "metadata", "availableVersions"])
-          |> Enum.map(& &1["version"])
-
-        assert "1.0" in versions
-        refute @experimental_version in versions
       end)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}") {
+          metadata{ availableVersions { version } }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      versions =
+        result
+        |> get_in(["data", "getMetric", "metadata", "availableVersions"])
+        |> Enum.map(& &1["version"])
+
+      assert "1.0" in versions
+      refute @experimental_version in versions
     end
 
     test "alpha user can query getMetric with Experimental version" do

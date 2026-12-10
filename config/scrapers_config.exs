@@ -30,6 +30,8 @@ config :sanbase, Oban.Scrapers,
     # Cryptocompare funding rate queues
     cryptocompare_funding_rate_historical_jobs_queue: [limit: 10, paused: true],
     cryptocompare_funding_rate_historical_jobs_pause_resume_queue: 1,
+    # Watchdog that resumes cryptocompare queues stuck in paused state
+    cryptocompare_watchdog_queue: 1,
     # Twitter queues
     twitter_followers_migration_queue: [limit: 25, paused: true]
   ],
@@ -39,6 +41,12 @@ config :sanbase, Oban.Scrapers,
     # causes the oban_jobs table (and its GIN indexes) to bloat, leading to
     # progressively higher Postgres CPU usage.
     {Oban.Plugins.Pruner, max_age: 7 * 86_400},
+    # Rescue jobs orphaned in the `executing` state by dead pods (e.g. a deploy
+    # kills a pod mid-job): back to available, or discarded when attempts are
+    # exhausted. Lifeline is purely time-based, so rescue_after must exceed the
+    # longest legitimate execution on this instance — AddHistoricalJobsWorker
+    # has a 60m timeout, hence 90m. Runs on the leader, checks once a minute.
+    {Oban.Plugins.Lifeline, rescue_after: :timer.minutes(90)},
     {Oban.Plugins.Cron,
      crontab: [
        {"0 3 * * *", Sanbase.Cryptocompare.AddHistoricalJobsWorker,
@@ -46,7 +54,8 @@ config :sanbase, Oban.Scrapers,
        {"0 * * * *", Sanbase.Cryptocompare.AddHistoricalJobsWorker,
         args: %{"type" => "schedule_historical_open_interest_jobs"}, max_attempts: 10},
        {"0 * * * *", Sanbase.Cryptocompare.AddHistoricalJobsWorker,
-        args: %{"type" => "schedule_historical_funding_rate_jobs"}, max_attempts: 10}
+        args: %{"type" => "schedule_historical_funding_rate_jobs"}, max_attempts: 10},
+       {"*/10 * * * *", Sanbase.Cryptocompare.QueueWatchdogWorker}
      ]}
   ]
 
@@ -65,3 +74,14 @@ config :sanbase, Sanbase.Cryptocompare.FundingRate.HistoricalScheduler,
 config :sanbase, Sanbase.Hyperliquid.Bbo.WebsocketScraper,
   enabled?: {:system, "HYPERLIQUID_WS_ENABLED", "false"},
   coalesce_window_ms: {:system, "HYPERLIQUID_BBO_COALESCE_MS", "1000"}
+
+config :sanbase, Sanbase.Hyperliquid.Bbo.CoinUniverse,
+  verify_on_write?: {:system, "HYPERLIQUID_VERIFY_COINS_ON_WRITE", "true"}
+
+# ignored_coins: comma-separated coin names the BBO scraper must never
+# subscribe to — operator escape hatch for coins whose subscribe kills the
+# connection. enabled?: toggles the probation/probe/conviction workflow
+# (the ignore list and the universe audit stay active regardless).
+config :sanbase, Sanbase.Hyperliquid.Bbo.Quarantine,
+  ignored_coins: {:system, "HYPERLIQUID_IGNORED_COINS", ""},
+  enabled?: {:system, "HYPERLIQUID_QUARANTINE_ENABLED", "true"}

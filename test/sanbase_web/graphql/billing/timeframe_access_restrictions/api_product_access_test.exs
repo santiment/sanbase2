@@ -2,28 +2,30 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
 
   alias Sanbase.Accounts.Apikey
   alias Sanbase.Price
-  alias Sanbase.Metric
   alias Sanbase.Signal
   alias Sanbase.Clickhouse.TopHolders
 
   @product "SANAPI"
 
-  setup_all_with_mocks([
-    {Price, [], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
-    {Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]},
-    {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]},
-    {Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]}
-  ]) do
-    []
+  setup do
+    Mimic.stub(TopHolders, :top_holders, fn _, _, _, _ -> top_holders_resp() end)
+    :ok
   end
 
   setup do
+    # Per test: Mimic stubs belong to the process that sets them, so not setup_all
+    Sanbase.MimicHelpers.stub_mocks([
+      {Price, [], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
+      {Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]}
+    ])
+
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
     user = insert(:user, metric_access_level: "alpha")
     project = insert(:random_erc20_project)
     {:ok, apikey} = Apikey.generate_apikey(user)
@@ -42,13 +44,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -57,7 +59,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -67,7 +69,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -81,16 +85,16 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -100,7 +104,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -110,7 +114,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -126,14 +130,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
         query = metric_query(metric, selector, from, to)
         result = execute_query(context.conn, query, "getMetric")
 
-        assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+        assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
         assert result != nil
 
         # timeseriesDataJson
         query = metric_json_query(metric, selector, from, to)
         result = execute_query(context.conn, query, "getMetric")
 
-        assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+        assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
         assert result != nil
       end
     end
@@ -144,7 +148,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
   end
@@ -164,13 +168,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -179,7 +183,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -189,7 +193,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -205,14 +211,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -222,7 +228,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -232,8 +238,8 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(context.project.slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
-      assert_called(TopHolders.top_holders(slug, :_, :_, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
+      assert called?(TopHolders, :top_holders, [slug, :_, :_, :_])
       assert result != nil
     end
 
@@ -247,16 +253,16 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -271,14 +277,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
       assert result != nil
     end
 
@@ -292,14 +298,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -309,7 +315,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -323,7 +329,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       error_message = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
 
       assert error_message ==
                """
@@ -340,7 +346,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_json_query(metric, selector, from, to)
       error_message = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
 
       assert error_message ==
                """
@@ -361,7 +367,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
     #   query = signal_query(signal, slug, from, to)
     #   error_message = execute_query_with_error(context.conn, query, "getSignal")
 
-    #   refute called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+    #   refute Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
 
     #   assert error_message ==
     #            """
@@ -384,14 +390,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
       assert result != nil
     end
   end
@@ -411,13 +417,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -426,7 +432,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -436,7 +442,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -450,14 +458,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -467,7 +475,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -481,14 +489,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -498,7 +506,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -512,14 +520,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -529,7 +537,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(context.project.slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -543,14 +551,14 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end
@@ -570,13 +578,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -585,7 +593,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = history_price_query(slug, from, to)
       result = execute_query(context.conn, query, "historyPrice")
-      assert_called(Price.timeseries_data(slug, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Price, :timeseries_data, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -595,7 +603,9 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       slug = context.project.slug
       query = signal_query(signal, slug, from, to)
       result = execute_query(context.conn, query, "getSignal")
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -608,13 +618,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -624,7 +634,7 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -637,13 +647,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(context.conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end
@@ -699,13 +709,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -719,15 +729,15 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -741,15 +751,15 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -764,13 +774,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -784,15 +794,15 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -806,15 +816,15 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -829,13 +839,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -849,15 +859,15 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -872,13 +882,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -892,15 +902,15 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -914,13 +924,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -942,13 +952,13 @@ defmodule Sanbase.Billing.ApiProductAccessTest do
       # timeseriesData
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
 
       # timeseriesDataJson
       query = metric_json_query(metric, selector, from, to)
       result = execute_query(data.apikey_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end

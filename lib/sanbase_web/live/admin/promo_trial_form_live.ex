@@ -108,13 +108,13 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
                :info,
                "Created #{length(subs)} promo subscription(s) for #{user.email}."
              )
-             |> push_navigate(to: ~p"/admin/generic?resource=promo_trials")}
+             |> push_navigate(to: ~p"/admin/promo_trials")}
 
           {:ok, _sub} ->
             {:noreply,
              socket
              |> put_flash(:info, "Created promo subscription for #{user.email}.")
-             |> push_navigate(to: ~p"/admin/generic?resource=promo_trials")}
+             |> push_navigate(to: ~p"/admin/promo_trials")}
 
           {:error, reason} ->
             {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
@@ -125,14 +125,21 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
   defp search_users(query) when byte_size(query) < 2, do: []
 
   defp search_users(query) do
+    query = String.trim(query)
     pattern = "%" <> query <> "%"
 
-    from(u in User,
-      where: ilike(u.email, ^pattern) or ilike(u.username, ^pattern),
-      order_by: [desc: u.id],
-      limit: 8,
-      select: %{id: u.id, email: u.email, username: u.username}
-    )
+    base =
+      from(u in User,
+        where: ilike(u.email, ^pattern) or ilike(u.username, ^pattern),
+        order_by: [desc: u.id],
+        limit: 8,
+        select: %{id: u.id, email: u.email, username: u.username}
+      )
+
+    case Integer.parse(query) do
+      {id, ""} -> from(u in base, or_where: u.id == ^id)
+      _ -> base
+    end
     |> Sanbase.Repo.all()
   end
 
@@ -196,7 +203,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
             </li>
             <li>
               <.link
-                navigate={~p"/admin/generic?resource=promo_trials"}
+                navigate={~p"/admin/promo_trials"}
                 class="link-hover"
               >
                 Promo Trials
@@ -215,7 +222,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
             </p>
           </div>
           <.link
-            navigate={~p"/admin/generic?resource=promo_trials"}
+            navigate={~p"/admin/promo_trials"}
             class="btn btn-ghost btn-sm"
           >
             <.icon name="hero-arrow-left" class="size-4" /> Back
@@ -230,7 +237,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
                   <.step_badge n={1} done={step_done?(:user, assigns)} />
                   <div class="flex-1">
                     <h2 class="font-semibold">User</h2>
-                    <p class="text-xs text-base-content/60">Search by email or username</p>
+                    <p class="text-xs text-base-content/60">Search by email, username or user ID</p>
                   </div>
                 </div>
 
@@ -257,7 +264,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
                       value={@user_query}
                       phx-keyup="search_user"
                       phx-debounce="200"
-                      placeholder="email@example.com or username"
+                      placeholder="email@example.com, username or user ID"
                       autocomplete="off"
                     />
                   </label>

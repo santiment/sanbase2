@@ -26,28 +26,30 @@ defmodule SanbaseWeb.Graphql.Helpers.CalibrateInterval do
   end
 
   def calibrate(module, metric, slug, from, to, "", min_seconds, max_data_points) do
-    {:ok, first_datetime} =
+    first_datetime_result =
       if function_exported?(module, :first_datetime, 3) do
         module.first_datetime(metric, slug, [])
       else
         module.first_datetime(metric, slug)
       end
 
-    first_datetime = first_datetime || from
+    with {:ok, first_datetime} <- first_datetime_result do
+      first_datetime = first_datetime || from
 
-    from =
-      max(
-        DateTime.to_unix(from, :second),
-        DateTime.to_unix(first_datetime, :second)
-      )
+      from =
+        max(
+          DateTime.to_unix(from, :second),
+          DateTime.to_unix(first_datetime, :second)
+        )
 
-    interval =
-      max(
-        div(DateTime.to_unix(to, :second) - from, max_data_points),
-        min_seconds
-      )
+      interval =
+        max(
+          div(DateTime.to_unix(to, :second) - from, max_data_points),
+          min_seconds
+        )
 
-    {:ok, DateTime.from_unix!(from), to, "#{interval}s"}
+      {:ok, DateTime.from_unix!(from), to, "#{interval}s"}
+    end
   end
 
   def calibrate(
@@ -61,31 +63,6 @@ defmodule SanbaseWeb.Graphql.Helpers.CalibrateInterval do
         _max_data_points
       ) do
     {:ok, from, to, interval}
-  end
-
-  def calibrate_moving_average(
-        module,
-        id,
-        from,
-        to,
-        interval,
-        min_interval,
-        moving_average_base,
-        max_data_points \\ 500
-      ) do
-    {:ok, from, to, interval} =
-      calibrate(module, id, from, to, interval, min_interval, max_data_points)
-
-    ma_interval =
-      max(
-        div(
-          Sanbase.Utils.DateTime.str_to_sec(moving_average_base),
-          Sanbase.Utils.DateTime.str_to_sec(interval)
-        ),
-        2
-      )
-
-    {:ok, from, to, interval, ma_interval}
   end
 
   def calibrate_incomplete_data_params(true, _module, _metric, from, to) do

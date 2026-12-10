@@ -46,7 +46,7 @@ defmodule Sanbase.Accounts.Apikey do
   def mask_apikey(apikey) do
     apikey_length = String.length(apikey)
     # All between the first 6 chars and the last 2 chars will be hidden
-    hide_what = String.slice(apikey, 6, apikey_length - (6 + 2))
+    hide_what = String.slice(apikey, 6, max(apikey_length - (6 + 2), 0))
     hide_with = String.duplicate("*", String.length(hide_what))
     String.replace(apikey, hide_what, hide_with)
   end
@@ -71,14 +71,14 @@ defmodule Sanbase.Accounts.Apikey do
   end
 
   @doc ~s"""
-  Revokes the given apikey by removing its corresponding
+  Revokes the given apikey. Its token row is kept with `revoked_at` set.
   """
   @spec revoke_apikey(%User{}, String.t()) :: :ok | {:error, String.t()}
   def revoke_apikey(user, apikey) do
     with {:ok, {token, _rest}} <- Hmac.split_apikey(apikey),
          true <- Hmac.apikey_valid?(token, apikey),
          true <- UserApikeyToken.user_has_token?(user, token) do
-      UserApikeyToken.remove_user_token(user, token)
+      UserApikeyToken.revoke_user_token(user, token)
       emit_event({:ok, %UserApikeyToken{token: token}}, :revoke_apikey, %{user: user})
 
       :ok

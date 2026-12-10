@@ -44,10 +44,8 @@ defmodule Sanbase.Queries.QueryExecution do
 
   @preload [:user, :query]
 
-  # The credits cost is computed as the dot product of the vectors
-  # representing the stats' values and the weights, i.e
-  # value(read_gb)*weight(read_gb) + value(result_gb)*weight(result_gb) + ...
-  # The values for the weights are manually picked.
+  # The credits cost is the dot product of the stats' values and these (manually picked)
+  # weights: value(read_gb)*weight(read_gb) + value(result_gb)*weight(result_gb) + ...
   @credit_cost_weights %{
     read_compressed_gb: 0.2,
     cpu_time_microseconds: 0.0000007,
@@ -58,6 +56,18 @@ defmodule Sanbase.Queries.QueryExecution do
     result_rows: 0.001,
     result_gb: 2000
   }
+
+  # `activity_traces_hidden` users set log_queries=0, so `system.query_log` has no row and
+  # the full stats are missing. The fallback multiplies the driver's HTTP summary by this
+  # factor, covering the absent memory_usage_gb + cpu_time_microseconds +
+  # read_compressed_gb terms and acting as the privacy premium in their bespoke contract.
+  @activity_traces_hidden_multiplier 2
+  @bytes_per_gb 1_073_741_824
+
+  # Flat charge for an `activity_traces_hidden` execution whose HTTP summary is missing
+  # (driver failure/timeout): the real cost is unmeasurable but the billing row stays, and
+  # this is above the module minimum of 1 so an unmeasured query is not effectively free.
+  @summary_missing_credits_cost 10
 
   @timestamps_opts [type: :utc_datetime]
   schema "clickhouse_query_executions" do
@@ -115,9 +125,8 @@ defmodule Sanbase.Queries.QueryExecution do
     beginning_of_month = Timex.beginning_of_month(now)
 
     from(c in __MODULE__,
-      # The c.credits_cost > 0 is added to avoid counting the queries that have been "cleared"
-      # when a moderator/admin has cleared the user's queries to reset their limits. If they
-      # are counted, the user might still be restricted after cleaning their limits.
+      # c.credits_cost > 0 skips queries "cleared" by a moderator resetting the user's
+      # limits - counting them would leave the user restricted afterwards.
       where:
         c.user_id == ^user_id and c.inserted_at >= ^beginning_of_month and c.credits_cost > 0,
       select: %{
@@ -155,19 +164,22 @@ defmodule Sanbase.Queries.QueryExecution do
   @spec store_execution(Result.t(), user_id, non_neg_integer()) ::
           {:ok, t()} | {:error, Ecto.Changeset.t()}
   def store_execution(query_result, user_id, wait_fetching_details_ms, attempts_left \\ 3) do
-    # The query_log needs 7.5 seconds to be flushed to disk. Trying to
-    # read the data before that can result in an empty result. The wait_fetching_details_ms
-    # can be changed in tests to speed up the tests
-    Process.sleep(wait_fetching_details_ms)
-
     %{credits_cost: credits_cost, execution_details: execution_details} =
-      compute_credits_cost(query_result)
+      if Sanbase.Accounts.activity_traces_hidden?(user_id) do
+        # No `system.query_log` row for this user (log_queries=0): skip the flush wait and
+        # lookup, compute from the driver's HTTP summary.
+        compute_credits_cost_from_summary(query_result)
+      else
+        # The query_log takes 7.5s to flush to disk; reading earlier can come back empty.
+        # wait_fetching_details_ms is lowered in tests.
+        Process.sleep(wait_fetching_details_ms)
+        compute_credits_cost(query_result)
+      end
 
     credits_cost = [credits_cost, 1] |> Enum.max() |> Kernel.trunc()
 
-    # credits_cost is stored outside the execution_details as it's not
-    # really an execution detail, but a business logic detail. Also having
-    # it in a separate field makes it easier to compute the total credits spent
+    # credits_cost is business logic, not an execution detail, and a separate field makes
+    # summing the total credits spent easier.
 
     args =
       query_result
@@ -184,32 +196,35 @@ defmodule Sanbase.Queries.QueryExecution do
     |> Sanbase.Repo.insert()
   rescue
     _e ->
-      # This can happen if the query details are not flushed to the system.query_log
-      # table or some other clickouse error occurs. Allow for 3 attempts in total before
-      # reraising the exception.
+      # Happens when the details are not yet flushed to system.query_log, or on another
+      # clickhouse error. 3 attempts in total, then reraise.
 
       case attempts_left <= 0 do
         true ->
           {:error, "Cannot store execution"}
 
         false ->
-          store_execution(user_id, query_result, wait_fetching_details_ms, attempts_left - 1)
+          store_execution(query_result, user_id, wait_fetching_details_ms, attempts_left - 1)
       end
   end
 
   @doc ~s"""
-  Get the execution stats for a query.
+  Get the execution stats for a query owned by `user_id`.
+
+  Constrained by `user_id` so a holder of someone else's
+  `clickhouse_query_id` (a UUID, but still a small enumerable secret)
+  cannot read foreign execution stats.
 
   The stats include information about how many rows and bytes have been
   read from the disk, how much CPU time was used, how big is the result, etc.
   """
-  @spec get_execution_stats(String.t(), non_neg_integer()) ::
+  @spec get_execution_stats(String.t(), user_id, non_neg_integer()) ::
           {:ok, t()} | {:error, String.t()}
-  def get_execution_stats(clickhouse_query_id, attempts_left \\ 2) do
+  def get_execution_stats(clickhouse_query_id, querying_user_id, attempts_left \\ 2) do
     query =
       from(
         qe in __MODULE__,
-        where: qe.clickhouse_query_id == ^clickhouse_query_id
+        where: qe.clickhouse_query_id == ^clickhouse_query_id and qe.user_id == ^querying_user_id
       )
 
     case Sanbase.Repo.one(query) do
@@ -226,7 +241,7 @@ defmodule Sanbase.Queries.QueryExecution do
 
           _ ->
             Process.sleep(5000)
-            get_execution_stats(clickhouse_query_id, attempts_left - 1)
+            get_execution_stats(clickhouse_query_id, querying_user_id, attempts_left - 1)
         end
     end
   end
@@ -268,14 +283,98 @@ defmodule Sanbase.Queries.QueryExecution do
 
   # Private functions
 
+  # Credits for an `activity_traces_hidden` user: the driver's HTTP `summary` gives 5 of
+  # the 8 fields the regular formula uses, and `@activity_traces_hidden_multiplier` covers
+  # the other 3 (memory_usage_gb, cpu_time_microseconds, read_compressed_gb).
+  defp compute_credits_cost_from_summary(%Result{summary: %{} = summary}) do
+    read_rows = summary_int(summary, "read_rows")
+    read_bytes = summary_int(summary, "read_bytes")
+    result_rows = summary_int(summary, "result_rows")
+    result_bytes = summary_int(summary, "result_bytes")
+    elapsed_ns = summary_int(summary, "elapsed_ns")
+
+    read_gb = read_bytes / @bytes_per_gb
+    result_gb = result_bytes / @bytes_per_gb
+    query_duration_ms = elapsed_ns / 1_000_000
+
+    partial_cost =
+      read_rows * @credit_cost_weights.read_rows +
+        read_gb * @credit_cost_weights.read_gb +
+        result_rows * @credit_cost_weights.result_rows +
+        result_gb * @credit_cost_weights.result_gb +
+        query_duration_ms * @credit_cost_weights.query_duration_ms
+
+    credits_cost =
+      (partial_cost * @activity_traces_hidden_multiplier)
+      |> Float.round()
+      |> trunc()
+      |> max(1)
+
+    execution_details = %{
+      read_rows: read_rows,
+      read_gb: Float.round(read_gb, 6),
+      result_rows: result_rows,
+      result_gb: Float.round(result_gb, 6),
+      query_duration_ms: Float.round(query_duration_ms, 3),
+      # Unavailable without `system.query_log`; zeroed so the `non_null(:float)` fields on
+      # `:sql_query_execution_stats` still resolve for protected users.
+      read_compressed_gb: 0.0,
+      cpu_time_microseconds: 0.0,
+      memory_usage_gb: 0.0,
+      source: "summary_only",
+      multiplier: @activity_traces_hidden_multiplier
+    }
+
+    %{credits_cost: credits_cost, execution_details: execution_details}
+  end
+
+  # A driver timeout/failure leaves summary nil. A flat safe minimum still writes the
+  # billing row instead of crashing through the rescue and dropping the execution. Stat
+  # fields are zeroed so the `non_null(:float)` fields still resolve.
+  defp compute_credits_cost_from_summary(_) do
+    %{
+      credits_cost: @summary_missing_credits_cost,
+      execution_details: %{
+        read_rows: 0.0,
+        read_gb: 0.0,
+        result_rows: 0.0,
+        result_gb: 0.0,
+        query_duration_ms: 0.0,
+        read_compressed_gb: 0.0,
+        cpu_time_microseconds: 0.0,
+        memory_usage_gb: 0.0,
+        source: "summary_missing",
+        multiplier: @activity_traces_hidden_multiplier
+      }
+    }
+  end
+
+  defp summary_int(summary, key) do
+    case Map.get(summary, key) do
+      n when is_integer(n) ->
+        n
+
+      n when is_float(n) ->
+        trunc(n)
+
+      s when is_binary(s) ->
+        case Integer.parse(s) do
+          {n, _} -> n
+          :error -> 0
+        end
+
+      _ ->
+        0
+    end
+  end
+
   defp compute_credits_cost(args) do
     %{
       clickhouse_query_id: clickhouse_query_id,
       query_start_time: query_start_time
     } = args
 
-    # If there is no result yet this will return {:ok, nil} which will fail and will be retried
-    # from inside the rescue block
+    # With no result yet this returns {:ok, nil}, which fails and is retried in the rescue.
     {:ok, %{} = execution_details} =
       compute_execution_details(clickhouse_query_id, query_start_time)
 
@@ -285,9 +384,8 @@ defmodule Sanbase.Queries.QueryExecution do
         acc + value * Map.fetch!(@credit_cost_weights, key)
       end)
 
-    # The credits cost cannot be 0. The only way a credits cost can be 0 is if it has been
-    # set to 0 by a moderator/admin after it was executed. This happens when a moderator/admin
-    # clears the user's executions to reset their limits via the admin panel.
+    # A credits cost is 0 only if a moderator zeroed it afterwards, clearing the user's
+    # executions to reset their limits via the admin panel.
     credits_cost = Enum.max([credits_cost, 1])
 
     %{execution_details: execution_details, credits_cost: credits_cost}

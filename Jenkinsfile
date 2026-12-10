@@ -13,6 +13,9 @@ properties([
 slaveTemplates = new podTemplates()
 
 def numPartitions = 4
+// Repo connections per test partition (each partition has its own Postgres).
+// The partition runs that many minus 1 async test modules at once (config/test.exs).
+def testPoolSize = 20
 
 slaveTemplates.dockerTemplate { label ->
   node(label) {
@@ -61,7 +64,8 @@ slaveTemplates.dockerTemplate { label ->
               --health-interval 2s \
               --health-timeout 5s \
               --health-retries 10 \
-              -d pgvector/pgvector:pg17"
+              -d pgvector/pgvector:pg17 \
+              -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
           }
 
           sh """
@@ -94,12 +98,13 @@ slaveTemplates.dockerTemplate { label ->
                   --network ${networkName} \
                   --env DATABASE_URL=postgres://postgres:password@${dbHost}:5432/postgres \
                   --env MIX_TEST_PARTITION=${partition} \
+                  --env TEST_POOL_SIZE=${testPoolSize} \
+                  --env ELIXIR_ERL_OPTIONS='+sbwt none +sbwtdcpu none +sbwtdio none' \
                   -v ${failuresDir}:/app/_build/test/failures \
                   -t ${imageTag} \
                   mix test --partitions ${numPartitions} \
                     --formatter Sanbase.FailedTestFormatter \
-                    --formatter ExUnit.CLIFormatter \
-                    --slowest 20"
+                    --formatter ExUnit.CLIFormatter"
               }
             }
 

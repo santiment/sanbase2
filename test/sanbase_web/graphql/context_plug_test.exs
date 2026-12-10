@@ -30,6 +30,7 @@ defmodule SanbaseWeb.Graphql.ContextPlugTest do
              auth_method: :user_token,
              current_user: user,
              subscription: nil,
+             subscriptions_by_product: %{},
              plan: "FREE"
            }
 
@@ -101,6 +102,19 @@ defmodule SanbaseWeb.Graphql.ContextPlugTest do
 
     assert result["errors"]["details"] =~
              "Apikey '#{apikey}' is malformed"
+  end
+
+  test "malformed apikey with invalid UTF-8 bytes returns error" do
+    conn =
+      build_conn()
+      |> get("/get_routed_conn")
+      |> put_req_header("authorization", "Apikey api" <> <<0xE9>> <> "_key_value")
+
+    conn = conn |> AuthPlug.call(%{}) |> ContextPlug.call(%{})
+    {:ok, result} = conn.resp_body |> Jason.decode()
+
+    assert conn.status == 400
+    assert result["errors"]["details"] =~ "Apikey 'api\uFFFD_key_value' is malformed"
   end
 
   test "unsupported/mistyped authorization header returns error" do
@@ -234,7 +248,7 @@ defmodule SanbaseWeb.Graphql.ContextPlugTest do
     end
 
     test "when JWT auth with API Business plan" do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
       insert(:subscription_business_max_monthly, user: user)
 
       conn =
@@ -332,6 +346,55 @@ defmodule SanbaseWeb.Graphql.ContextPlugTest do
       assert conn_context.requested_product == "SANAPI"
       assert conn_context.subscription_product_id == Product.product_sanbase()
       assert conn_context.subscription_product == "SANBASE"
+    end
+  end
+
+  describe "Origin host matching for anonymous requests" do
+    defp requested_product_for_origin(origin) do
+      build_conn()
+      |> get("/get_routed_conn")
+      |> put_req_header("origin", origin)
+      |> AuthPlug.call(%{})
+      |> ContextPlug.call(%{})
+      |> then(& &1.private.absinthe.context.requested_product_id)
+    end
+
+    test "the apex domain is Sanbase" do
+      assert requested_product_for_origin("https://santiment.net") == Product.product_sanbase()
+    end
+
+    test "a subdomain is Sanbase" do
+      assert requested_product_for_origin("https://app.santiment.net") ==
+               Product.product_sanbase()
+    end
+
+    test "an upper case host is Sanbase" do
+      assert requested_product_for_origin("https://APP.SANTIMENT.NET") ==
+               Product.product_sanbase()
+    end
+
+    test "every configured domain is Sanbase" do
+      for host <- ["santiment.network", "scorearena.ai", "sanitize.page"] do
+        assert requested_product_for_origin("https://#{host}") == Product.product_sanbase()
+        assert requested_product_for_origin("https://app.#{host}") == Product.product_sanbase()
+      end
+    end
+
+    test "a domain that only ends with a configured one is Sanapi" do
+      for host <- [
+            "evilsantiment.net",
+            "notsantiment.network",
+            "app.evilsantiment.net",
+            "xscorearena.ai",
+            "notsanitize.page"
+          ] do
+        assert requested_product_for_origin("https://#{host}") == Product.product_api()
+      end
+    end
+
+    test "a configured domain that is not the registrable suffix is Sanapi" do
+      assert requested_product_for_origin("https://santiment.net.example.com") ==
+               Product.product_api()
     end
   end
 end

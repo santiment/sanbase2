@@ -23,6 +23,10 @@ config :sanbase, Sanbase.EventBus,
 
 config :sanbase, Sanbase, url: {:system, "SANBASE_URL", ""}
 
+config :sanbase, Sanbase.Billing.Plan.MetricVersionAccess, enforce: true
+
+config :sanbase, SanbaseWeb.Prometheus, disabled: true
+
 test_port =
   case System.get_env("MIX_TEST_PARTITION") do
     nil -> 4001
@@ -46,6 +50,11 @@ config :sanbase, Sanbase.PresignedS3Url.S3,
 
 config :sanbase, Sanbase.Messaging.Insight, enabled: "false"
 
+# No debug logs in tests (mostly one line per SQL query): a failing test's
+# captured logs would be flooded, also in tests tagged `capture_log: true`, which
+# keep every level. Tests that need debug logs raise the level themselves.
+config :logger, level: :info
+
 # Print only warnings and errors during test. Do not log JSON in tests.
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",
@@ -60,6 +69,10 @@ config :sanbase, Sanbase.ApiCallLimit,
 config :sanbase, Sanbase.Accounts.Interaction,
   interaction_cooldown_seconds: 0,
   datetime_module: Sanbase.Interaction.DateTime
+
+# Mockery.Macro.mockable/2 returns its proxy in tests. Detecting the test env
+# through Mix.env/0 is deprecated.
+config :mockery, enable: true
 
 # Test adapter that allows mocking
 config :tesla, adapter: Tesla.Mock
@@ -76,7 +89,9 @@ config :sanbase, Sanbase.EventBus.KafkaExporterSubscriber,
 
 config :sanbase, Sanbase.EventBus.MetricRegistrySubscriber,
   metric_registry_change_handler:
-    {Sanbase.EventBus.MetricRegistrySubscriber, :on_metric_registry_change_test_env}
+    {Sanbase.EventBus.MetricRegistrySubscriber, :on_metric_registry_change_test_env},
+  metric_tag_change_handler:
+    {Sanbase.EventBus.MetricRegistrySubscriber, :on_metric_tag_change_test_env}
 
 config :sanbase, Sanbase.ExternalServices.RateLimiting.Server,
   implementation_module: Sanbase.ExternalServices.RateLimiting.TestServer
@@ -94,13 +109,47 @@ config :sanbase, :use_rehydrating_cache, false
 # `owner ... exited` when it tries to query after sandbox teardown.
 config :sanbase, :subscribe_cancel_async?, false
 
+# Repo connections per test VM. TEST_POOL_SIZE sets it; without it:
+#
+#   * a partitioned run (MIX_TEST_PARTITION set) uses 6 (5 async modules per
+#     partition): the 4 local partitions of test_parallel.sh share the
+#     machine's CPUs and its Postgres, and more concurrency made them slower
+#     (the Jenkinsfile sets TEST_POOL_SIZE=20: each CI partition has its own
+#     machine and Postgres);
+#   * a plain `mix test` is the only VM, so it uses 20.
+#
+# Every running async test module holds one connection for its whole run (the
+# sandbox owner), and nothing else checks one out (the sandbox is in :manual
+# mode, and the sync modules run after the async ones). So ExUnit runs
+# pool_size - 1 async modules at once (test_helper.exs reads :test_max_cases),
+# keeping one connection spare. More concurrent modules than connections make
+# tests queue for one and fail with a queue_timeout on a loaded machine.
+test_pool_size =
+  cond do
+    pool_size = System.get_env("TEST_POOL_SIZE") -> String.to_integer(pool_size)
+    System.get_env("MIX_TEST_PARTITION") -> 6
+    true -> 20
+  end
+
+config :sanbase, :test_max_cases, max(test_pool_size - 1, 1)
+
+# Postgrex caches the database's types per database and keeps the cache for 3
+# minutes after the last connection closes. On a fresh database `mix test` runs
+# `ecto.load --skip-if-loaded`, whose check connects before the schema exists
+# and caches only the built-in types. The test run then reuses that cache and
+# loads the enum types on first use, while many async tests run queries at
+# once; a query can then fail with "type `subscription_type` can not be handled
+# by the types module". Drop the cache once its connections close, so the test
+# run loads every type when it connects.
+config :postgrex, :type_server_reap_after, 0
+
 # Configure postgres database
 config :sanbase, Sanbase.Repo,
   pool: Ecto.Adapters.SQL.Sandbox,
   username: "postgres",
   password: "postgres",
   database: "sanbase_test#{System.get_env("MIX_TEST_PARTITION")}",
-  pool_size: 5,
+  pool_size: test_pool_size,
   ssl: false
 
 config :sanbase, Sanbase.ClickhouseRepo,
@@ -124,6 +173,8 @@ config :sanbase, Sanbase.ClickhouseRepo.BusinessProUser, clickhouse_read_only_op
 config :sanbase, Sanbase.ClickhouseRepo.BusinessMaxUser, clickhouse_read_only_opts
 
 config :sanbase, Sanbase.Accounts.Hmac, secret_key: "Non_empty_key_used_in_tests_only"
+
+config :sanbase, Sanbase.Accounts.User.UniswapStaking, retry_delays_ms: [0, 0]
 
 config :sanbase, Sanbase.ExternalServices.Coinmarketcap, sync_enabled: false
 
@@ -170,6 +221,9 @@ config :sanbase, Sanbase.Hyperliquid.Bbo.WebsocketScraper,
   enabled?: "false",
   coalesce_window_ms: "1000"
 
+# Never reach out to Hyperliquid to verify coins during tests.
+config :sanbase, Sanbase.Hyperliquid.Bbo.CoinUniverse, verify_on_write?: "false"
+
 # So the router can read it compile time
 System.put_env("TELEGRAM_ENDPOINT_RANDOM_STRING", "random_string")
 
@@ -206,9 +260,23 @@ config :sanbase, Sanbase.MCP.Restrictions,
     max: %{minute: 10_000, hour: 10_000, day: 10_000, month: 10_000}
   }
 
+# The memory collector GenServer must not run during tests; the modules are
+# tested by calling them directly
+config :sanbase, Sanbase.Monitoring.MemoryCollector, enabled: false
+
 # Configure test environment for OpenAI client mocking
 config :sanbase, :openai_client, Sanbase.AI.MockOpenAIClient
+
+# Tests must never hit OpenAI for retrieval reranking. Tests that exercise
+# rerank semantics should inject a stub reranker via opts.
+config :sanbase, Sanbase.Knowledge.Reranker, default: Sanbase.Knowledge.Reranker.Noop
 
 if(File.exists?("config/test.secret.exs")) do
   import_config "test.secret.exs"
 end
+
+# Chat and wallet login tests send many requests from 127.0.0.1; the rate limit has
+# its own tests.
+config :sanbase, SanbaseWeb.Graphql.Middlewares.PublicRateLimit,
+  chat_message: [anonymous: [], authenticated: []],
+  eth_login_challenge: [anonymous: [], authenticated: []]

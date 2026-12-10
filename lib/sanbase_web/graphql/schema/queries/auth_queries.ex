@@ -10,6 +10,7 @@ defmodule SanbaseWeb.Graphql.Schema.AuthQueries do
     CreateOrDeleteSession,
     DeleteSession,
     JWTAuth,
+    PublicRateLimit,
     RefreshTokenAgeCheck
   }
 
@@ -22,15 +23,6 @@ defmodule SanbaseWeb.Graphql.Schema.AuthQueries do
   end
 
   object :auth_mutations do
-    @desc ~s"""
-
-    """
-    field :destroy_sessions, :boolean do
-      middleware(JWTAuth)
-      resolve(&AuthResolver.revoke_refresh_token/3)
-      middleware(DeleteSession)
-    end
-
     @desc ~s"""
     Destroy the current session, revoke the JWT refresh token and remove the
     access and refresh tokens from the sessions.
@@ -85,12 +77,39 @@ defmodule SanbaseWeb.Graphql.Schema.AuthQueries do
     end
 
     @desc ~s"""
-    Login using metamask
+    Start a wallet login. Returns a one-time message for the wallet to sign and
+    the nonce to send back with `ethLogin`. The message expires after a few
+    minutes and can be used for one login only.
+
+    Sign the returned `message` exactly as it is (personal_sign), then call
+    `ethLogin(address, signature, nonce)`.
+    """
+    field :eth_login_challenge, :eth_login_challenge do
+      arg(:address, non_null(:string))
+
+      # Websocket requests carry no IP; they share one counter instead of skipping the limit.
+      middleware(PublicRateLimit, bucket: :eth_login_challenge, limit_unidentified: true)
+      resolve(&AuthResolver.eth_login_challenge/3)
+    end
+
+    @desc ~s"""
+    Login using a wallet (Metamask).
+
+    Preferred: get a message with `ethLoginChallenge`, sign it and pass its
+    `nonce` here. Without `nonce`, the legacy fixed message
+    "Login in Santiment with address <address>" and its `messageHash` are
+    expected; that flow can be switched off by the server.
+
+    `token` is the Cloudflare Turnstile token, as in `emailLogin`. It is
+    optional for now and will become required. When given, an invalid token
+    is rejected.
     """
     field :eth_login, :login do
       arg(:signature, non_null(:string))
       arg(:address, non_null(:string))
-      arg(:message_hash, non_null(:string))
+      arg(:message_hash, :string)
+      arg(:nonce, :string)
+      arg(:token, :string)
 
       resolve(&AuthResolver.eth_login/3)
       middleware(CreateOrDeleteSession)

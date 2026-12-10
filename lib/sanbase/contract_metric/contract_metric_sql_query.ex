@@ -16,7 +16,7 @@ defmodule Sanbase.Contract.MetricAdapter.SqlQuery do
 
   def last_datetime_computed_at_query(contract_address) do
     sql = """
-    SELECT max(dt)
+    SELECT toUnixTimestamp(maxOrNull(dt))
     FROM eth_receipts
     WHERE
       to = {{contract_address}}

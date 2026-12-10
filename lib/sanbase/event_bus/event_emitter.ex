@@ -58,34 +58,14 @@ defmodule Sanbase.EventBus.EventEmitter do
         arg
       end
 
-      # In test environment, if the test ends before the subscribers successfully
-      # handled the event, there will be errors.
-      @wait_count 5
+      # In the test build, wait until the subscribers have handled the events just
+      # emitted: a test that ends before them takes away their sandbox connection.
       case Application.compile_env(:sanbase, :env) do
         :test ->
-          defp maybe_wait(module, event_type, count \\ 0) do
-            ets_table = String.to_existing_atom("eb_ew_#{module.topic()}")
-            # Until a better solution is present, introduce some milliseconds
-            # sleep after the event is emitted so there's time for the subcribers
-            # to pick it up and do the work.
-            Process.sleep(10 * (1 + count))
-
-            try do
-              events = :ets.tab2list(ets_table)
-
-              if count < @wait_count and events != [] do
-                maybe_wait(module, event_type, count + 1)
-              end
-            rescue
-              _ ->
-                :ok
-            end
-          end
+          defp maybe_wait(_module, _event_type), do: Sanbase.EventBus.await_emitted()
 
         _ ->
-          defp maybe_wait(_module, _event_type, _count \\ 5) do
-            :ok
-          end
+          defp maybe_wait(_module, _event_type), do: :ok
       end
     end
   end

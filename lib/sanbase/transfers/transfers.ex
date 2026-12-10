@@ -2,30 +2,16 @@ defmodule Sanbase.Transfers do
   alias Sanbase.Project
 
   alias Sanbase.Transfers.{EthTransfers, Erc20Transfers, BtcTransfers}
+  alias Sanbase.Utils.BlockchainAddressUtils
+  alias Sanbase.Clickhouse.Label
 
-  def incoming_transfers_summary(slug, address, from, to, opts) do
-    case Project.contract_info_infrastructure_by_slug(slug) do
-      {:ok, "ETH", _, _} ->
-        EthTransfers.incoming_transfers_summary(address, from, to, opts)
-
-      {:ok, contract, decimals, "ETH"} ->
-        Erc20Transfers.incoming_transfers_summary(address, contract, decimals, from, to, opts)
-
-      _ ->
-        {:error, "incoming_transfers_summary/5 is not supported for slug #{slug}"}
-    end
-  end
-
-  def outgoing_transfers_summary(slug, address, from, to, opts) do
-    case Project.contract_info_infrastructure_by_slug(slug) do
-      {:ok, "ETH", _, _} ->
-        EthTransfers.outgoing_transfers_summary(address, from, to, opts)
-
-      {:ok, contract, decimals, "ETH"} ->
-        Erc20Transfers.outgoing_transfers_summary(address, contract, decimals, from, to, opts)
-
-      _ ->
-        {:error, "outgoing_transfers_summary/5 is not supported for slug #{slug}"}
+  @doc "Add address labels and mark exchange addresses in `transfers`."
+  def enrich_with_labels(transfers, blockchain_or_slug, infrastructure \\ nil) do
+    with {:ok, transfers} <-
+           BlockchainAddressUtils.transform_address_to_map(transfers, infrastructure),
+         {:ok, transfers} <- Label.add_labels(blockchain_or_slug, transfers),
+         {:ok, transfers} <- Sanbase.MarkExchanges.mark_exchanges(transfers) do
+      {:ok, transfers}
     end
   end
 
@@ -38,30 +24,6 @@ defmodule Sanbase.Transfers do
           decimals,
           from,
           to
-        )
-    end
-  end
-
-  def blockchain_address_transaction_volume_over_time(
-        slug,
-        address_or_addresses,
-        from,
-        to,
-        interval
-      ) do
-    case Project.contract_info_infrastructure_by_slug(slug) do
-      {:ok, "ETH", _, _} ->
-        to_addresses_list(address_or_addresses)
-        |> EthTransfers.blockchain_address_transaction_volume_over_time(from, to, interval)
-
-      {:ok, contract, decimals, "ETH"} ->
-        to_addresses_list(address_or_addresses)
-        |> Erc20Transfers.blockchain_address_transaction_volume_over_time(
-          contract,
-          decimals,
-          from,
-          to,
-          interval
         )
     end
   end

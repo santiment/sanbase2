@@ -6,12 +6,54 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
 
   alias Sanbase.Accounts.User
 
-  alias Sanbase.StripeApi
-
   require Logger
 
-  def products_with_plans(_root, _args, _resolution) do
-    Plan.product_with_plans()
+  def products_with_plans(_root, _args, resolution) do
+    # Institutional and Enterprise are listed once the offering is on sale (staff
+    # see them earlier), the same gate `bundleCatalog` uses.
+    visible? = Sanbase.Billing.Plan.SaleControls.bundle_plans_visible?(current_user(resolution))
+
+    Plan.product_with_plans(include_new_offering: visible?)
+  end
+
+  def plan_api_call_limits(%Plan{} = plan, _args, _resolution) do
+    {:ok, Plan.api_call_limits(plan)}
+  end
+
+  @doc ~s"""
+  The `bundle` field of a subscription: its items and resolved entitlement, or
+  `nil` for any subscription that is not a bundle.
+
+  Reads only local rows - `subscription_items`, `bundle_prices` and the entitlement
+  stored on the subscription - so it never calls Stripe. A customer holds at most
+  one bundle subscription, so this is not a batching concern.
+  """
+  def bundle_subscription_details(%Subscription{} = subscription, _args, _resolution) do
+    subscription = Sanbase.Repo.preload(subscription, :plan)
+
+    case Plan.type(subscription.plan.name) do
+      :bundle -> {:ok, Sanbase.Billing.Plan.Bundle.subscription_details(subscription)}
+      _ -> {:ok, nil}
+    end
+  end
+
+  def bundle_catalog(_root, %{interval: interval}, resolution) do
+    user = current_user(resolution)
+
+    if Sanbase.Billing.Plan.SaleControls.bundle_plans_visible?(user) do
+      prices =
+        interval
+        |> to_string()
+        |> Sanbase.Billing.Plan.Bundle.Price.sellable()
+        # `interval` is a string column, and the field is a GraphQL enum. Absinthe
+        # serializes an enum from its internal value, so handing it the string
+        # raises rather than returning a catalog.
+        |> Enum.map(&%{&1 | interval: interval})
+
+      {:ok, prices}
+    else
+      {:error, "Bundle catalog is not available"}
+    end
   end
 
   def ppp_settings(_root, _args, _resolution) do
@@ -25,6 +67,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
     coupon = Map.get(args, :coupon)
 
     with {_, %Plan{is_deprecated: false} = plan} <- {:plan?, Plan.by_id(plan_id)},
+         :ok <- ensure_standard_subscribe_allowed(plan),
          true <- UserPromoCode.is_coupon_usable(coupon, plan),
          {:ok, subscription} <- route_subscription(current_user, plan, payment_instrument, coupon) do
       # If the coupon exists in the user_promo_codes table, times_redeemed
@@ -43,10 +86,99 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
     end
   end
 
+  def subscribe_bundle(_root, args, %{context: %{auth: %{current_user: current_user}}}) do
+    opts = [
+      packages: Map.fetch!(args, :packages),
+      api_calls_addon: Map.get(args, :api_calls_addon),
+      interval: to_string(Map.fetch!(args, :interval)),
+      card_token: Map.get(args, :card_token),
+      payment_method_id: Map.get(args, :payment_method_id),
+      coupon: Map.get(args, :coupon)
+    ]
+
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.subscribe(current_user, opts) do
+      {:ok, subscription} ->
+        if opts[:coupon], do: UserPromoCode.use_coupon(opts[:coupon])
+        {:ok, subscription}
+
+      result ->
+        handle_subscription_error_result(result, "Bundle subscription attempt failed", %{})
+    end
+  end
+
+  def add_bundle_item(_root, %{subscription_id: subscription_id, sku: sku}, %{
+        context: %{auth: %{current_user: current_user}}
+      }) do
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.add_item(current_user, subscription_id, sku) do
+      {:ok, subscription} ->
+        {:ok, subscription}
+
+      result ->
+        handle_subscription_error_result(result, "Add bundle item failed", %{
+          user_id: current_user.id,
+          subscription_id: subscription_id
+        })
+    end
+  end
+
+  def remove_bundle_item(_root, %{subscription_id: subscription_id, sku: sku}, %{
+        context: %{auth: %{current_user: current_user}}
+      }) do
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.remove_item(current_user, subscription_id, sku) do
+      {:ok, subscription} ->
+        {:ok, subscription}
+
+      result ->
+        handle_subscription_error_result(result, "Remove bundle item failed", %{
+          user_id: current_user.id,
+          subscription_id: subscription_id
+        })
+    end
+  end
+
+  def switch_bundle_interval(_root, %{subscription_id: subscription_id}, %{
+        context: %{auth: %{current_user: current_user}}
+      }) do
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.switch_interval(current_user, subscription_id) do
+      {:ok, subscription} ->
+        {:ok, subscription}
+
+      result ->
+        handle_subscription_error_result(result, "Switch bundle interval failed", %{
+          user_id: current_user.id,
+          subscription_id: subscription_id
+        })
+    end
+  end
+
+  def cancel_bundle_subscription(_root, %{subscription_id: subscription_id}, %{
+        context: %{auth: %{current_user: current_user}}
+      }) do
+    case Sanbase.Billing.Plan.Bundle.Lifecycle.cancel(current_user, subscription_id) do
+      {:ok, result} ->
+        {:ok, result}
+
+      result ->
+        handle_subscription_error_result(result, "Cancel bundle subscription failed", %{
+          user_id: current_user.id,
+          subscription_id: subscription_id
+        })
+    end
+  end
+
   def pay_now(_root, %{subscription_id: subscription_id}, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    Subscription.pay_now(current_user, subscription_id)
+    case Subscription.pay_now(current_user, subscription_id) do
+      {:ok, subscription} ->
+        {:ok, subscription}
+
+      result ->
+        handle_subscription_error_result(result, "Pay now failed", %{
+          user_id: current_user.id,
+          subscription_id: subscription_id
+        })
+    end
   end
 
   def route_subscription(current_user, plan, payment_instrument, coupon) do
@@ -72,6 +204,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
          {_, %Subscription{cancel_at_period_end: false}} <-
            {:not_cancelled?, subscription},
          {_, %Plan{is_deprecated: false} = new_plan} <- {:plan?, Plan.by_id(plan_id)},
+         :ok <- ensure_standard_subscribe_allowed(new_plan),
+         :ok <- ensure_new_offering_for_sale(current_user, new_plan),
+         :ok <- ensure_not_bundle_subscription(subscription),
          {:ok, subscription} <- Billing.update_subscription(subscription, new_plan) do
       {:ok, subscription}
     else
@@ -87,18 +222,15 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def get_subscription_with_payment_intent(_root, %{subscription_id: subscription_id}, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    user_id = current_user.id
+    case Billing.refresh_subscription_payment_intent(current_user, subscription_id) do
+      {:ok, _} = ok ->
+        ok
 
-    with {_, %Subscription{user_id: ^user_id} = subscription} <-
-           {:subscription?, Subscription.by_id(subscription_id)},
-         {:ok, stripe_subscription} <- StripeApi.retrieve_subscription(subscription.stripe_id) do
-      Subscription.sync_subscription_with_stripe(stripe_subscription, subscription)
-    else
       result ->
         handle_subscription_error_result(
           result,
           "Fetching latest payment intent failed",
-          %{user_id: user_id, subscription_id: subscription_id}
+          %{user_id: current_user.id, subscription_id: subscription_id}
         )
     end
   end
@@ -148,13 +280,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def payments(_root, _args, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    StripeApi.list_payments(current_user)
-    |> case do
-      {:ok, []} ->
-        {:ok, []}
-
+    case Billing.list_payments(current_user) do
       {:ok, payments} ->
-        {:ok, transform_payments(payments)}
+        {:ok, payments}
 
       {:error, reason} ->
         log_error("Listing payments failed", reason)
@@ -169,25 +297,16 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
 
     with :ok <- Sanbase.Accounts.CouponAttempt.check_attempt_limit(current_user, remote_ip),
          {:ok, _} <- Sanbase.Accounts.CouponAttempt.create(current_user, remote_ip),
-         {:ok,
-          %Stripe.Coupon{
-            valid: valid,
-            id: id,
-            name: name,
-            percent_off: percent_off,
-            amount_off: amount_off
-          }} <- Sanbase.StripeApi.retrieve_coupon(coupon) do
-      {:ok,
-       %{
-         is_valid: valid,
-         id: id,
-         name: name,
-         percent_off: percent_off,
-         amount_off: amount_off
-       }}
+         {:ok, coupon_data} <- Billing.retrieve_coupon(coupon) do
+      {:ok, coupon_data}
     else
       {:error, :too_many_attempts} ->
         {:error, "Too many coupon attempts. Please try again later."}
+
+      {:error, %Stripe.Error{message: message, extra: %{card_code: :resource_missing}} = reason} ->
+        Logger.error("Error checking coupon. Reason: #{inspect(reason)}")
+        report_missing_coupon(coupon)
+        {:error, message}
 
       {:error, %Stripe.Error{message: message} = reason} ->
         log_error("Error checking coupon", reason)
@@ -198,19 +317,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def upcoming_invoice(_root, %{subscription_id: subscription_id}, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    current_user_id = current_user.id
+    case Billing.upcoming_invoice(current_user, subscription_id) do
+      {:ok, invoice} ->
+        {:ok, invoice}
 
-    with %Subscription{user_id: ^current_user_id} = subscription <-
-           Subscription.by_id(subscription_id),
-         true <- subscription.status in [:active, :trialing, :past_due],
-         {:ok, %Stripe.Invoice{} = invoice} <- StripeApi.upcoming_invoice(subscription.stripe_id) do
-      {:ok,
-       %{
-         period_start: DateTime.from_unix!(invoice.period_start),
-         period_end: DateTime.from_unix!(invoice.period_end),
-         amount_due: invoice.total
-       }}
-    else
       {:error, %Stripe.Error{message: message} = reason} ->
         log_error("Error fetching upcoming invoice", reason)
         {:error, message}
@@ -223,20 +333,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def fetch_default_payment_instrument(_root, _args, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    with {:ok, customer} <- StripeApi.fetch_stripe_customer(current_user),
-         {:card?, card} when not is_nil(card) <- {:card?, choose_default_card(customer)} do
-      {:ok,
-       %{
-         last4: card.last4,
-         # dynamic_last4 might not be present
-         dynamic_last4: card[:dynamic_last4],
-         exp_year: card.exp_year,
-         exp_month: card.exp_month,
-         brand: card.brand,
-         funding: card.funding
-       }}
-    else
-      {:card?, nil} ->
+    case Billing.default_payment_instrument(current_user) do
+      {:ok, card} ->
+        {:ok, card}
+
+      {:error, :no_default_payment_instrument} ->
         {:error, "Customer has no default payment instrument"}
 
       {:error, %Stripe.Error{message: message} = reason} ->
@@ -303,42 +404,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
     end
   end
 
-  # Private functions
-
-  # default card can be either a card token or a payment method
-  # they are stored in different places in the customer object
-  defp choose_default_card(customer) do
-    cond do
-      # Check for default payment method first
-      is_map(customer.invoice_settings) and customer.invoice_settings.default_payment_method ->
-        pm_id = customer.invoice_settings.default_payment_method
-        {:ok, pm} = StripeApi.retrieve_payment_method(pm_id)
-        pm.card
-
-      # Fall back to default source if it exists and is a card
-      customer.default_source && is_struct(customer.default_source, Stripe.Card) ->
-        Map.from_struct(customer.default_source)
-
-      # Handle card source type
-      customer.default_source && is_map(customer.default_source) &&
-          Map.get(customer.default_source, :type) == "card" ->
-        get_in(customer.default_source, [:card]) || customer.default_source
-
-      true ->
-        nil
-    end
-  end
-
   def update_default_payment_instrument(_root, %{card_token: card_token}, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    if current_user.stripe_customer_id do
-      StripeApi.maybe_detach_payment_method(current_user.stripe_customer_id)
-    end
-
-    Billing.create_or_update_stripe_customer(current_user, card_token)
-    |> case do
-      {:ok, _} ->
+    case Billing.update_default_payment_instrument(current_user, card_token) do
+      {:ok, true} ->
         {:ok, true}
 
       {:error, %Stripe.Error{message: message} = reason} ->
@@ -353,8 +423,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def delete_default_payment_instrument(_root, _args, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    case StripeApi.delete_default_card(current_user) do
-      :ok ->
+    case Billing.delete_default_payment_instrument(current_user) do
+      {:ok, true} ->
         {:ok, true}
 
       {:error, %Stripe.Error{message: message} = reason} ->
@@ -369,9 +439,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   def create_stripe_setup_intent(_root, _args, %{
         context: %{auth: %{current_user: current_user}}
       }) do
-    case StripeApi.create_setup_intent(current_user) do
-      {:ok, setup_intent} ->
-        {:ok, %{client_secret: setup_intent.client_secret}}
+    case Billing.create_setup_intent(current_user) do
+      {:ok, payload} ->
+        {:ok, payload}
 
       {:error, %Stripe.Error{message: message} = reason} ->
         log_error("Create setup intent: user=#{inspect(current_user)}", reason)
@@ -409,12 +479,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   end
 
   def san_credit_balance(%User{} = user, _args, _resolution) do
-    with {:ok, customer} <- Sanbase.StripeApi.retrieve_customer(user),
-         true <- customer.balance < 0 do
-      {:ok, -(customer.balance / 100)}
-    else
-      _ -> {:ok, 0.00}
-    end
+    {:ok, Billing.san_credit_balance(user)}
   end
 
   def check_annual_discount_eligibility(_root, _args, %{
@@ -424,26 +489,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
   end
 
   # private functions
-  defp transform_payments(%Stripe.List{data: payments}) do
-    payments
-    |> Enum.map(fn
-      %Stripe.Charge{
-        status: status,
-        amount: amount,
-        created: created,
-        receipt_url: receipt_url,
-        description: description
-      } ->
-        %{
-          status: status,
-          amount: amount,
-          created_at: DateTime.from_unix!(created),
-          receipt_url: receipt_url,
-          description: description
-        }
-    end)
-  end
-
   defp handle_subscription_error_result(result, log_message, params) do
     case result do
       {:error, %Stripe.Error{message: message} = reason} ->
@@ -484,13 +529,135 @@ defmodule SanbaseWeb.Graphql.Resolvers.BillingResolver do
         log_error(log_message, reason)
         {:error, reason}
 
+      {:error, reason} when is_binary(reason) ->
+        log_error(log_message, reason)
+        {:error, reason}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        # Logged in full, reported generically. Changeset errors name database
+        # fields and validation internals, which is of no use to the caller and
+        # not ours to publish.
+        log_error(log_message, inspect(changeset.errors))
+        report_unexpected_error(log_message, "changeset", inspect(changeset.errors))
+        {:error, Subscription.generic_error_message()}
+
       {:error, reason} ->
         log_error(log_message, reason)
+        report_unexpected_error(log_message, "unexpected", inspect(reason))
         {:error, Subscription.generic_error_message()}
+    end
+  end
+
+  defp current_user(%{context: %{auth: %{current_user: user}}}), do: user
+  defp current_user(_), do: nil
+
+  # Bundle marker plans and custom plans are rejected here. `is_private` deliberately
+  # is not enforced: on production the current Sanbase tiers (`PRO`, `PRO_PLUS`,
+  # `MAX`) and `FREE` are all `is_private = true` and are bought through this
+  # mutation every day, whatever the field's name suggests. Turning it into a
+  # gate would stop those purchases.
+  #
+  # Custom plans (`CUSTOM` and `CUSTOM_*`) are never self-serve: they are set up by
+  # staff in Stripe and reach us through the webhook. The legacy `CUSTOM` plans cost
+  # $0 and give more access than Business Max, so subscribing to one, or switching an
+  # existing subscription onto one, handed out top-tier access for free.
+  defp ensure_standard_subscribe_allowed(%Plan{} = plan) do
+    cond do
+      Plan.type(plan.name) == :bundle ->
+        {:error, "Bundle plans must be purchased via subscribeBundle"}
+
+      custom_plan?(plan) ->
+        {:error, "Custom plans cannot be subscribed to directly. Please contact Santiment."}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp custom_plan?(%Plan{name: "CUSTOM"}), do: true
+  defp custom_plan?(%Plan{} = plan), do: Plan.type(plan.name) == :custom
+
+  # `updateSubscription` is a second route onto a plan, and it needs the sale switch
+  # as much as `subscribe` does. Without this, any customer holding a legacy SanAPI
+  # subscription could move themselves onto Institutional or Enterprise while the
+  # offering is still deactivated - `is_private` is not a purchase gate anywhere in
+  # the codebase (§15 Q14), so nothing else would stop them.
+  #
+  # Only the switch is checked, not the one-live-subscription rule: this path
+  # replaces the subscription it is called on, so it cannot create a second one.
+  defp ensure_new_offering_for_sale(%User{} = user, %Plan{name: "INSTITUTIONAL" <> _}) do
+    Sanbase.Billing.Plan.Bundle.Lifecycle.ensure_institutional_for_sale(user)
+  end
+
+  defp ensure_new_offering_for_sale(%User{} = user, %Plan{name: "ENTERPRISE" <> _}) do
+    Sanbase.Billing.Plan.Bundle.Lifecycle.ensure_enterprise_for_sale(user)
+  end
+
+  defp ensure_new_offering_for_sale(_user, _plan), do: :ok
+
+  defp ensure_not_bundle_subscription(%Subscription{} = subscription) do
+    subscription = Sanbase.Repo.preload(subscription, :plan)
+
+    if subscription.plan && Plan.type(subscription.plan.name) == :bundle do
+      {:error, "Bundle subscriptions cannot use upgrade/downgrade; use bundle item mutations"}
+    else
+      :ok
     end
   end
 
   defp log_error(log_message, reason) do
     Logger.error("#{log_message}. Reason: #{inspect(reason)}")
+    maybe_report_stripe_error(log_message, reason)
+  end
+
+  # Card declines and network failures are not ours to fix. Other Stripe errors
+  # mean a wrong request, key or permission, or a Stripe outage.
+  @expected_stripe_error_codes [:card_error, :rate_limit_error]
+  # Stripe answers so when a canceled subscription has no next invoice
+  @expected_stripe_card_codes [:invoice_upcoming_none]
+
+  defp maybe_report_stripe_error(log_message, %Stripe.Error{source: :stripe} = error) do
+    card_code = Map.get(error.extra || %{}, :card_code)
+
+    if error.code not in @expected_stripe_error_codes and
+         card_code not in @expected_stripe_card_codes do
+      operation = operation_name(log_message)
+
+      Sentry.capture_message("Stripe call failed: #{operation}",
+        level: :error,
+        fingerprint: ["billing_stripe_error", operation, to_string(error.code)],
+        tags: %{stripe_error_code: to_string(error.code), stripe_request_id: error.request_id},
+        extra: %{message: error.message, card_code: card_code && to_string(card_code)}
+      )
+    end
+
+    :ok
+  end
+
+  defp maybe_report_stripe_error(_log_message, _reason), do: :ok
+
+  defp report_unexpected_error(log_message, kind, reason) do
+    operation = operation_name(log_message)
+
+    Sentry.capture_message("Subscription mutation failed unexpectedly: #{operation}",
+      level: :error,
+      fingerprint: ["billing_mutation_error", operation, kind],
+      extra: %{reason: String.slice(reason, 0, 1000)}
+    )
+  end
+
+  # Some log messages carry the user after a colon: keep only the operation
+  defp operation_name(log_message) do
+    log_message |> String.split(":", parts: 2) |> hd() |> String.trim()
+  end
+
+  # One issue for all missing codes. The `coupon` tag shows which codes were tried
+  # and how often, such as a campaign code that was never created in Stripe.
+  defp report_missing_coupon(coupon) do
+    Sentry.capture_message("Coupon code not found in Stripe",
+      level: :warning,
+      fingerprint: ["stripe_coupon_missing"],
+      tags: %{coupon: coupon |> to_string() |> String.upcase() |> String.slice(0, 40)}
+    )
   end
 end

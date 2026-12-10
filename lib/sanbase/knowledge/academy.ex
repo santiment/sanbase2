@@ -5,27 +5,45 @@ defmodule Sanbase.Knowledge.Academy do
   Provides functionality for reentrant indexing, storing embeddings, and similarity search.
   """
 
-  alias Sanbase.Knowledge.{AcademyArticle, AcademyArticleChunk}
+  alias Sanbase.Knowledge.{AcademyArticle, AcademyArticleChunk, AcademyMarkdown}
   alias Sanbase.Repo
 
   import Ecto.Query
 
   require Logger
 
-  @chunk_size 2000
-  @chunk_overlap 200
   @embedding_size 1536
   @embedding_retry_attempts 3
   @embedding_retry_backoff_ms 2_000
   @github_repo_owner "santiment"
   @github_repo_name "academy"
+  # Version of the indexing pipeline. `maybe_use_cached/3` treats an article as unchanged
+  # only when both `content_sha` and `index_version` match - a SHA match alone would revive
+  # chunks/embeddings from a pipeline that has since changed.
+  #
+  # Bump it whenever anything affecting the derived data changes: chunk size/overlap,
+  # embedding model or dimensions, the chunking algorithm, heading/frontmatter/title
+  # extraction, or what is stored on `AcademyArticleChunk`. A bump forces a full reindex;
+  # the source SHA still skips the GitHub content fetch for articles whose markdown is
+  # unchanged *and* whose pipeline version matches.
+  #
+  # v2: `to_academy_url/1` strips the `ai-toolkit/` root section, fixing academy_url for
+  # ai-toolkit articles that 404'd. Their markdown is unchanged, so without the bump the
+  # SHA-cache would keep the stale URLs.
+  # v3: chunking moved to `Sanbase.Knowledge.AcademyMarkdown` - frontmatter/MDX/media markup
+  # stripped, section-based chunks with small sections merged, clean headings, and a
+  # `Title > Breadcrumb` header prepended to the embedded text.
+  # v4: the page intro chunk (before the first heading) gets the article title as its
+  # heading, and heading-only sections no longer end the previous chunk.
+  @index_version 4
 
   @excluded_paths MapSet.new([
-                    "docs/GUIDE.md",
                     "pull_request_template.md",
-                    "src/docs/changelog/index.md",
-                    "README.md"
+                    "src/docs/content/changelog/index.md"
                   ])
+
+  @excluded_path_prefixes ["scripts/", "static/"]
+  @excluded_basenames ["README.md", "GUIDE.md", "CONTRIBUTING.md", "CHANGELOG.md"]
 
   @type index_options :: [branch: String.t(), dry_run: boolean()]
   @type github_tree_entry :: %{
@@ -42,18 +60,23 @@ defmodule Sanbase.Knowledge.Academy do
   """
   @spec reindex_academy(index_options()) :: :ok | {:error, term()}
   def reindex_academy(opts \\ []) do
-    branch = Keyword.get(opts, :branch, "master")
+    branch = Keyword.get(opts, :branch, "production")
     dry_run? = Keyword.get(opts, :dry_run, false)
+    force? = Keyword.get(opts, :force, false)
     started_at = System.monotonic_time(:millisecond)
-    log_tags = if dry_run?, do: ["dry run"], else: []
+
+    log_tags =
+      []
+      |> then(&if(dry_run?, do: ["dry run" | &1], else: &1))
+      |> then(&if(force?, do: ["force" | &1], else: &1))
 
     log_info("Starting Academy reindex for branch #{branch}", log_tags)
 
     result =
       if dry_run? do
-        perform_dry_run(branch)
+        perform_dry_run(branch, force?)
       else
-        do_reindex(branch)
+        do_reindex(branch, force?)
       end
 
     log_reindex_result(result, started_at, log_tags)
@@ -87,15 +110,38 @@ defmodule Sanbase.Knowledge.Academy do
           title: article.title,
           url: article.academy_url,
           github_path: article.github_path,
-          heading: chunk.heading
+          heading: chunk.heading,
+          article_id: chunk.article_id,
+          chunk_index: chunk.chunk_index
         }
       )
-      |> Repo.all()
+      |> Sanbase.Repo.VectorQuery.all()
 
     {:ok, chunks}
   end
 
   def search_chunks(_query, _k), do: {:error, :invalid_arguments}
+
+  @doc "A non-stale Academy article with its full text, reassembled from its chunks."
+  @spec get_article_with_text(integer()) :: {:ok, map()} | {:error, :not_found}
+  def get_article_with_text(article_id) when is_integer(article_id) do
+    case Repo.get_by(AcademyArticle, id: article_id, is_stale: false) do
+      nil ->
+        {:error, :not_found}
+
+      article ->
+        text =
+          from(c in AcademyArticleChunk,
+            where: c.article_id == ^article.id and c.is_stale == false,
+            order_by: [asc: c.chunk_index],
+            select: c.content
+          )
+          |> Repo.all()
+          |> Sanbase.Knowledge.Unchunker.merge()
+
+        {:ok, %{id: article.id, title: article.title, url: article.academy_url, text: text}}
+    end
+  end
 
   @doc """
   Find the top `k` similar Academy articles
@@ -125,26 +171,37 @@ defmodule Sanbase.Knowledge.Academy do
         order_by: [desc: fragment("MAX(1 - (embedding <=> ?))", ^embedding)],
         limit: ^top_k
       )
-      |> Repo.all()
+      |> Sanbase.Repo.VectorQuery.all()
 
     {:ok, articles}
   end
 
   # Helper functions for reindex_academy
 
-  defp perform_dry_run(branch) do
+  defp perform_dry_run(branch, force?) do
     with {:ok, tree_entries} <- fetch_repo_markdown_list(branch),
-         {:ok, _articles} <- process_markdown_entries(tree_entries, branch, true) do
+         {:ok, _result} <- process_markdown_entries(tree_entries, branch, true, force?) do
       :ok
     end
   end
 
-  defp do_reindex(branch) do
+  defp do_reindex(branch, force?) do
     with {:ok, tree_entries} <- fetch_repo_markdown_list(branch),
-         {:ok, articles} <- process_markdown_entries(tree_entries, branch, false) do
+         {:ok, %{to_index: to_index, unchanged: unchanged}} <-
+           process_markdown_entries(tree_entries, branch, false, force?) do
       Repo.transaction(fn ->
+        # A manual reindex overlapping the daily job would otherwise interleave the
+        # stale/delete/insert steps. The loser rolls back and the index is untouched.
+        acquire_reindex_lock!()
+        # Changed articles are deleted and re-inserted below. Their generated questions
+        # are not derived from the reindex, so carry them over by github_path.
+        questions = saved_questions()
         mark_all_articles_stale()
-        finalize_indexing(articles)
+        clear_stale_for_unchanged(unchanged)
+        # Prune stale rows first, or their academy_url/github_path block the new inserts
+        # via the unique constraints.
+        delete_stale_records()
+        finalize_indexing(to_index, questions)
       end)
       |> case do
         {:ok, :ok} -> :ok
@@ -152,6 +209,92 @@ defmodule Sanbase.Knowledge.Academy do
       end
     end
   end
+
+  @reindex_lock_key 7_411_982_301
+
+  defp acquire_reindex_lock!() do
+    case Repo.query!("SELECT pg_try_advisory_xact_lock($1)", [@reindex_lock_key]) do
+      %{rows: [[true]]} -> :ok
+      _ -> Repo.rollback(:reindex_already_running)
+    end
+  end
+
+  @backup_tables ["academy_articles", "academy_article_chunks"]
+
+  @doc """
+  Copy the current index (`academy_articles` and `academy_article_chunks`,
+  embeddings included) into `<table>_backup_<suffix>` tables. Run it before a
+  reindex that changes chunking or embeddings, so `restore_index/1` can bring
+  the previous index back without re-embedding. `suffix` must match `[a-z0-9_]+`.
+  """
+  @spec backup_index(String.t()) :: :ok | {:error, term()}
+  def backup_index(suffix) do
+    with {:ok, suffix} <- validate_backup_suffix(suffix) do
+      Repo.transaction(fn ->
+        # Without the lock a reindex committing between the two copies would leave
+        # articles and chunks from different generations.
+        acquire_reindex_lock!()
+
+        @backup_tables
+        |> Enum.map(&"CREATE TABLE #{&1}_backup_#{suffix} AS TABLE #{&1}")
+        |> run_all_or_rollback()
+      end)
+      |> ok_or_error()
+    end
+  end
+
+  @doc """
+  Replace the live index with a backup made by `backup_index/1`, in one
+  transaction. Search keeps serving the current rows until it commits.
+  """
+  @spec restore_index(String.t()) :: :ok | {:error, term()}
+  def restore_index(suffix) do
+    with {:ok, suffix} <- validate_backup_suffix(suffix) do
+      Repo.transaction(fn ->
+        acquire_reindex_lock!()
+
+        run_all_or_rollback([
+          "DELETE FROM academy_article_chunks",
+          "DELETE FROM academy_articles",
+          "INSERT INTO academy_articles SELECT * FROM academy_articles_backup_#{suffix}",
+          "INSERT INTO academy_article_chunks SELECT * FROM academy_article_chunks_backup_#{suffix}"
+        ])
+      end)
+      |> ok_or_error()
+    end
+  end
+
+  @doc "Drop the backup tables made by `backup_index/1`."
+  @spec drop_index_backup(String.t()) :: :ok | {:error, term()}
+  def drop_index_backup(suffix) do
+    with {:ok, suffix} <- validate_backup_suffix(suffix) do
+      Enum.each(@backup_tables, fn table ->
+        Repo.query!("DROP TABLE IF EXISTS #{table}_backup_#{suffix}")
+      end)
+    end
+  end
+
+  # Runs inside a transaction. A failing statement (e.g. the backup table already
+  # exists) rolls back with the Postgres error instead of raising.
+  defp run_all_or_rollback(statements) do
+    Enum.each(statements, fn sql ->
+      case Repo.query(sql) do
+        {:ok, _} -> :ok
+        {:error, error} -> Repo.rollback(error)
+      end
+    end)
+  end
+
+  defp validate_backup_suffix(suffix) when is_binary(suffix) do
+    if Regex.match?(~r/\A[a-z0-9_]{1,40}\z/, suffix),
+      do: {:ok, suffix},
+      else: {:error, :invalid_backup_suffix}
+  end
+
+  defp validate_backup_suffix(_suffix), do: {:error, :invalid_backup_suffix}
+
+  defp ok_or_error({:ok, _}), do: :ok
+  defp ok_or_error({:error, reason}), do: {:error, reason}
 
   defp log_reindex_result(result, started_at, log_tags) do
     duration_sec = calculate_duration_seconds(started_at)
@@ -203,19 +346,31 @@ defmodule Sanbase.Knowledge.Academy do
     end
   end
 
-  defp process_markdown_entries(entries, branch, dry_run?) do
+  defp process_markdown_entries(entries, branch, dry_run?, force?) do
     total = length(entries)
+    init_acc = %{to_index: [], unchanged: []}
 
     result =
       entries
       |> Enum.with_index()
-      |> Enum.reduce_while({:ok, []}, fn {entry, index}, {:ok, acc} ->
-        with {:ok, article_attrs, chunks_attrs} <-
-               fetch_and_prepare_article(entry, branch, dry_run?) do
-          log_progress(index + 1, total, entry.path)
+      |> Enum.reduce_while({:ok, init_acc}, fn {entry, index}, {:ok, acc} ->
+        case fetch_and_prepare_article(entry, branch, dry_run?, force?) do
+          {:ok, article_attrs, chunks_attrs} ->
+            log_progress(index + 1, total, entry.path)
 
-          {:cont, {:ok, [%{article: article_attrs, chunks: chunks_attrs} | acc]}}
-        else
+            {:cont,
+             {:ok,
+              %{acc | to_index: [%{article: article_attrs, chunks: chunks_attrs} | acc.to_index]}}}
+
+          {:unchanged, article_id} ->
+            log_progress(
+              index + 1,
+              total,
+              "#{entry.path} (unchanged, sha+index_version match)"
+            )
+
+            {:cont, {:ok, %{acc | unchanged: [article_id | acc.unchanged]}}}
+
           {:ignore, _reason} ->
             {:cont, {:ok, acc}}
 
@@ -225,17 +380,46 @@ defmodule Sanbase.Knowledge.Academy do
       end)
 
     case result do
-      {:ok, articles} -> {:ok, Enum.reverse(articles)}
-      error -> error
+      {:ok, %{to_index: to_index, unchanged: unchanged}} ->
+        {:ok, %{to_index: Enum.reverse(to_index), unchanged: unchanged}}
+
+      error ->
+        error
     end
   end
 
-  defp fetch_and_prepare_article(entry, branch, dry_run?) do
+  defp fetch_and_prepare_article(entry, branch, dry_run?, force?) do
     path = entry.path
     repo_owner = Map.get(entry, :repo_owner, @github_repo_owner)
     repo_name = Map.get(entry, :repo_name, @github_repo_name)
     ref = Map.get(entry, :ref, branch)
+    github_path = Map.get(entry, :github_path, path)
+    incoming_sha = entry[:sha]
 
+    case maybe_use_cached(github_path, incoming_sha, dry_run?, force?) do
+      {:unchanged, article_id} ->
+        {:unchanged, article_id}
+
+      :no_cache ->
+        do_fetch_and_prepare_article(entry, path, ref, repo_owner, repo_name, dry_run?)
+    end
+  end
+
+  defp maybe_use_cached(_github_path, _sha, _dry_run?, true), do: :no_cache
+  defp maybe_use_cached(_github_path, nil, _dry_run?, _force?), do: :no_cache
+  defp maybe_use_cached(_github_path, _sha, true, _force?), do: :no_cache
+
+  defp maybe_use_cached(github_path, incoming_sha, false, false) do
+    case Repo.get_by(AcademyArticle, github_path: github_path) do
+      %AcademyArticle{content_sha: ^incoming_sha, index_version: @index_version, id: id} ->
+        {:unchanged, id}
+
+      _ ->
+        :no_cache
+    end
+  end
+
+  defp do_fetch_and_prepare_article(entry, path, ref, repo_owner, repo_name, dry_run?) do
     case fetch_file_contents(path, ref, repo_owner, repo_name) do
       {:ok, %{content: markdown, sha: fetched_sha}} ->
         content_sha =
@@ -243,23 +427,29 @@ defmodule Sanbase.Knowledge.Academy do
             fetched_sha ||
             :crypto.hash(:sha256, markdown) |> Base.encode16(case: :lower)
 
-        academy_url = Map.get(entry, :academy_url) || to_academy_url(path)
+        frontmatter = extract_frontmatter(markdown)
+
+        academy_url =
+          Map.get(entry, :academy_url) ||
+            frontmatter_slug_url(frontmatter) ||
+            to_academy_url(path)
+
         github_path = Map.get(entry, :github_path, path)
-        # Only the sanpy additional source has predefined title at the moment.
-        # All of the academy articles' titles will be extracted
-        title = Map.get(entry, :title)
+        # Only the sanpy source has a predefined title; academy titles are extracted.
+        title =
+          present_string(Map.get(entry, :title)) ||
+            present_string(Map.get(frontmatter, :title)) ||
+            extract_heading_title(markdown)
 
-        article_attrs =
-          %{
-            github_path: github_path,
-            academy_url: academy_url,
-            title: title || extract_title(markdown),
-            content_sha: content_sha,
-            is_stale: false
-          }
-          |> maybe_put_frontmatter_title(markdown)
+        article_attrs = %{
+          github_path: github_path,
+          academy_url: academy_url,
+          title: title,
+          content_sha: content_sha,
+          is_stale: false
+        }
 
-        case build_chunks(markdown, dry_run?) do
+        case build_chunks(markdown, title, dry_run?) do
           {:ok, chunks_attrs} ->
             {:ok, article_attrs, chunks_attrs}
 
@@ -302,26 +492,24 @@ defmodule Sanbase.Knowledge.Academy do
     end
   end
 
-  defp build_chunks(markdown, dry_run?) do
+  defp build_chunks(markdown, title, dry_run?) do
     markdown
-    |> chunk_markdown()
+    |> chunk_markdown(title)
     |> maybe_embed_chunks(dry_run?)
   end
 
-  defp chunk_markdown(markdown) do
-    chunk_opts = [chunk_size: @chunk_size, chunk_overlap: @chunk_overlap, format: :markdown]
-
+  defp chunk_markdown(markdown, title) do
     chunks =
       markdown
-      |> TextChunker.split(chunk_opts)
+      |> AcademyMarkdown.chunk()
       |> Enum.with_index()
       |> Enum.map(fn {chunk, index} ->
-        chunk_text = chunk.text |> String.trim()
-
         %{
           chunk_index: index,
-          heading: extract_heading(chunk_text),
-          content: chunk_text,
+          # The intro before the first heading belongs to the page itself.
+          heading: chunk.heading || title,
+          content: chunk.content,
+          embedding_text: AcademyMarkdown.embedding_text(title, chunk),
           is_stale: false
         }
       end)
@@ -329,8 +517,21 @@ defmodule Sanbase.Knowledge.Academy do
     {:ok, chunks}
   end
 
+  @doc """
+  Chunk `markdown` exactly as the indexer does, without embedding or writing
+  anything. Returns the chunks with their `heading` and the `embedding_text`
+  that would be sent to the embedder. Use it to preview chunking changes, e.g.
+  from a remote shell or against a local academy checkout.
+  """
+  @spec preview_chunks(String.t(), String.t() | nil) :: [map()]
+  def preview_chunks(markdown, title \\ nil) when is_binary(markdown) do
+    title = title || extract_heading_title(markdown)
+    {:ok, chunks} = chunk_markdown(markdown, title)
+    chunks
+  end
+
   defp maybe_embed_chunks({:ok, chunks}, true) do
-    {:ok, Enum.map(chunks, &Map.put(&1, :embedding, []))}
+    {:ok, Enum.map(chunks, &(&1 |> Map.delete(:embedding_text) |> Map.put(:embedding, [])))}
   end
 
   defp maybe_embed_chunks({:ok, chunks}, false) do
@@ -350,6 +551,10 @@ defmodule Sanbase.Knowledge.Academy do
     end
   end
 
+  # A page that is only markup (imports, images) cleans down to no chunks; the
+  # embeddings API rejects an empty input, and one such page would abort the reindex.
+  defp embed_chunks([]), do: {:ok, []}
+
   defp embed_chunks(chunks) do
     payload = Enum.map(chunks, &format_chunk_for_embedding/1)
 
@@ -357,7 +562,9 @@ defmodule Sanbase.Knowledge.Academy do
       {:ok, vectors} ->
         embedded_chunks =
           Enum.zip_with(chunks, vectors, fn chunk, embedding ->
-            Map.put(chunk, :embedding, embedding)
+            chunk
+            |> Map.delete(:embedding_text)
+            |> Map.put(:embedding, embedding)
           end)
 
         {:ok, embedded_chunks}
@@ -384,8 +591,6 @@ defmodule Sanbase.Knowledge.Academy do
     end
   end
 
-  defp handle_embedding_failure(_chunks, _attempts, error), do: {:error, error}
-
   defp retryable_embedding_error?(reason) when is_binary(reason) do
     downcased = String.downcase(reason)
 
@@ -402,16 +607,54 @@ defmodule Sanbase.Knowledge.Academy do
     trunc(:math.pow(2, multiplier - 1) * @embedding_retry_backoff_ms)
   end
 
-  defp finalize_indexing(articles) do
+  defp finalize_indexing(articles, questions) do
     Enum.each(articles, fn %{article: article_attrs, chunks: chunks_attrs} ->
-      upsert_article_with_chunks(article_attrs, chunks_attrs)
+      upsert_article_with_chunks(article_attrs, chunks_attrs, questions)
     end)
 
-    delete_stale_records()
     :ok
   end
 
-  defp upsert_article_with_chunks(article_attrs, chunks_attrs) do
+  defp saved_questions() do
+    from(a in AcademyArticle,
+      where: a.suggested_questions != ^[],
+      select: {a.github_path, {a.suggested_questions, a.questions_content_sha}}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  # `questions_content_sha` is kept as it was, so a changed article shows up as
+  # stale for `AcademyQuestions.generate(stale: true)`.
+  defp put_saved_questions(changeset, github_path, questions) do
+    case Map.get(questions, github_path) do
+      {suggested_questions, sha} ->
+        changeset
+        |> Ecto.Changeset.put_change(:suggested_questions, suggested_questions)
+        |> Ecto.Changeset.put_change(:questions_content_sha, sha)
+
+      nil ->
+        changeset
+    end
+  end
+
+  defp clear_stale_for_unchanged([]), do: :ok
+
+  defp clear_stale_for_unchanged(article_ids) when is_list(article_ids) do
+    Repo.update_all(
+      from(a in AcademyArticle, where: a.id in ^article_ids),
+      set: [is_stale: false]
+    )
+
+    Repo.update_all(
+      from(c in AcademyArticleChunk, where: c.article_id in ^article_ids),
+      set: [is_stale: false]
+    )
+
+    :ok
+  end
+
+  defp upsert_article_with_chunks(article_attrs, chunks_attrs, questions) do
     article =
       AcademyArticle
       |> Repo.get_by(github_path: article_attrs.github_path)
@@ -426,6 +669,8 @@ defmodule Sanbase.Knowledge.Academy do
     {:ok, article} =
       article
       |> AcademyArticle.changeset(article_attrs)
+      |> Ecto.Changeset.put_change(:index_version, @index_version)
+      |> put_saved_questions(article_attrs.github_path, questions)
       |> Repo.insert_or_update()
 
     Repo.delete_all(from(chunk in AcademyArticleChunk, where: chunk.article_id == ^article.id))
@@ -452,37 +697,44 @@ defmodule Sanbase.Knowledge.Academy do
     Repo.delete_all(from(article in AcademyArticle, where: article.is_stale))
   end
 
-  defp format_chunk_for_embedding(%{content: content}), do: content
+  defp format_chunk_for_embedding(%{embedding_text: text}), do: text
 
-  defp extract_title(markdown) do
-    case extract_frontmatter_title(markdown) do
-      {:ok, title} -> title
-      :error -> extract_heading_title(markdown)
-    end
-  end
-
-  defp maybe_put_frontmatter_title(attrs, markdown) do
-    case extract_frontmatter_title(markdown) do
-      {:ok, title} -> Map.put(attrs, :title, title)
-      :error -> attrs
-    end
-  end
-
-  defp extract_frontmatter_title(markdown) do
+  defp extract_frontmatter(markdown) do
     markdown
     |> String.trim_leading()
     |> case do
       "---" <> rest ->
         with [frontmatter | _] <- String.split(rest, "---\n", parts: 2),
-             {:ok, metadata} <- parse_frontmatter(frontmatter),
-             {:ok, title} <- fetch_required(metadata, :title) do
-          {:ok, title}
+             {:ok, metadata} <- parse_frontmatter(frontmatter) do
+          metadata
         else
-          _ -> :error
+          _ -> %{}
         end
 
       _ ->
-        :error
+        %{}
+    end
+  end
+
+  defp frontmatter_slug_url(frontmatter) do
+    case present_string(Map.get(frontmatter, :slug)) do
+      nil ->
+        nil
+
+      slug ->
+        case slug |> String.trim_leading("/") |> String.trim_trailing("/") do
+          "" -> nil
+          s -> "https://academy.santiment.net/#{s}/"
+        end
+    end
+  end
+
+  defp present_string(nil), do: nil
+
+  defp present_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
     end
   end
 
@@ -522,30 +774,29 @@ defmodule Sanbase.Knowledge.Academy do
   defp extract_heading_title(markdown) do
     regex = ~r/^(#|##)\s+(?<title>.+)$/m
 
-    case Regex.run(regex, markdown, capture: :all_but_first) do
-      [title | _] -> String.trim(title)
+    case Regex.named_captures(regex, AcademyMarkdown.clean(markdown)) do
+      %{"title" => title} -> AcademyMarkdown.clean_heading(title)
       _ -> "Untitled Academy Article"
     end
   end
 
-  defp extract_heading(chunk_text) do
-    chunk_text
-    |> String.split("\n")
-    |> Enum.find(&String.starts_with?(&1, "#"))
-    |> case do
-      nil -> nil
-      heading -> String.trim_leading(heading, "#") |> String.trim()
-    end
-  end
-
+  # The academy site strips the first path segment when it is a "root section"
+  # (`ROOT_SECTIONS` in the academy repo's src/config/navigation.ts). This list MUST stay in
+  # sync: a missing entry gives URLs with an extra leading segment that 404
+  # (/ai-toolkit/mcp-connector/ instead of /mcp-connector/).
   defp to_academy_url(path) do
     path
+    |> String.trim_leading("src/content/docs/")
     |> String.trim_leading("src/docs/")
+    |> String.trim_leading("getting-started/")
+    |> String.trim_leading("guides/")
+    |> String.trim_leading("resources/")
+    |> String.trim_leading("ai-toolkit/")
     |> String.trim_trailing("/index.mdx")
     |> String.trim_trailing("/index.md")
     |> String.replace_suffix(".md", "")
     |> String.replace_suffix(".mdx", "")
-    |> String.replace("/index", "")
+    |> String.replace(~r{/index(?=/|$)}, "")
     |> case do
       "" -> "https://academy.santiment.net/"
       sanitized -> "https://academy.santiment.net/#{sanitized}/"
@@ -620,7 +871,9 @@ defmodule Sanbase.Knowledge.Academy do
 
   defp fetch_additional_sources(branch) do
     additional_sources()
-    |> Enum.reject(fn source -> excluded_path?(Map.get(source, :path)) end)
+    |> Enum.reject(fn source ->
+      excluded_path?(Map.get(source, :path), exclude_basenames?: false)
+    end)
     |> Enum.map(fn source ->
       with {:ok, repo_owner} <- fetch_required(source, :repo_owner),
            {:ok, repo_name} <- fetch_required(source, :repo_name),
@@ -678,6 +931,14 @@ defmodule Sanbase.Knowledge.Academy do
     ]
   end
 
-  defp excluded_path?(nil), do: false
-  defp excluded_path?(path), do: MapSet.member?(@excluded_paths, path)
+  defp excluded_path?(path, opts \\ [])
+  defp excluded_path?(nil, _opts), do: false
+
+  defp excluded_path?(path, opts) do
+    exclude_basenames? = Keyword.get(opts, :exclude_basenames?, true)
+
+    MapSet.member?(@excluded_paths, path) or
+      Enum.any?(@excluded_path_prefixes, &String.starts_with?(path, &1)) or
+      (exclude_basenames? and Enum.member?(@excluded_basenames, Path.basename(path)))
+  end
 end

@@ -21,10 +21,6 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
     field(:name, non_null(:string))
   end
 
-  object :post_search do
-    field(:post, non_null(:post))
-  end
-
   object :post_image_data do
     field(:image_url, non_null(:string))
     field(:image_url_w400, :string)
@@ -42,7 +38,10 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
 
     field(:title, non_null(:sanitized_string_no_tags))
     field(:short_desc, :sanitized_html_subset_string)
-    field(:text, :sanitized_html_subset_string)
+
+    field :text, :sanitized_html_subset_string do
+      resolve(&InsightResolver.text/3)
+    end
 
     field :pulse_text, :sanitized_html_subset_string do
       resolve(&InsightResolver.pulse_text/3)

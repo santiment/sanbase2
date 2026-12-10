@@ -3,12 +3,30 @@ defmodule Sanbase.MCP.AuthPlug do
   Plug that enforces authentication for MCP endpoints.
   Supports both OAuth Bearer tokens and API key authentication.
   Rejects unauthenticated requests with 401 before they reach the MCP server.
+
+  The MCP handshake and surface introspection (`initialize`, `ping`, the
+  `notifications/initialized` notification and the `*/list` methods) are
+  allowed without credentials so MCP directory probes and anonymous clients
+  can discover the available tools, prompts and resources. No data is
+  reachable this way: `Sanbase.MCP.Server` rejects `tools/call` and
+  `prompts/get` when there is no `current_user`.
   """
   @behaviour Plug
 
   import Plug.Conn
 
   alias Boruta.Oauth.Authorization
+
+  @public_methods [
+    "initialize",
+    "notifications/initialized",
+    "ping",
+    "tools/list",
+    "prompts/list",
+    "resources/list",
+    "resources/templates/list",
+    "tasks/list"
+  ]
 
   @doc "Returns the given options unchanged."
   @spec init(opts :: term()) :: term()
@@ -21,15 +39,41 @@ defmodule Sanbase.MCP.AuthPlug do
   def call(conn, _opts) do
     case get_authorization_value(conn) do
       nil ->
-        reject(conn, "Authorization header required")
+        if public_request?(conn) do
+          conn
+        else
+          reject(conn, "Authorization header required")
+        end
 
       header_value ->
+        # Credentials that fail validation are rejected even for public
+        # methods, so clients with expired tokens get the 401 + www-authenticate
+        # that restarts their OAuth flow instead of silently degrading to
+        # an anonymous session.
         case try_oauth(header_value) || try_apikey(header_value) do
           {:ok, user} -> assign(conn, :current_user, user)
           nil -> reject(conn, "Invalid credentials")
         end
     end
   end
+
+  defp public_request?(%Plug.Conn{method: "POST", body_params: body_params}) do
+    case body_params do
+      %{"method" => method} ->
+        method in @public_methods
+
+      # JSON-RPC batch requests: Plug.Parsers wraps top-level arrays in "_json"
+      %{"_json" => requests} when is_list(requests) and requests != [] ->
+        Enum.all?(requests, fn request ->
+          is_map(request) and request["method"] in @public_methods
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp public_request?(_conn), do: false
 
   defp get_authorization_value(conn) do
     case get_req_header(conn, "authorization") do
@@ -43,8 +87,8 @@ defmodule Sanbase.MCP.AuthPlug do
       nil
     else
       with {:ok, oauth_token} <- Authorization.AccessToken.authorize(value: token),
-           {:ok, user} <-
-             Sanbase.Accounts.User.by_id(Sanbase.Math.to_integer(oauth_token.sub)) do
+           {:ok, user_id} <- parse_user_id(oauth_token.sub),
+           {:ok, user} <- Sanbase.Accounts.User.by_id(user_id) do
         {:ok, user}
       else
         _ -> nil
@@ -53,6 +97,17 @@ defmodule Sanbase.MCP.AuthPlug do
   end
 
   defp try_oauth(_), do: nil
+
+  # Tokens without a user (e.g. issued with client credentials) have no
+  # numeric sub and cannot authenticate a user.
+  defp parse_user_id(sub) when is_binary(sub) do
+    case Integer.parse(sub) do
+      {user_id, ""} -> {:ok, user_id}
+      _ -> :error
+    end
+  end
+
+  defp parse_user_id(_), do: :error
 
   defp try_apikey(header_value) do
     case extract_apikey(header_value) do
@@ -78,10 +133,15 @@ defmodule Sanbase.MCP.AuthPlug do
 
   defp reject(conn, description) do
     body = Jason.encode!(%{error: "unauthorized", error_description: description})
+    backend_url = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, :backend_url)
+    resource_metadata_url = "#{backend_url}/.well-known/oauth-protected-resource"
 
     conn
     |> put_resp_content_type("application/json")
-    |> put_resp_header("www-authenticate", "Bearer")
+    |> put_resp_header(
+      "www-authenticate",
+      ~s(Bearer resource_metadata="#{resource_metadata_url}")
+    )
     |> send_resp(401, body)
     |> halt()
   end
@@ -112,7 +172,7 @@ defmodule Sanbase.MCP.StreamableHTTPPlug do
   # When both JSON and SSE are advertised on POST, Anubis can choose SSE
   # response mode and keep the response stream open, causing client timeouts.
   # Force JSON responses for POST requests; SSE remains available via GET.
-  defp normalize_post_accept_header(%Plug.Conn{method: "POST"} = conn) do
+  def normalize_post_accept_header(%Plug.Conn{method: "POST"} = conn) do
     case get_req_header(conn, "accept") do
       [accept | _] ->
         if String.contains?(accept, "application/json") and
@@ -127,45 +187,5 @@ defmodule Sanbase.MCP.StreamableHTTPPlug do
     end
   end
 
-  defp normalize_post_accept_header(conn), do: conn
-end
-
-defmodule Sanbase.MCP.StreamableHTTPDevPlug do
-  @moduledoc "Wrapper plug to expose Sanbase.MCP.DevServer via forward"
-  @behaviour Plug
-
-  import Plug.Conn, only: [get_req_header: 2, put_req_header: 3]
-
-  @impl Plug
-  def init(opts), do: opts
-
-  @impl Plug
-  def call(conn, _opts) do
-    conn = normalize_post_accept_header(conn)
-
-    Anubis.Server.Transport.StreamableHTTP.Plug.call(
-      conn,
-      Anubis.Server.Transport.StreamableHTTP.Plug.init(
-        server: Sanbase.MCP.DevServer,
-        request_timeout: 150_000
-      )
-    )
-  end
-
-  defp normalize_post_accept_header(%Plug.Conn{method: "POST"} = conn) do
-    case get_req_header(conn, "accept") do
-      [accept | _] ->
-        if String.contains?(accept, "application/json") and
-             String.contains?(accept, "text/event-stream") do
-          put_req_header(conn, "accept", "application/json")
-        else
-          conn
-        end
-
-      _ ->
-        conn
-    end
-  end
-
-  defp normalize_post_accept_header(conn), do: conn
+  def normalize_post_accept_header(conn), do: conn
 end

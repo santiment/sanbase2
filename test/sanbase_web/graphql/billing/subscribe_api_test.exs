@@ -26,52 +26,59 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     end)
   end
 
-  setup_with_mocks([
-    {StripeApi, [:passthrough],
-     [create_product: fn _ -> StripeApiTestResponse.create_product_resp() end]},
-    {StripeApi, [:passthrough],
-     [create_plan: fn _ -> StripeApiTestResponse.create_plan_resp() end]},
-    {StripeApi, [:passthrough],
-     [
-       create_customer_with_card: fn _, _ ->
-         StripeApiTestResponse.create_or_update_customer_resp()
-       end
-     ]},
-    {StripeApi, [:passthrough],
-     [update_customer_card: fn _, _ -> StripeApiTestResponse.create_or_update_customer_resp() end]},
-    {StripeApi, [:passthrough],
-     [create_coupon: fn _ -> StripeApiTestResponse.create_coupon_resp() end]},
-    {StripeApi, [:passthrough],
-     [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]},
-    {StripeApi, [:passthrough],
-     [retrieve_coupon: fn _ -> {:ok, %Stripe.Coupon{id: @coupon_code}} end]},
-    {StripeApi, [:passthrough], [delete_default_card: fn _ -> :ok end]},
-    {Sanbase.StripeApi, [:passthrough],
-     [
-       upgrade_downgrade: fn _, _ ->
-         StripeApiTestResponse.update_subscription_resp()
-       end
-     ]},
-    {Sanbase.StripeApi, [:passthrough],
-     [
-       update_subscription: fn _, _ ->
-         StripeApiTestResponse.update_subscription_resp()
-       end
-     ]},
-    {Sanbase.StripeApi, [:passthrough],
-     [
-       cancel_subscription_at_period_end: fn _ ->
-         StripeApiTestResponse.update_subscription_resp()
-       end
-     ]},
-    {Sanbase.StripeApi, [:passthrough],
-     [cancel_subscription_immediately: fn _ -> {:ok, %{}} end]},
-    {Sanbase.Messaging.Discord, [:passthrough],
-     [
-       send_notification: fn _, _, _ -> :ok end
-     ]},
-    {Sanbase.TemplateMailer, [:passthrough], send: fn _, _, _ -> {:ok, %{"status" => "sent"}} end}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [create_product: fn _ -> StripeApiTestResponse.create_product_resp() end]},
+      {StripeApi, [:passthrough],
+       [create_plan: fn _ -> StripeApiTestResponse.create_plan_resp() end]},
+      {StripeApi, [:passthrough],
+       [
+         create_customer_with_card: fn _, _ ->
+           StripeApiTestResponse.create_or_update_customer_resp()
+         end
+       ]},
+      {StripeApi, [:passthrough],
+       [
+         update_customer_card: fn _, _ ->
+           StripeApiTestResponse.create_or_update_customer_resp()
+         end
+       ]},
+      {StripeApi, [:passthrough],
+       [create_coupon: fn _ -> StripeApiTestResponse.create_coupon_resp() end]},
+      {StripeApi, [:passthrough],
+       [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]},
+      {StripeApi, [:passthrough],
+       [retrieve_coupon: fn _ -> {:ok, %Stripe.Coupon{id: @coupon_code}} end]},
+      {StripeApi, [:passthrough], [delete_default_card: fn _ -> :ok end]},
+      {Sanbase.StripeApi, [:passthrough],
+       [
+         upgrade_downgrade: fn _, _ ->
+           StripeApiTestResponse.update_subscription_resp()
+         end
+       ]},
+      {Sanbase.StripeApi, [:passthrough],
+       [
+         update_subscription: fn _, _ ->
+           StripeApiTestResponse.update_subscription_resp()
+         end
+       ]},
+      {Sanbase.StripeApi, [:passthrough],
+       [
+         cancel_subscription_at_period_end: fn _ ->
+           StripeApiTestResponse.update_subscription_resp()
+         end
+       ]},
+      {Sanbase.StripeApi, [:passthrough],
+       [cancel_subscription_immediately: fn _ -> {:ok, %{}} end]},
+      {Sanbase.Messaging.Discord, [:passthrough],
+       [
+         send_notification: fn _, _, _ -> :ok end
+       ]},
+      {Sanbase.TemplateMailer, [:passthrough],
+       send: fn _, _, _ -> {:ok, %{"status" => "sent"}} end}
+    ])
+
     # Needs to be staked to apply the discount
     user = insert(:staked_user, email: "test@example.com")
     conn = setup_jwt_auth(build_conn(), user)
@@ -80,24 +87,57 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
   end
 
   test "check coupon", context do
-    with_mock StripeApi, [:passthrough],
-      retrieve_coupon: fn _ ->
-        {:ok,
-         %Stripe.Coupon{
-           id: @coupon_code,
-           name: "alabala",
-           valid: true,
-           percent_off: 50,
-           amount_off: nil
-         }}
-      end do
-      query = check_coupon(@coupon_code)
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         retrieve_coupon: fn _ ->
+           {:ok,
+            %Stripe.Coupon{
+              id: @coupon_code,
+              name: "alabala",
+              valid: true,
+              percent_off: 50,
+              amount_off: nil
+            }}
+         end
+       ]}
+    ])
 
-      coupon = execute_query(context.conn, query, "getCoupon")
+    query = check_coupon(@coupon_code)
 
-      assert coupon["percentOff"] == 50
-      assert coupon["isValid"]
-    end
+    coupon = execute_query(context.conn, query, "getCoupon")
+
+    assert coupon["percentOff"] == 50
+    assert coupon["isValid"]
+  end
+
+  test "a coupon missing in Stripe is reported, with the code as a tag", context do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         retrieve_coupon: fn coupon ->
+           {:error,
+            %Stripe.Error{
+              source: :stripe,
+              code: :invalid_request_error,
+              message: "No such coupon: '#{coupon}'",
+              extra: %{card_code: :resource_missing, http_status: 404}
+            }}
+         end
+       ]},
+      {Sentry, [], [capture_message: fn _, _ -> {:ok, ""} end]}
+    ])
+
+    capture_log(fn ->
+      error_msg = execute_mutation_with_error(context.conn, check_coupon("spring26"))
+      assert error_msg =~ "No such coupon"
+    end)
+
+    assert [["Coupon code not found in Stripe", opts]] =
+             Sanbase.MimicHelpers.calls(Sentry, :capture_message, 2)
+
+    assert opts[:fingerprint] == ["stripe_coupon_missing"]
+    assert opts[:tags] == %{coupon: "SPRING26"}
   end
 
   test "check coupon returns error on too many attempts", context do
@@ -138,6 +178,73 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
 
     assert result["name"] == "Sanapi by Santiment"
     assert length(result["plans"]) == 11
+
+    limits_by_name =
+      Map.new(result["plans"], fn plan -> {plan["name"], plan["apiCallLimits"]} end)
+
+    assert limits_by_name["FREE"] == %{"month" => 1000, "hour" => 500, "minute" => 100}
+    assert limits_by_name["PRO"] == %{"month" => 600_000, "hour" => 30_000, "minute" => 600}
+
+    # ESSENTIAL is metered as BASIC
+    assert limits_by_name["ESSENTIAL"] == %{"month" => 300_000, "hour" => 20_000, "minute" => 300}
+
+    # the CUSTOM rung publishes no numbers - each contract sets its own
+    assert limits_by_name["CUSTOM"] == nil
+
+    assert Enum.all?(result["plans"], fn plan ->
+             plan["product"] == %{"id" => result["id"], "name" => result["name"]}
+           end)
+  end
+
+  describe "#productsWithPlans and the new offering" do
+    setup context do
+      Sanbase.Repo.query!("ALTER SEQUENCE plans_id_seq RESTART WITH 9950")
+
+      institutional =
+        insert(:plan_pro,
+          id: 9951,
+          name: "INSTITUTIONAL",
+          product_id: context.product_api.id,
+          interval: "month",
+          amount: 79_900,
+          is_private: true,
+          is_deprecated: false,
+          stripe_id: "plan_institutional_" <> Ecto.UUID.generate()
+        )
+
+      %{institutional: institutional}
+    end
+
+    test "hides Institutional while the offering is off sale", context do
+      names = listed_plan_names(context.conn)
+
+      refute "INSTITUTIONAL" in names
+    end
+
+    test "lists Institutional with its id for a team member before go-live", context do
+      role(:san_team)
+
+      {:ok, _} =
+        Sanbase.Accounts.UserRole.create(
+          context.user.id,
+          Sanbase.Accounts.Role.san_team_role_id()
+        )
+
+      plans =
+        context.conn
+        |> execute_query(products_with_plans_query(), "productsWithPlans")
+        |> Enum.flat_map(& &1["plans"])
+
+      institutional = Enum.find(plans, &(&1["name"] == "INSTITUTIONAL"))
+      assert institutional["id"] == to_string(context.institutional.id)
+    end
+
+    test "lists Institutional for everyone once the offering is activated", _context do
+      role(:san_team)
+      {:ok, _} = Sanbase.Billing.Plan.SaleControls.activate_bundle_plans()
+
+      assert "INSTITUTIONAL" in listed_plan_names(build_conn())
+    end
   end
 
   describe "#currentUser[subscriptions]" do
@@ -192,6 +299,45 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       assert updated_settings.is_subscribed_metric_updates
     end
 
+    test "the first subscription does not override an explicit opt-out from metric updates",
+         context do
+      {:ok, _} =
+        Sanbase.Accounts.UserSettings.update_settings(context.user, %{
+          is_subscribed_metric_updates: true
+        })
+
+      {:ok, _} =
+        Sanbase.Accounts.UserSettings.update_settings(context.user, %{
+          is_subscribed_metric_updates: false
+        })
+
+      query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
+      execute_mutation(context.conn, query, "subscribe")
+
+      Sanbase.EventBus.drain_topics(Sanbase.EventBus.BillingEventSubscriber.topics(), 10_000)
+
+      updated_settings = Sanbase.Accounts.UserSettings.settings_for(context.user, force: true)
+      refute updated_settings.is_subscribed_metric_updates
+      assert updated_settings.metric_updates_opted_out_at
+    end
+
+    test "a later subscription does not override an opt-out from metric updates", context do
+      insert(:subscription_essential, user: context.user, status: "canceled")
+
+      insert(:user_settings,
+        user: context.user,
+        settings: %{is_subscribed_metric_updates: false}
+      )
+
+      query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
+      execute_mutation(context.conn, query, "subscribe")
+
+      Sanbase.EventBus.drain_topics(Sanbase.EventBus.BillingEventSubscriber.topics(), 10_000)
+
+      updated_settings = Sanbase.Accounts.UserSettings.settings_for(context.user, force: true)
+      refute updated_settings.is_subscribed_metric_updates
+    end
+
     test "annual subscription gets discounted", context do
       context.user |> User.changeset(%{stripe_customer_id: "alabala"}) |> Sanbase.Repo.update!()
 
@@ -219,22 +365,26 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
 
     test "when creating customer in Stripe fails - logs the error and returns generic error",
          context do
-      with_mock StripeApi, [:passthrough],
-        create_customer_with_card: fn _, _ ->
-          {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
-        end do
-        query = subscribe_mutation(context.plans.plan_essential.id)
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [:passthrough],
+         [
+           create_customer_with_card: fn _, _ ->
+             {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
+           end
+         ]}
+      ])
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      query = subscribe_mutation(context.plans.plan_essential.id)
 
-                 assert error_msg =~ "test error"
-               end) =~ "test error"
-      end
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "test error"
+             end) =~ "test error"
     end
 
     test "when creating coupon fails - logs the error and returns generic error", context do
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            create_customer_with_card: fn _, _ ->
@@ -247,20 +397,20 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
              {:error, %Stripe.Error{message: "invalid coupon", source: "ala", code: "bala"}}
            end
          ]}
-      ]) do
-        query = subscribe_mutation(context.plans.plan_essential.id)
+      ])
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      query = subscribe_mutation(context.plans.plan_essential.id)
 
-                 assert error_msg =~ "invalid coupon"
-               end) =~ "invalid coupon"
-      end
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "invalid coupon"
+             end) =~ "invalid coupon"
     end
 
     test "when creating subscription in Stripe fails - logs the error and returns generic error",
          context do
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            create_customer_with_card: fn _, _ ->
@@ -275,22 +425,22 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
              {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
            end
          ]}
-      ]) do
-        query = subscribe_mutation(context.plans.plan_essential.id)
+      ])
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      query = subscribe_mutation(context.plans.plan_essential.id)
 
-                 assert error_msg =~ "test error"
-               end) =~ "test error"
-      end
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "test error"
+             end) =~ "test error"
     end
 
     test "subscribe with coupon works", context do
       query = subscribe_with_coupon_mutation(context.plans.plan_essential.id, @coupon_code)
       response = execute_mutation(context.conn, query, "subscribe")
 
-      assert_called(StripeApi.retrieve_coupon(@coupon_code))
+      assert Sanbase.MimicHelpers.called?(StripeApi, :retrieve_coupon, [@coupon_code])
       assert response["status"] == "ACTIVE"
       assert response["plan"]["name"] == context.plans.plan_essential.name
     end
@@ -299,7 +449,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
       response = execute_mutation(context.conn, query, "subscribe")
 
-      assert_called(StripeApi.create_subscription(%{trial_end: :_}))
+      assert Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
       assert response["plan"]["name"] == context.plans.plan_pro_sanbase.name
     end
 
@@ -309,7 +459,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
 
       # The existing assert_called for PRO plan checks for trial_end being set
       # For MAX plan, we verify trial_end is NOT called in the subscription
-      refute called(StripeApi.create_subscription(%{trial_end: :_}))
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
       assert response["plan"]["name"] == context.plans.plan_max_sanbase.name
     end
 
@@ -318,7 +468,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       response = execute_mutation(context.conn, query, "subscribe")
 
       # Only PRO plans get trials, PRO_PLUS should not
-      refute called(StripeApi.create_subscription(%{trial_end: :_}))
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
       assert response["plan"]["name"] == context.plans.plan_pro_plus_sanbase.name
     end
 
@@ -327,6 +477,30 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       response = execute_mutation(context.conn, query, "subscribe")
 
       assert response["plan"]["name"] == context.plans.plan_pro.name
+    end
+
+    test "cannot subscribe to a custom plan", context do
+      bespoke =
+        insert(:plan_custom, id: 1_500, name: "CUSTOM_ACME", product: context.plans.product_api)
+
+      for plan <- [context.plans.plan_custom, bespoke] do
+        query = subscribe_mutation(plan.id)
+
+        capture_log(fn ->
+          assert execute_mutation_with_error(context.conn, query) =~
+                   "Custom plans cannot be subscribed to directly"
+        end)
+      end
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+    end
+
+    test "subscribe to SanAPI BUSINESS_MAX plan doesn't give free trial", context do
+      query = subscribe_mutation(context.plans.plan_business_max_monthly.id)
+      execute_mutation(context.conn, query, "subscribe")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
     end
 
     test "subscribe when already subscribed to this plan", context do
@@ -349,6 +523,24 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       assert response["plan"]["name"] == context.plans.plan_pro.name
     end
 
+    test "cannot move a subscription onto a custom plan", context do
+      subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
+
+      bespoke =
+        insert(:plan_custom, id: 1_501, name: "CUSTOM_ACME", product: context.plans.product_api)
+
+      for plan <- [context.plans.plan_custom, bespoke] do
+        query = update_subscription_mutation(subscription.id, plan.id)
+
+        capture_log(fn ->
+          assert execute_mutation_with_error(context.conn, query) =~
+                   "Custom plans cannot be subscribed to directly"
+        end)
+      end
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
     test "returns error if subscription is scheduled for cancellation", context do
       subscription =
         insert(:subscription_essential,
@@ -366,6 +558,27 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
                assert error_msg =~
                         "Subscription is scheduled for cancellation at the end of the paid period"
              end) =~ "Subscription is scheduled for cancellation at the end of the paid period"
+    end
+
+    for status <- [:incomplete, :incomplete_expired, :canceled, :unpaid] do
+      test "returns error if subscription status is #{status}", context do
+        subscription =
+          insert(:subscription_essential,
+            user: context.user,
+            stripe_id: "stripe_id",
+            status: unquote(status)
+          )
+
+        query = update_subscription_mutation(subscription.id, context.plans.plan_pro.id)
+
+        error = "Cannot upgrade or downgrade a subscription with status #{unquote(status)}"
+
+        assert capture_log(fn ->
+                 assert execute_mutation_with_error(context.conn, query) == error
+               end) =~ error
+
+        refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      end
     end
 
     test "when not existing plan provided - returns proper error", context do
@@ -406,35 +619,205 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     end
 
     test "when retrieving subscription from Stripe fails - returns generic error", context do
-      with_mock StripeApi, [],
-        upgrade_downgrade: fn _, _ ->
-          {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
-        end do
-        subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
-        query = update_subscription_mutation(subscription.id, context.plans.plan_pro.id)
+      Sanbase.MimicHelpers.stub_mocks([
+        {StripeApi, [],
+         [
+           upgrade_downgrade: fn _, _ ->
+             {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
+           end
+         ]}
+      ])
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
+      query = update_subscription_mutation(subscription.id, context.plans.plan_pro.id)
 
-                 assert error_msg =~ "test error"
-               end) =~ "test error"
-      end
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "test error"
+             end) =~ "test error"
     end
 
     test "when updating subscription in Stripe fails - returns generic error", context do
-      with_mock Sanbase.StripeApi, [],
-        upgrade_downgrade: fn _, _ ->
-          {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
-        end do
-        subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
-        query = update_subscription_mutation(subscription.id, context.plans.plan_pro.id)
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.StripeApi, [],
+         [
+           upgrade_downgrade: fn _, _ ->
+             {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
+           end
+         ]}
+      ])
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
+      query = update_subscription_mutation(subscription.id, context.plans.plan_pro.id)
 
-                 assert error_msg =~ "test error"
-               end) =~ "test error"
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "test error"
+             end) =~ "test error"
+    end
+
+    test "a trialing Sanbase PRO subscription cannot be moved up", context do
+      subscription = insert_trialing(:subscription_pro_sanbase, context.user)
+
+      for plan <- [context.plans.plan_pro_plus_sanbase, context.plans.plan_max_sanbase] do
+        assert_trial_plan_change_refused(context.conn, subscription, plan)
       end
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a trialing subscription can be downgraded, keeping the trial and charging nothing",
+         context do
+      subscription = insert_trialing(:subscription_pro_sanbase, context.user)
+      basic = context.plans.plan_basic_sanbase
+
+      query = update_subscription_mutation(subscription.id, basic.id)
+      execute_mutation(context.conn, query, "updateSubscription")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: basic.id}])
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :update_subscription, [
+               :_,
+               %{trial_end: "now"}
+             ])
+    end
+
+    test "a trialing subscription on a plan that is never trialled can change interval",
+         context do
+      # A Business trial is given by hand and can be on any Business plan.
+      subscription = insert_trialing(:subscription_business_max_monthly, context.user)
+      yearly = context.plans.plan_business_max_yearly
+
+      query = update_subscription_mutation(subscription.id, yearly.id)
+      execute_mutation(context.conn, query, "updateSubscription")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :update_subscription, [
+               :_,
+               %{trial_end: "now"}
+             ])
+    end
+
+    test "a trialing BUSINESS_MAX subscription can be downgraded to BUSINESS_PRO", context do
+      subscription = insert_trialing(:subscription_business_max_monthly, context.user)
+
+      for plan <- [
+            context.plans.plan_business_pro_monthly,
+            context.plans.plan_business_pro_yearly
+          ] do
+        query = update_subscription_mutation(subscription.id, plan.id)
+        execute_mutation(context.conn, query, "updateSubscription")
+
+        assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: plan.id}])
+      end
+    end
+
+    test "a trialing SanAPI PRO subscription cannot be moved to Business", context do
+      subscription = insert_trialing(:subscription_pro, context.user)
+
+      for plan <- [
+            context.plans.plan_business_pro_monthly,
+            context.plans.plan_business_max_monthly
+          ] do
+        assert_trial_plan_change_refused(context.conn, subscription, plan)
+      end
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a trialing BUSINESS_PRO subscription cannot be moved up to BUSINESS_MAX", context do
+      subscription = insert_trialing(:subscription_business_pro_monthly, context.user)
+
+      assert_trial_plan_change_refused(
+        context.conn,
+        subscription,
+        context.plans.plan_business_max_monthly
+      )
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a subscription whose status is stale but whose trial has not ended is still guarded",
+         context do
+      subscription =
+        insert(:subscription_pro_sanbase,
+          user: context.user,
+          stripe_id: "stripe_id",
+          status: :active,
+          trial_end: DateTime.utc_now() |> DateTime.add(3, :day) |> DateTime.truncate(:second)
+        )
+
+      assert_trial_plan_change_refused(context.conn, subscription, context.plans.plan_max_sanbase)
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a trialing subscription can move between trialled plans", context do
+      subscription = insert_trialing(:subscription_pro_sanbase, context.user)
+      yearly = context.plans.plan_pro_sanbase_yearly
+
+      query = update_subscription_mutation(subscription.id, yearly.id)
+      execute_mutation(context.conn, query, "updateSubscription")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+    end
+
+    test "a subscription whose trial has ended can change interval", context do
+      subscription =
+        insert(:subscription_pro_sanbase,
+          user: context.user,
+          stripe_id: "stripe_id",
+          status: :active,
+          trial_end: DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.truncate(:second)
+        )
+
+      yearly = context.plans.plan_pro_sanbase_yearly
+      query = update_subscription_mutation(subscription.id, yearly.id)
+
+      execute_mutation(context.conn, query, "updateSubscription")
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+    end
+
+    test "a non-trialing Sanbase PRO subscription can be upgraded to MAX", context do
+      subscription =
+        insert(:subscription_pro_sanbase,
+          user: context.user,
+          stripe_id: "stripe_id",
+          status: :active,
+          trial_end: DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.truncate(:second)
+        )
+
+      query = update_subscription_mutation(subscription.id, context.plans.plan_max_sanbase.id)
+
+      execute_mutation(context.conn, query, "updateSubscription")
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+    end
+
+    test "a subscription cannot be moved to another product's plan", context do
+      # Otherwise the user is left with no Sanbase subscription and becomes eligible
+      # for the Sanbase PRO trial again.
+      subscription =
+        insert(:subscription_pro_sanbase,
+          user: context.user,
+          stripe_id: "stripe_id",
+          status: :active
+        )
+
+      query = update_subscription_mutation(subscription.id, context.plans.plan_pro.id)
+
+      assert capture_log(fn ->
+               assert execute_mutation_with_error(context.conn, query) =~
+                        "as it is a different product"
+             end) =~ "as it is a different product"
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+
+      reloaded = Sanbase.Repo.reload!(subscription) |> Sanbase.Repo.preload(:plan)
+      assert reloaded.plan_id == subscription.plan_id
+      assert reloaded.plan.product_id == Sanbase.Billing.Product.product_sanbase()
     end
   end
 
@@ -452,32 +835,27 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       self = self()
       ref = make_ref()
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Messaging.Discord,
-        :send_notification,
-        fn _, _, payload ->
-          send(self, {ref, payload})
-          :ok
-        end
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        query = cancel_subscription_at_period_end_mutation(subscription.id)
-        response = execute_mutation(context.conn, query, "cancelSubscription")
-
-        assert response["isScheduledForCancellation"]
-
-        assert response["scheduledForCancellationAt"] == DateTime.to_iso8601(period_end)
-
-        assert_receive({^ref, msg}, 1000)
-
-        # The subscription lastest a few seconds and it has 2 days, 23 hours left,
-        # so this is rounded to just 2 days. The messages are an approxiamation
-        # and does not change the behaviour in any way
-        assert msg =~ "New cancellation scheduled for `#{period_end}`"
-        assert msg =~ "Subscription status before cancellation: `active`"
-        assert msg =~ "Subscription time left: 2 days"
-        assert msg =~ "Subscription lasted: 0 days"
+      Mimic.stub(Sanbase.Messaging.Discord, :send_notification, fn _, _, payload ->
+        send(self, {ref, payload})
+        :ok
       end)
+
+      query = cancel_subscription_at_period_end_mutation(subscription.id)
+      response = execute_mutation(context.conn, query, "cancelSubscription")
+
+      assert response["isScheduledForCancellation"]
+
+      assert response["scheduledForCancellationAt"] == DateTime.to_iso8601(period_end)
+
+      assert_receive({^ref, msg}, 1000)
+
+      # The subscription lastest a few seconds and it has 2 days, 23 hours left,
+      # so this is rounded to just 2 days. The messages are an approxiamation
+      # and does not change the behaviour in any way
+      assert msg =~ "New cancellation scheduled for `#{period_end}`"
+      assert msg =~ "Subscription status before cancellation: `active`"
+      assert msg =~ "Subscription time left: 2 days"
+      assert msg =~ "Subscription lasted: 0 days"
     end
 
     test "returns error if subscription is scheduled for cancellation", context do
@@ -525,23 +903,23 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     end
 
     test "when updating subscription in Stripe fails - returns generic error", context do
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            cancel_subscription_at_period_end: fn _ ->
              {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
            end
          ]}
-      ]) do
-        subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
-        query = cancel_subscription_at_period_end_mutation(subscription.id)
+      ])
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      subscription = insert(:subscription_essential, user: context.user, stripe_id: "stripe_id")
+      query = cancel_subscription_at_period_end_mutation(subscription.id)
 
-                 assert error_msg =~ "test error"
-               end) =~ "test error"
-      end
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "test error"
+             end) =~ "test error"
     end
   end
 
@@ -632,30 +1010,30 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     end
 
     test "when updating subscription in Stripe fails - returns generic error", context do
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [:passthrough],
          [
            update_subscription: fn _, _ ->
              {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
            end
          ]}
-      ]) do
-        subscription =
-          insert(:subscription_essential,
-            user: context.user,
-            stripe_id: "stripe_id",
-            cancel_at_period_end: true,
-            current_period_end: Timex.shift(Timex.now(), days: 10)
-          )
+      ])
 
-        query = renew_cancelled_subscription_mutation(subscription.id)
+      subscription =
+        insert(:subscription_essential,
+          user: context.user,
+          stripe_id: "stripe_id",
+          cancel_at_period_end: true,
+          current_period_end: Timex.shift(Timex.now(), days: 10)
+        )
 
-        assert capture_log(fn ->
-                 error_msg = execute_mutation_with_error(context.conn, query)
+      query = renew_cancelled_subscription_mutation(subscription.id)
 
-                 assert error_msg =~ "test error"
-               end) =~ "test error"
-      end
+      assert capture_log(fn ->
+               error_msg = execute_mutation_with_error(context.conn, query)
+
+               assert error_msg =~ "test error"
+             end) =~ "test error"
     end
   end
 
@@ -691,13 +1069,30 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
     """
   end
 
+  defp listed_plan_names(conn) do
+    conn
+    |> execute_query(products_with_plans_query(), "productsWithPlans")
+    |> Enum.flat_map(fn product -> Enum.map(product["plans"], & &1["name"]) end)
+  end
+
   defp products_with_plans_query() do
     """
     {
       productsWithPlans {
+        id
         name
         plans {
+          id
           name
+          product {
+            id
+            name
+          }
+          apiCallLimits {
+            month
+            hour
+            minute
+          }
         }
       }
     }
@@ -772,6 +1167,25 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       }
     }
     """
+  end
+
+  defp assert_trial_plan_change_refused(conn, subscription, plan) do
+    query = update_subscription_mutation(subscription.id, plan.id)
+
+    capture_log(fn ->
+      assert execute_mutation_with_error(conn, query) =~
+               "is not available during the free trial",
+             "#{plan.name} (#{plan.interval}) must be refused"
+    end)
+  end
+
+  defp insert_trialing(factory, user) do
+    insert(factory,
+      user: user,
+      stripe_id: "stripe_id",
+      status: :trialing,
+      trial_end: DateTime.utc_now() |> DateTime.add(10, :day) |> DateTime.truncate(:second)
+    )
   end
 
   defp renew_cancelled_subscription_mutation(subscription_id) do

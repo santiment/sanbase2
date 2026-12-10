@@ -403,7 +403,7 @@ defmodule SanbaseWeb.SuggestEcosystemLabelsChangeLive do
 
   def notes_textarea(assigns) do
     ~H"""
-    <form phx-change="update_notes">
+    <form id="suggest-ecosystems-labels-change-update-notes-form" phx-change="update_notes">
       <textarea
         name="notes"
         rows="4"

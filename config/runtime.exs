@@ -19,6 +19,25 @@ config :sanbase, Sanbase.TemplateMailer,
   api_key: System.get_env("MAILJET_API_KEY"),
   secret: System.get_env("MAILJET_API_SECRET")
 
+# Mailjet list that the API-client onboarding email is triggered from. Defaults
+# to the dev list; production must set MAILJET_API_BUSINESS_ONBOARDING_LIST_ID to
+# the production list id so dev/stage never write to the production list.
+#
+# Mailjet list that users who accept marketing emails are subscribed to. There is
+# no dev list, so it is unset by default (subscribe/unsubscribe calls no-op) and
+# only production sets MAILJET_MARKETING_NEWSLETTER_LIST_ID (10331431).
+config :sanbase, Sanbase.Email.MailjetApi,
+  api_business_onboarding_list_id:
+    System.get_env("MAILJET_API_BUSINESS_ONBOARDING_LIST_ID", "10331324"),
+  marketing_newsletter_list_id: System.get_env("MAILJET_MARKETING_NEWSLETTER_LIST_ID")
+
+# Launch cutoff for API Business onboarding list reconcile. Subscriptions with
+# inserted_at before this datetime are never backfilled into the Mailjet list.
+# Override with MAILJET_API_BUSINESS_ONBOARDING_SINCE when needed.
+config :sanbase, Sanbase.Email.ApiBusinessOnboardingList,
+  api_business_onboarding_since:
+    System.get_env("MAILJET_API_BUSINESS_ONBOARDING_SINCE", "2026-07-22T00:00:00Z")
+
 config :sanbase, Sanbase.SimpleMailer,
   adapter: Swoosh.Adapters.AmazonSES,
   region: "eu-west-1",
@@ -34,6 +53,42 @@ end
 
 config :sanbase, Sanbase.SmartContracts.SanrNFT,
   alchemy_api_key: System.get_env("ALCHEMY_API_KEY")
+
+# Deep research agent (LangGraph). The LiveView connects directly to the agent's
+# HTTP/SSE API. Keys left unset fall back to the agent server's own .env defaults
+# (per-run `configurable` only overrides what we send).
+config :sanbase, Sanbase.DeepResearch,
+  # No literal defaults here — unset means "fall back to the module attribute in
+  # Sanbase.DeepResearch.Config", so each default has exactly one home.
+  base_url: System.get_env("DRA_BASE_URL"),
+  assistant_id: System.get_env("DRA_ASSISTANT_ID"),
+  # Optional bearer token for the agent server (unset = no auth header).
+  auth_token: System.get_env("DRA_AUTH_TOKEN"),
+  # Shows the model-tier dropdown in the research UI.
+  tiering_dropdown_enabled: System.get_env("DRA_TIERING_DROPDOWN_ENABLED") == "true",
+  # Models are selected by tier NAME only (extra-low | low | mid | high) — the
+  # models behind each name live in the agent's code (MODEL_TIERS in config.py).
+  # Per-model env vars (DRA_RESEARCH_MODEL etc.) are no longer honored anywhere.
+  model_tier: System.get_env("DRA_MODEL_TIER"),
+  openrouter_api_key: System.get_env("OPENROUTER_API_KEY"),
+  tavily_api_key: System.get_env("TAVILY_API_KEY"),
+  # Catalog of MCP servers the research UI can connect to. Each entry:
+  # %{key, label, url, auth}, where auth says how THAT server authenticates —
+  # :santiment_apikey (only ours accepts a Santiment key), :bearer (with a
+  # token: field) or :none. Add more entries (local or remote) here — no code
+  # changes needed. See Sanbase.DeepResearch.McpServers.
+  mcp_servers: [
+    %{
+      key: "santiment",
+      label: "Santiment",
+      url: System.get_env("DRA_MCP_URL", "http://localhost:4000/mcp"),
+      auth: :santiment_apikey,
+      # Dev override: send this fixed key instead of the logged-in user's key.
+      # Needed when a local UI points at a remote MCP (the local user's key is
+      # unknown to the remote DB). Unset (the default) = current user's key.
+      apikey_override: System.get_env("DRA_MCP_APIKEY")
+    }
+  ]
 
 # CSV string of extra emails to treat as "team members" in the MCP admin
 # views. The @santiment.net domain is excluded unconditionally; this
@@ -61,7 +116,10 @@ config :brod,
   clients: [
     kafka_client: [
       endpoints: kafka_endpoints,
-      auto_start_producers: true
+      auto_start_producers: true,
+      # brod's default 3 x 500ms retries crash the producer during leader elections.
+      # 10 x 1s keeps the total under the 30s KafkaExporter.flush/1 waits.
+      default_producer_config: [max_retries: 10, retry_backoff_ms: 1_000]
     ]
   ]
 
@@ -91,11 +149,10 @@ if config_env() == :prod do
   port = String.to_integer(System.get_env("PORT") || "4000")
   parity_url = System.get_env("PARITY_URL")
 
-  # MCP tool calls (e.g. combined_trends_tool) can run long due to document
-  # collection + AI summarization. The timeout chain must be ordered:
-  # Cowboy idle_timeout (180s) > Anubis request_timeout (150s) > task work (120s)
+  # Outermost layer of the timeout chain (see docs/timeouts.md).
+  # web: cowboy 120s > async 105s > CH 85s. mcp: cowboy 180s > Anubis 150s.
   idle_timeout =
-    if System.get_env("CONTAINER_TYPE") == "mcp", do: 180_000, else: 100_000
+    if System.get_env("CONTAINER_TYPE") == "mcp", do: 180_000, else: 120_000
 
   config :sanbase, SanbaseWeb.Endpoint,
     url: [host: host, port: port],
@@ -119,7 +176,7 @@ if config_env() == :prod do
     check_origin: [
       "//*.santiment.net",
       "//*.santiment.network",
-      "//*.sanr.app",
+      "//*.scorearena.ai",
       "//*.sanitize.page",
       "//*.sanbase-admin.stage.san",
       "//*.sanbase-admin.production.san"
@@ -135,7 +192,7 @@ if config_env() == :prod do
   config :libcluster,
     topologies: [
       postgres_topology: [
-        strategy: LibclusterPostgres.Strategy,
+        strategy: Sanbase.Cluster.PostgresStrategy,
         config: [
           hostname: uri.host,
           username: username,
@@ -149,9 +206,12 @@ if config_env() == :prod do
       ]
     ]
 
+  # See the comment in config/config.exs: the ethereumex HTTP client is Finch,
+  # so the timeouts use the Finch/Mint option names.
   config :ethereumex,
     url: parity_url,
-    http_options: [timeout: 25_000, recv_timeout: 25_000],
+    http_options: [receive_timeout: 25_000],
+    http_pool_options: %{default: [conn_opts: [transport_opts: [timeout: 25_000]]]},
     http_headers: [{"Content-Type", "application/json"}]
 
   git_commit = System.get_env("GIT_COMMIT")
@@ -169,6 +229,8 @@ if config_env() == :prod do
       oban: [
         # Capture errors:
         capture_errors: true,
+        # Skip the failed attempts that are retried, for the workers listed there
+        should_report_error_callback: &Sanbase.Sentry.ObanFilter.report?/2,
         # Monitor cron jobs:
         cron: [enabled: true]
       ]

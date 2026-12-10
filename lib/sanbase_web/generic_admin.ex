@@ -30,6 +30,8 @@ defmodule SanbaseWeb.GenericAdmin do
   | `resource/0`           | no        | Map with `:actions`, `:index_fields`, `:new_fields`, `:edit_fields`, `:fields_override`, `:belongs_to_fields`, `:preloads`, `:custom_index_actions` |
   | `before_filter/1`      | no        | Transform a record before display (receives and returns struct) |
   | `after_filter/3`       | no        | Hook called after create/update (receives `record, changeset, changes`) |
+  | `delete_record/1`      | no        | Replaces `Repo.delete/1` in the delete action (receives the `record`, returns `{:ok, record}` or `{:error, changeset}`), e.g. to revoke and keep the row |
+  | `after_delete/1`       | no        | Hook called after a successful delete (receives the deleted `record`); `{:error, reason}` is reported in the flash, the row stays deleted |
   | `has_many/1`           | no        | Return list of has_many table definitions for the show page |
   | `belongs_to/1`         | no        | Return list of belongs_to detail sections for the show page |
 
@@ -57,14 +59,17 @@ defmodule SanbaseWeb.GenericAdmin do
   @doc """
   Returns all modules under the `SanbaseWeb.GenericAdmin.*` namespace.
 
-  Uses `:application.get_key/2` to scan loaded modules at runtime.
+  Uses `:application.get_key/2` to scan loaded modules at runtime. That list is read
+  once at boot, so a module deleted while a dev server runs (the code reloader does
+  not update it) is skipped instead of crashing every admin page.
   """
   def custom_defined_modules() do
     case :application.get_key(:sanbase, :modules) do
       {:ok, modules} ->
         modules
         |> Enum.filter(fn module ->
-          String.starts_with?(Atom.to_string(module), "Elixir.SanbaseWeb.GenericAdmin.")
+          String.starts_with?(Atom.to_string(module), "Elixir.SanbaseWeb.GenericAdmin.") and
+            Code.ensure_loaded?(module)
         end)
 
       _ ->
@@ -103,7 +108,8 @@ defmodule SanbaseWeb.GenericAdmin do
           index_fields: :all,
           new_fields: [],
           edit_fields: [],
-          funcs: %{}
+          funcs: %{},
+          csv_export: false
         }
         |> Map.merge(call_module_function_or_default(admin_module, :resource, [], %{}))
         |> Map.update(:actions, [], fn actions ->

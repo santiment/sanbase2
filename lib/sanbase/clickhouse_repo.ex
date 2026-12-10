@@ -14,6 +14,7 @@ defmodule Sanbase.ClickhouseRepo do
   use Ecto.Repo, otp_app: :sanbase, adapter: @adapter
 
   alias Sanbase.Utils.Config
+  alias Sanbase.Accounts.ActivityTracesConfig
   require Logger
 
   def enabled?() do
@@ -57,9 +58,10 @@ defmodule Sanbase.ClickhouseRepo do
           {:ok, any()} | {:error, String.t()}
   def query_transform(%Sanbase.Clickhouse.Query{} = query, transform_fn) do
     query = add_metadata_to_query(query)
+    ctx = query.context
 
     with {:ok, %{sql: sql, args: args}} <- Sanbase.Clickhouse.Query.get_sql_args(query) do
-      query_transform(sql, args, transform_fn)
+      query_transform(sql, args, transform_fn, ctx: ctx)
     end
   end
 
@@ -84,8 +86,8 @@ defmodule Sanbase.ClickhouseRepo do
     })
   end
 
-  def query_transform(query, args, transform_fn) do
-    case execute_query_transform(query, args) do
+  def query_transform(query, args, transform_fn, opts \\ []) do
+    case execute_query_transform(query, args, opts) do
       {:ok, result} ->
         {:ok, Enum.map(result.rows, transform_fn)}
 
@@ -94,7 +96,7 @@ defmodule Sanbase.ClickhouseRepo do
     end
   rescue
     e ->
-      log_and_return_error_from_exception(e, "query_transform/3", __STACKTRACE__)
+      log_and_return_error_from_exception(e, "query_transform/3", __STACKTRACE__, opts)
   end
 
   @doc ~s"""
@@ -108,14 +110,15 @@ defmodule Sanbase.ClickhouseRepo do
           {:ok, Map.t()} | {:error, String.t()}
   def query_transform_with_metadata(%Sanbase.Clickhouse.Query{} = query, transform_fn) do
     query = add_metadata_to_query(query)
+    ctx = query.context
 
     with {:ok, %{sql: sql, args: args}} <- Sanbase.Clickhouse.Query.get_sql_args(query) do
-      query_transform_with_metadata(sql, args, transform_fn)
+      query_transform_with_metadata(sql, args, transform_fn, ctx: ctx)
     end
   end
 
-  def query_transform_with_metadata(query, args, transform_fn) do
-    case execute_query_transform_with_metadata(query, args, propagate_error: true) do
+  def query_transform_with_metadata(query, args, transform_fn, opts \\ []) do
+    case execute_query_transform_with_metadata(query, args, [propagate_error: true] ++ opts) do
       {:ok, metadata} ->
         {:ok,
          %{
@@ -131,8 +134,11 @@ defmodule Sanbase.ClickhouseRepo do
     end
   rescue
     e ->
-      log_and_return_error_from_exception(e, "query_transform_with_metadata/3", __STACKTRACE__,
-        propagate_error: true
+      log_and_return_error_from_exception(
+        e,
+        "query_transform_with_metadata/3",
+        __STACKTRACE__,
+        [propagate_error: true] ++ opts
       )
   end
 
@@ -157,33 +163,34 @@ defmodule Sanbase.ClickhouseRepo do
         when acc: any
   def query_reduce(%Sanbase.Clickhouse.Query{} = query, init, reducer) do
     query = add_metadata_to_query(query)
+    ctx = query.context
 
     with {:ok, %{sql: sql, args: args}} <- Sanbase.Clickhouse.Query.get_sql_args(query) do
-      query_reduce(sql, args, init, reducer)
+      query_reduce(sql, args, init, reducer, ctx: ctx)
     end
   end
 
-  def query_reduce(query, args, init, reducer) do
+  def query_reduce(query, args, init, reducer, opts \\ []) do
     maybe_store_executed_clickhouse_sql(query, args)
-    maybe_print_interpolated_query(query, args)
+    maybe_print_interpolated_query(query, args, Keyword.get(opts, :ctx))
 
-    case __MODULE__.query(query, args, []) do
+    case run_query(query, args, []) do
       {:ok, result} ->
         {:ok, Enum.reduce(result.rows, init, reducer)}
 
       {:error, error} ->
-        log_and_return_error(error, "query_reduce/4")
+        log_and_return_error(error, "query_reduce/4", opts)
     end
   rescue
     e ->
-      log_and_return_error_from_exception(e, "query_reduce/4", __STACKTRACE__)
+      log_and_return_error_from_exception(e, "query_reduce/4", __STACKTRACE__, opts)
   end
 
-  defp execute_query_transform(query, args, opts \\ []) do
+  defp execute_query_transform(query, args, opts) do
     maybe_store_executed_clickhouse_sql(query, args)
-    maybe_print_interpolated_query(query, args)
+    maybe_print_interpolated_query(query, args, Keyword.get(opts, :ctx))
 
-    case __MODULE__.query(query, args, []) do
+    case run_query(query, args, []) do
       {:ok, result} ->
         {:ok, result}
 
@@ -194,14 +201,12 @@ defmodule Sanbase.ClickhouseRepo do
 
   defp execute_query_transform_with_metadata(query, args, opts) do
     maybe_store_executed_clickhouse_sql(query, args)
-    maybe_print_interpolated_query(query, args)
+    maybe_print_interpolated_query(query, args, Keyword.get(opts, :ctx))
 
-    # Pass decode: false so the `ch` driver returns the raw RowBinary
-    # response (binary data + HTTP headers) instead of decoded rows.
-    # We then decode manually in decode_result_with_metadata/1 to
-    # extract column_types, query_id, and summary — metadata that the
-    # driver's default decode path discards.
-    case __MODULE__.query(query, args, decode: false) do
+    # decode: false returns the raw RowBinary response (data + HTTP headers) instead of
+    # decoded rows, so decode_result_with_metadata/1 can keep the column_types, query_id
+    # and summary the driver's decode discards.
+    case run_query(query, args, decode: false) do
       {:ok, result} ->
         {:ok, decode_result_with_metadata(result)}
 
@@ -210,39 +215,142 @@ defmodule Sanbase.ClickhouseRepo do
     end
   end
 
+  # Every query goes through here. In the test build, Sanbase.ClickhouseFake
+  # (test/support) answers it when the running test registered a handler, and
+  # otherwise passes it to query/3. Other builds call query/3 directly.
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp run_query(query, args, opts),
+      do: Sanbase.ClickhouseFake.dispatch(__MODULE__, query, args, opts)
+  else
+    @compile {:inline, run_query: 3}
+    defp run_query(query, args, opts), do: __MODULE__.query(query, args, opts)
+  end
+
   @masked_error_message "Cannot execute database query. If issue persists please contact Santiment Support."
+
+  @timeout_error_message """
+  The query took too long to complete. An API call that requests many \
+  fields or subqueries executes many database queries whose runtimes add up — \
+  try requesting fewer fields per call, narrowing the from/to range, using a \
+  bigger interval, or splitting the call into several smaller ones. If the \
+  issue persists please contact Santiment Support.\
+  """
+
+  # Mint's bare "timeout", DBConnection's "timed out"/"dropped from queue", ClickHouse's
+  # TIMEOUT_EXCEEDED (docs/timeouts.md). The word boundaries keep `timeout_ms` from reading
+  # as a timeout, hence the separate TIMEOUT_EXCEEDED branch.
+  @timeout_error_regex ~r/\btimed?\s*out\b|\btimeout_exceeded\b|\bdropped\s+from\s+queue\b/i
+
+  # ClickHouse echoes the offending SQL back; drop it, or a query containing "timeout" is
+  # misclassified.
+  @query_echo_regex ~r/while processing query:/i
+
+  @doc false
+  def timeout_error?(message) when is_binary(message) do
+    message
+    |> String.split(@query_echo_regex, parts: 2)
+    |> hd()
+    |> String.match?(@timeout_error_regex)
+  end
+
+  def timeout_error?(_), do: false
+
+  # transform_error_string/1 puts the code first, so a "(CODE)" inside echoed SQL is ignored
+  @error_code_regex ~r/^(?:\[[^\]]*\]\s*)?\(([A-Z][A-Z0-9_]*)\)/
+
+  @doc false
+  def error_code(message) when is_binary(message) do
+    case Regex.run(@error_code_regex, message, capture: :all_but_first) do
+      [code] -> code
+      nil -> nil
+    end
+  end
+
+  def error_code(_), do: nil
+
   defp log_and_return_error_from_exception(
          %{} = exception,
          function_executed,
          stacktrace,
-         opts \\ []
+         opts
        ) do
     propagate_error = Keyword.get(opts, :propagate_error, false)
 
     log_id = UUID.uuid4()
     error_message = extract_error_from_stacktrace(stacktrace) || Exception.message(exception)
 
-    Logger.warning("""
-    [#{log_id}] Cannot execute ClickHouse #{function_executed}. Reason: #{error_message}
+    # ClickHouse errors and stacktraces can embed the user's params/SQL, so for
+    # activity_traces_hidden users the logs keep only a correlatable breadcrumb. The
+    # returned error keeps the real message - it goes to the user who ran the query.
+    if activity_traces_hidden?(opts) do
+      Logger.warning(
+        "[#{log_id}] Cannot execute ClickHouse #{function_executed}. Reason hidden (activity_traces_hidden)"
+      )
+    else
+      Logger.warning("""
+      [#{log_id}] Cannot execute ClickHouse #{function_executed}. Reason: #{error_message}
 
-    Stacktrace:
-    #{Exception.format_stacktrace()}
-    """)
+      Stacktrace:
+      #{Exception.format_stacktrace()}
+      """)
+    end
 
-    {:error, "[#{log_id}] #{if propagate_error, do: error_message, else: @masked_error_message}"}
+    Sanbase.Clickhouse.ErrorReport.report_exception(
+      exception,
+      error_message,
+      stacktrace,
+      function_executed,
+      report_opts(opts)
+    )
+
+    {:error, "[#{log_id}] #{user_facing_error_message(error_message, propagate_error)}"}
   end
 
-  defp log_and_return_error(error, function_executed, opts \\ []) do
+  defp log_and_return_error(error, function_executed, opts) do
     propagate_error = Keyword.get(opts, :propagate_error, false)
     log_id = UUID.uuid4()
 
     error_message = extract_error_from_error(error)
 
-    Logger.warning(
-      "[#{log_id}] Cannot execute ClickHouse #{function_executed}. Reason: #{error_message}"
+    if activity_traces_hidden?(opts) do
+      Logger.warning(
+        "[#{log_id}] Cannot execute ClickHouse #{function_executed}. Reason hidden (activity_traces_hidden)"
+      )
+    else
+      Logger.warning(
+        "[#{log_id}] Cannot execute ClickHouse #{function_executed}. Reason: #{error_message}"
+      )
+    end
+
+    Sanbase.Clickhouse.ErrorReport.report_error(
+      error_message,
+      function_executed,
+      report_opts(opts)
     )
 
-    {:error, "[#{log_id}] #{if propagate_error, do: error_message, else: @masked_error_message}"}
+    {:error, "[#{log_id}] #{user_facing_error_message(error_message, propagate_error)}"}
+  end
+
+  defp report_opts(opts) do
+    [
+      propagate_error: Keyword.get(opts, :propagate_error, false),
+      activity_traces_hidden: activity_traces_hidden?(opts)
+    ]
+  end
+
+  defp user_facing_error_message(error_message, propagate_error) do
+    cond do
+      propagate_error -> error_message
+      timeout_error?(error_message) -> @timeout_error_message
+      true -> @masked_error_message
+    end
+  end
+
+  # The ctx threaded through `opts` by the Query-struct entry points, falling back to the
+  # ambient context for bare-SQL callers that carry none.
+  defp activity_traces_hidden?(opts) do
+    ctx = Keyword.get(opts, :ctx) || Sanbase.RequestContext.current()
+    ActivityTracesConfig.hidden?(:hide_ch_error_logs, ctx)
   end
 
   defp extract_error_from_stacktrace(stacktrace) do
@@ -289,10 +397,8 @@ defmodule Sanbase.ClickhouseRepo do
               error_msg
 
             [stripped_error_msg, _] ->
-              # Exclude the SETTINGS fragment from the error response
-              # so it is not shown in the result. The SETTINGS fragment
-              # are appended by the preprocessing done in the backend
-              # and not by the user, who will see the error
+              # Drop the SETTINGS fragment: backend preprocessing appends it, the user did
+              # not write it.
               stripped_error_msg
           end
 
@@ -300,14 +406,13 @@ defmodule Sanbase.ClickhouseRepo do
     end
   end
 
-  # If the `__store_executed_clickhouse_sql__` flag is set to true
-  # from the MetricResolver module, store the executed SQL query
-  # after interpolating the parameters in it.
+  # With `__store_executed_clickhouse_sql__` set by MetricResolver, store the executed SQL
+  # with its parameters interpolated.
   defp maybe_store_executed_clickhouse_sql(query, params) do
     if Process.get(:__store_executed_clickhouse_sql__, false) do
       list = Process.get(:__executed_clickhouse_sql_list__, [])
 
-      # Interpolate the parameters inside the query so it is easy to copy-paste
+      # Interpolated so the query can be copy-pasted
       interpolated_query = get_interpolated_query(query, params)
       Process.put(:__executed_clickhouse_sql_list__, [interpolated_query | list])
 
@@ -319,12 +424,14 @@ defmodule Sanbase.ClickhouseRepo do
 
   case Mix.env() do
     :dev ->
-      defp maybe_print_interpolated_query(query, params) do
-        # In dev env, if the PRINT_CLICKHOUSE_SQL env var is set to true/1
-        # the interpolated query  is printed to the console.
-        # This makes it much easier to copy/paste the query and share it
-        # with other people, or directly run it for debugging purposes
-        if System.get_env("PRINT_INTERPOLATED_CLICKHOUSE_SQL") in ["true", "1"] do
+      # In dev with PRINT_CLICKHOUSE_SQL, the interpolated query is printed ready to run -
+      # never for `activity_traces_hidden` users. The ctx comes from the Query-struct entry
+      # points, falling back to `RequestContext.current/0` for callers without one.
+      defp maybe_print_interpolated_query(query, params, ctx) do
+        ctx = ctx || Sanbase.RequestContext.current()
+
+        if System.get_env("PRINT_INTERPOLATED_CLICKHOUSE_SQL") in ["true", "1"] and
+             not ActivityTracesConfig.hidden?(:hide_interpolated_sql, ctx) do
           IO.puts(
             IO.ANSI.format([
               :light_blue,
@@ -337,7 +444,7 @@ defmodule Sanbase.ClickhouseRepo do
       end
 
     _ ->
-      defp maybe_print_interpolated_query(_query, _params), do: :ok
+      defp maybe_print_interpolated_query(_query, _params, _ctx), do: :ok
   end
 
   defp get_interpolated_query(query, params) do
@@ -419,9 +526,9 @@ defmodule Sanbase.ClickhouseRepo do
   end
 
   defp normalize_column_type(type) when is_binary(type), do: type
-  # Ch.Types.encode handles {:datetime, tz} only when tz is a binary,
-  # but RowBinary.decode_header returns {:datetime, nil} for plain DateTime.
-  # Same for {:datetime64, precision, nil}.
+  # Ch.Types.encode handles {:datetime, tz} only for a binary tz, but
+  # RowBinary.decode_header returns {:datetime, nil} for a plain DateTime. Same for
+  # {:datetime64, precision, nil}.
   defp normalize_column_type({:datetime, nil}), do: "DateTime"
   defp normalize_column_type({:datetime64, p, nil}), do: "DateTime64(#{p})"
 

@@ -26,6 +26,8 @@ defmodule SanbaseWeb.OAuthController do
       registration_endpoint: "#{backend_url}/oauth/register",
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token"],
+      # The team scopes (mcp:knowledge, mcp:dev) are advertised only by their resources'
+      # metadata: a non-team user requesting them here would fail the whole authorization.
       scopes_supported: ["openid", "profile", "email", "offline_access", "read", "write", "mcp"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"]
@@ -34,13 +36,27 @@ defmodule SanbaseWeb.OAuthController do
     conn |> put_cors_headers() |> json(metadata)
   end
 
-  def protected_resource(conn, _params) do
+  def protected_resource(conn, _params), do: protected_resource_json(conn, "/mcp")
+
+  # RFC 9728 path-suffixed metadata, so tokens bind to `/mcp_knowledge`, not `/mcp`.
+  def knowledge_protected_resource(conn, _params),
+    do: protected_resource_json(conn, "/mcp_knowledge", ["mcp:knowledge"])
+
+  def dev_protected_resource(conn, _params),
+    do: protected_resource_json(conn, "/mcp_dev", ["mcp:dev"])
+
+  defp protected_resource_json(conn, path, scopes_supported \\ nil) do
     backend_url = Config.module_get(SanbaseWeb.Endpoint, :backend_url)
 
     resource = %{
-      resource: "#{backend_url}/mcp",
+      resource: "#{backend_url}#{path}",
       authorization_servers: ["#{backend_url}"]
     }
+
+    resource =
+      if scopes_supported,
+        do: Map.put(resource, :scopes_supported, scopes_supported),
+        else: resource
 
     conn |> put_cors_headers() |> json(resource)
   end
@@ -138,13 +154,22 @@ defmodule SanbaseWeb.OAuthController do
 
   # --- Dynamic Client Registration (RFC 7591) ---
 
+  # Grant types a dynamically registered client may request. Matches
+  # `grant_types_supported` in the metadata above.
+  @registration_grant_types ["authorization_code", "refresh_token"]
+
+  # Since boruta 2.3.7, Boruta.Openid.register_client/3 only casts a small
+  # allowlist of registration attributes, so it would drop the server-side
+  # settings below (pkce, public_refresh_token, TTLs, grant types). The client
+  # is therefore created through the admin API instead, from parameters that are
+  # either fixed here or taken from an allowlist of request fields.
   def register(%Plug.Conn{} = conn, params) do
     Logger.info("[OAuth] register — all params: #{inspect(params)}")
 
     registration_params =
       %{
         redirect_uris: params["redirect_uris"] || [],
-        supported_grant_types: params["grant_types"] || ["authorization_code"],
+        supported_grant_types: registration_grant_types(params["grant_types"]),
         pkce: true,
         public_refresh_token: true,
         confidential: false,
@@ -152,11 +177,15 @@ defmodule SanbaseWeb.OAuthController do
         authorization_code_ttl: 60,
         refresh_token_ttl: 30 * 86_400
       }
-      |> maybe_put(:client_name, params["client_name"])
+      |> maybe_put(:name, params["client_name"])
       |> maybe_put_auth_method(params["token_endpoint_auth_method"])
 
     conn = put_cors_headers(conn)
-    Boruta.Openid.register_client(conn, registration_params, __MODULE__)
+
+    case Boruta.Ecto.Admin.create_client(registration_params) do
+      {:ok, client} -> client_registered(conn, client)
+      {:error, changeset} -> registration_failure(conn, changeset)
+    end
   end
 
   # --- Boruta AuthorizeApplication callbacks ---
@@ -289,7 +318,7 @@ defmodule SanbaseWeb.OAuthController do
     errors =
       Ecto.Changeset.traverse_errors(changeset, fn {msg, opts} ->
         Enum.reduce(opts, msg, fn {key, value}, acc ->
-          String.replace(acc, "%{#{key}}", to_string(value))
+          String.replace(acc, "%{#{key}}", error_opt_to_string(value))
         end)
       end)
 
@@ -299,6 +328,12 @@ defmodule SanbaseWeb.OAuthController do
   end
 
   # --- Private ---
+
+  # Changeset error opts are not always printable, for example `type: {:array, :string}`.
+  defp error_opt_to_string(value) when is_binary(value) or is_atom(value) or is_number(value),
+    do: to_string(value)
+
+  defp error_opt_to_string(value), do: inspect(value)
 
   defp current_user_from_session(conn) do
     access_token = get_session(conn, :access_token)
@@ -370,6 +405,7 @@ defmodule SanbaseWeb.OAuthController do
   defp consent_html(user, conn, response) do
     user_display = Sanbase.Accounts.User.get_name(user)
     client_name = response.client.name || conn.params["client_id"] || "Unknown"
+    scope_row = consent_scope_row(response.scope) <> team_scope_warning(response.scope)
     csrf_token = Plug.CSRFProtection.get_csrf_token()
     query_string = conn.query_string
 
@@ -385,6 +421,7 @@ defmodule SanbaseWeb.OAuthController do
       .card dt { font-weight: 500; font-size: 0.75em; color: #9faac4; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 16px; }
       .card dt:first-child { margin-top: 0; }
       .card dd { margin: 4px 0 0 0; font-size: 1.05em; color: #2f354a; }
+      .card dd.warning { color: #c0392b; font-weight: 500; }
       .actions { display: flex; gap: 12px; margin-top: 28px; width: 100%; }
       button { padding: 12px 32px; border-radius: 8px; border: 1px solid #e7eaf3; cursor: pointer; font-size: 1em; font-weight: 500; transition: all 0.15s; }
       .approve { background: #14c393; color: white; border-color: #14c393; }
@@ -398,7 +435,7 @@ defmodule SanbaseWeb.OAuthController do
       <p>An application is requesting access to your Santiment account.</p>
       <dl class="card">
         <dt>Signed in as</dt><dd>#{Phoenix.HTML.html_escape(user_display) |> Phoenix.HTML.safe_to_string()}</dd>
-        <dt>Client</dt><dd>#{Phoenix.HTML.html_escape(client_name) |> Phoenix.HTML.safe_to_string()}</dd>
+        <dt>Client</dt><dd>#{Phoenix.HTML.html_escape(client_name) |> Phoenix.HTML.safe_to_string()}</dd>#{scope_row}
       </dl>
       <form method="post" action="/oauth/authorize?#{Phoenix.HTML.html_escape(query_string) |> Phoenix.HTML.safe_to_string()}">
         <input type="hidden" name="_csrf_token" value="#{csrf_token}" />
@@ -411,6 +448,33 @@ defmodule SanbaseWeb.OAuthController do
     </html>
     """
   end
+
+  defp consent_scope_row(scope) when is_binary(scope) and scope != "" do
+    escaped = Phoenix.HTML.html_escape(scope) |> Phoenix.HTML.safe_to_string()
+    "\n        <dt>Permissions</dt><dd>#{escaped}</dd>"
+  end
+
+  defp consent_scope_row(_), do: ""
+
+  @team_scope_descriptions [
+    {"mcp:knowledge", "the internal Santiment knowledge MCP, including customer account data"},
+    {"mcp:dev", "the internal Santiment dev MCP, which runs SQL on Santiment data"}
+  ]
+
+  defp team_scope_warning(scope) when is_binary(scope) do
+    scopes = String.split(scope)
+
+    case for({name, text} <- @team_scope_descriptions, name in scopes, do: text) do
+      [] ->
+        ""
+
+      texts ->
+        "\n        <dt>Access</dt><dd class=\"warning\">Grants access to " <>
+          Enum.join(texts, " and ") <> ". Approve only for your own AI client.</dd>"
+    end
+  end
+
+  defp team_scope_warning(_), do: ""
 
   defp denied_html(retry_path) do
     """
@@ -436,7 +500,19 @@ defmodule SanbaseWeb.OAuthController do
   # Since we already set confidential: false + pkce: true, just drop "none".
   defp maybe_put_auth_method(map, "none"), do: map
   defp maybe_put_auth_method(map, nil), do: map
-  defp maybe_put_auth_method(map, method), do: Map.put(map, :token_endpoint_auth_method, method)
+
+  defp maybe_put_auth_method(map, method),
+    do: Map.put(map, :token_endpoint_auth_methods, [method])
+
+  # Dynamically registered clients always get the authorization code grant, plus
+  # refresh_token when requested. Anything else (client_credentials, password,
+  # implicit, ...) is dropped; RFC 7591 lets the server replace requested values
+  # and the response reports the grant types actually assigned.
+  defp registration_grant_types(requested) when is_list(requested) do
+    Enum.filter(@registration_grant_types, &(&1 == "authorization_code" or &1 in requested))
+  end
+
+  defp registration_grant_types(_), do: ["authorization_code"]
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)

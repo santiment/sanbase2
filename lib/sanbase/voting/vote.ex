@@ -1,6 +1,6 @@
 defmodule Sanbase.Vote do
   @moduledoc """
-  Module for voting for insights and timeline events.
+  Module for voting for insights and other entities.
   """
   use Ecto.Schema
 
@@ -14,14 +14,12 @@ defmodule Sanbase.Vote do
   alias Sanbase.Chart
   alias Sanbase.Insight.Post
   alias Sanbase.UserList
-  alias Sanbase.Timeline.TimelineEvent
   alias Sanbase.Alert.UserTrigger
 
   @type vote_params :: %{
           :user_id => non_neg_integer(),
           optional(:post_id) => non_neg_integer(),
           optional(:watchlist_id) => non_neg_integer(),
-          optional(:timeline_event_id) => non_neg_integer(),
           optional(:chart_configuration_id) => non_neg_integer(),
           optional(:user_trigger_id) => non_neg_integer(),
           optional(:dashboard_id) => non_neg_integer(),
@@ -32,7 +30,6 @@ defmodule Sanbase.Vote do
           {:user_id, non_neg_integer()}
           | {:post_id, non_neg_integer()}
           | {:watchlist_id, non_neg_integer()}
-          | {:timeline_event_id, non_neg_integer()}
           | {:chart_configuration_id, non_neg_integer()}
           | {:user_trigger_id, non_neg_integer()}
           | {:dashboard_id, non_neg_integer()}
@@ -47,7 +44,6 @@ defmodule Sanbase.Vote do
     belongs_to(:user, User)
 
     belongs_to(:post, Post)
-    belongs_to(:timeline_event, TimelineEvent)
     belongs_to(:watchlist, UserList, foreign_key: :watchlist_id)
 
     belongs_to(:chart_configuration, Chart.Configuration, foreign_key: :chart_configuration_id)
@@ -65,7 +61,6 @@ defmodule Sanbase.Vote do
       :user_id,
       :count,
       :post_id,
-      :timeline_event_id,
       :chart_configuration_id,
       :user_trigger_id,
       :watchlist_id,
@@ -74,7 +69,6 @@ defmodule Sanbase.Vote do
     ])
     |> validate_required([:user_id])
     |> unique_constraint(:post_id, name: :votes_post_id_user_id_index)
-    |> unique_constraint(:timeline_event_id, name: :votes_timeline_event_id_user_id_index)
     |> unique_constraint(:chart_configuration_id,
       name: :votes_chart_configuration_id_user_id_index
     )
@@ -193,29 +187,72 @@ defmodule Sanbase.Vote do
     Repo.get_by(__MODULE__, opts)
   end
 
+  @doc ~s"""
+  `{entity_id, vote_column}` of a votable entity, or of a map holding one of the
+  vote columns (e.g. the result of `vote`/`unvote`). `nil` if not votable.
+  """
+  def entity_key(%Post{id: id}), do: {id, :post_id}
+  def entity_key(%UserList{id: id}), do: {id, :watchlist_id}
+  def entity_key(%Chart.Configuration{id: id}), do: {id, :chart_configuration_id}
+  def entity_key(%Sanbase.Dashboards.Dashboard{id: id}), do: {id, :dashboard_id}
+  def entity_key(%Sanbase.Queries.Query{id: id}), do: {id, :query_id}
+  def entity_key(%UserTrigger{id: id}), do: {id, :user_trigger_id}
+  def entity_key(%{trigger: %{id: id}}) when is_integer(id), do: {id, :user_trigger_id}
+
+  def entity_key(%{post_id: id}) when is_integer(id), do: {id, :post_id}
+  def entity_key(%{watchlist_id: id}) when is_integer(id), do: {id, :watchlist_id}
+
+  def entity_key(%{chart_configuration_id: id}) when is_integer(id),
+    do: {id, :chart_configuration_id}
+
+  def entity_key(%{dashboard_id: id}) when is_integer(id), do: {id, :dashboard_id}
+  def entity_key(%{query_id: id}) when is_integer(id), do: {id, :query_id}
+  def entity_key(%{user_trigger_id: id}) when is_integer(id), do: {id, :user_trigger_id}
+
+  def entity_key(_), do: nil
+
+  @user_votes_stats_entities [
+    {:insight_votes, :post},
+    {:watchlist_votes, :watchlist},
+    {:chart_configuration_votes, :chart_configuration},
+    {:alert_votes, :user_trigger},
+    {:dashboard_votes, :dashboard},
+    {:query_votes, :query}
+  ]
+
+  @doc ~s"""
+  Return the number of votes the entities owned by `user_id` received, per entity
+  type and in total. A vote row counts with its `count`, so a user who votes 3 times
+  on an insight adds 3. Deleted and hidden entities are left out. As with each
+  entity's own `votes.totalVotes`, the owner's votes on their entities are counted,
+  so the totals match the sum over the user's entities.
+  """
+  @spec user_total_votes(non_neg_integer()) :: {:ok, map()}
   def user_total_votes(user_id) do
+    [{first_key, first_assoc} | rest] = @user_votes_stats_entities
+
     query =
-      from(
-        v in __MODULE__,
-        where: v.user_id == ^user_id,
-        select: %{
-          insight_votes: fragment("COUNT(CASE WHEN post_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          watchlist_votes:
-            fragment("COUNT(CASE WHEN watchlist_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          chart_configuration_votes:
-            fragment("COUNT(CASE WHEN chart_configuration_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          alert_votes: fragment("COUNT(CASE WHEN user_trigger_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          dashboard_votes:
-            fragment("COUNT(CASE WHEN dashboard_id IS NOT NULL THEN 1 ELSE 0 END)"),
-          query_votes: fragment("COUNT(CASE WHEN query_id IS NOT NULL THEN 1 ELSE 0 END)")
-        }
-      )
+      Enum.reduce(rest, received_votes_query(user_id, first_key, first_assoc), fn
+        {key, assoc}, acc -> union_all(acc, ^received_votes_query(user_id, key, assoc))
+      end)
 
-    votes = Repo.one(query)
-    # Put the total_votes as a separate field
-    votes = Map.put(votes, :total_votes, Enum.sum(Map.values(votes)))
+    received = query |> Repo.all() |> Map.new()
 
-    {:ok, votes}
+    votes =
+      Map.new(@user_votes_stats_entities, fn {key, _assoc} ->
+        {key, Map.get(received, Atom.to_string(key)) || 0}
+      end)
+
+    {:ok, Map.put(votes, :total_votes, Enum.sum(Map.values(votes)))}
+  end
+
+  defp received_votes_query(user_id, key, assoc) do
+    from(
+      v in __MODULE__,
+      join: e in assoc(v, ^assoc),
+      where: e.user_id == ^user_id and e.is_deleted != true and e.is_hidden != true,
+      select: {type(^Atom.to_string(key), :string), sum(v.count)}
+    )
   end
 
   # Private functions
@@ -326,8 +363,6 @@ defmodule Sanbase.Vote do
 
   defp maybe_emit_event({:ok, vote}, event_type) do
     if entity_info = extract_entity_info(vote) do
-      # For timeline_event_vote, we don't emit events.
-      # Timeline events are going to be deprecated and removed from code
       emit_event({:ok, vote}, event_type, entity_info)
     end
 

@@ -94,6 +94,26 @@ defmodule Sanbase.SocialVolumeTest do
                 ]}
     end
 
+    test "response with text containing a comma: error" do
+      from = ~U[2018-04-16 11:00:00Z]
+      to = ~U[2018-04-16 12:00:00Z]
+
+      # Metricshub splits the search text on commas and keys the data by the parts
+      mock(
+        HTTPoison,
+        :get,
+        {:ok,
+         %HTTPoison.Response{
+           body:
+             ~s({"data": {"btc 100": {"2018-04-16T11:00:00Z": 1}, "000": {"2018-04-16T11:00:00Z": 2}}}),
+           status_code: 200
+         }}
+      )
+
+      assert SocialVolume.social_volume(%{text: "btc 100,000"}, from, to, "6h", :telegram) ==
+               {:error, "The search text must not contain commas."}
+    end
+
     test "response with text: 404" do
       from = ~U[2018-04-16 11:00:00Z]
       to = ~U[2018-04-16 12:00:00Z]

@@ -43,7 +43,13 @@ defmodule Sanbase.SocialData.SocialHelper do
   end
 
   def social_metrics_selector_handler(%{text: search_text}) do
-    {:ok, "search_text", search_text}
+    # Metricshub splits the search_text parameter on commas into separate search texts,
+    # so a comma inside one search text would make it look for the wrong words.
+    if String.contains?(search_text, ",") do
+      {:error, "The search text must not contain commas."}
+    else
+      {:ok, "search_text", search_text}
+    end
   end
 
   def social_metrics_selector_handler(%{founders: founders}) do

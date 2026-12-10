@@ -24,6 +24,11 @@ defmodule Sanbase.SocialHelperTest do
                {:ok, "search_text", "santiment"}
     end
 
+    test "with text containing a comma: error" do
+      assert SocialHelper.social_metrics_selector_handler(%{text: "btc 100,000"}) ==
+               {:error, "The search text must not contain commas."}
+    end
+
     test "with founders: success" do
       assert SocialHelper.social_metrics_selector_handler(%{founders: ["vitalik", "satoshi"]}) ==
                {:ok, "founders", "vitalik,satoshi"}

@@ -52,7 +52,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalance do
   def slugs_source(slugs, opts) do
     case Keyword.get(opts, :source) do
       source when source in [:legacy, :delta] -> source
-      nil -> if enabled_for_slugs?(slugs), do: :delta, else: :legacy
+      _ -> if enabled_for_slugs?(slugs), do: :delta, else: :legacy
     end
   end
 
@@ -96,6 +96,10 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalance do
     end
   end
 
+  # The OHLC columns are built only for one series (timeseries_data/8)
+  def timeseries_data_per_slug(metric, _selector, _from, _to, _interval, :ohlc, _filters, _opts),
+    do: ohlc_not_supported(metric)
+
   def timeseries_data_per_slug(
         metric,
         %{slug: slug},
@@ -128,6 +132,9 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalance do
     end
   end
 
+  def aggregated_timeseries_data(metric, _slugs, _from, _to, :ohlc, _filters, _opts),
+    do: ohlc_not_supported(metric)
+
   def aggregated_timeseries_data(metric, slugs, from, to, aggregation, filters, opts) do
     with {:ok, ids} <- resolve_ids(metric, slugs, filters, opts) do
       case Enum.chunk_every(ids.pairs, @max_assets_per_query) do
@@ -145,16 +152,19 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalance do
 
   `assets` maps slug to asset_id, `labels` maps label fqn to `{label_id, asset_name}`.
   Unknown slugs and labels are dropped, as they have no data.
+
+  With `per_asset_labels: true` (the labels are derived per slug, e.g. the whale labels)
+  every label is paired only with its own asset, even when it is the only label.
   """
-  def pair_assets_with_labels(metric, slugs, assets, labels) do
-    case Map.to_list(labels) do
-      [] ->
+  def pair_assets_with_labels(metric, slugs, assets, labels, opts \\ []) do
+    case {Map.to_list(labels), Keyword.get(opts, :per_asset_labels, false)} do
+      {[], _} ->
         {:ok, []}
 
-      [{_fqn, {label_id, _asset_name}}] ->
+      {[{_fqn, {label_id, _asset_name}}], false} ->
         {:ok, Enum.map(assets, fn {_slug, asset_id} -> {asset_id, label_id} end)}
 
-      labels_list ->
+      {labels_list, _} ->
         pair_per_asset_labels(metric, slugs, assets, labels_list)
     end
   end
@@ -246,12 +256,21 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalance do
     end
   end
 
+  defp ohlc_not_supported(metric),
+    do: {:error, "The ohlc aggregation is supported only in timeseriesData for #{metric}"}
+
   defp resolve_ids(metric, slugs, filters, opts) do
-    with {:ok, label_fqns} <- label_fqns(metric, slugs, filters, opts),
+    with {:ok, label_fqns, pairing_opts} <- label_fqns(metric, slugs, filters, opts),
          {:ok, rows} <- fetch_ids(slugs, label_fqns),
          {:ok, metric_id} <- metric_id(rows),
          {:ok, pairs} <-
-           pair_assets_with_labels(metric, slugs, ids_map(rows, "asset"), labels_map(rows)) do
+           pair_assets_with_labels(
+             metric,
+             slugs,
+             ids_map(rows, "asset"),
+             labels_map(rows),
+             pairing_opts
+           ) do
       {:ok, %{metric_id: metric_id, pairs: pairs}}
     end
   end
@@ -277,20 +296,21 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalance do
   end
 
   # The label comes from the selector. For the fixed-parameter metrics without a label in
-  # the selector, it is derived from the `label_key` (see MetricAdapter.SqlQuery)
+  # the selector, it is derived from the `label_key` (see MetricAdapter.SqlQuery).
+  # The third element holds the options for `pair_assets_with_labels/5`.
   defp label_fqns(metric, slugs, filters, opts) do
     case {Keyword.get(filters, :label_fqn), opts[:fixed_parameters]} do
       {label_fqn, _} when not is_nil(label_fqn) ->
-        {:ok, List.wrap(label_fqn)}
+        {:ok, List.wrap(label_fqn), []}
 
       {nil, %{"labels" => %{"parent_label_key" => _}}} ->
         {:error, "The metric #{metric} requires a 'labelFqn' or 'labelFqns' selector argument"}
 
       {nil, %{"labels" => %{"label_key" => label_key}}} when label_key in @per_asset_label_keys ->
-        {:ok, Enum.map(slugs, &"santiment/#{label_key}(#{&1}):v1")}
+        {:ok, Enum.map(slugs, &"santiment/#{label_key}(#{&1}):v1"), [per_asset_labels: true]}
 
       {nil, %{"labels" => %{"label_key" => label_key}}} ->
-        {:ok, ["santiment/#{label_key}:v1"]}
+        {:ok, ["santiment/#{label_key}:v1"], []}
 
       {nil, _} ->
         {:error, "The metric #{metric} requires a 'labelFqn' or 'labelFqns' selector argument"}

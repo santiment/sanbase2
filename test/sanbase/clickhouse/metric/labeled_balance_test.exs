@@ -79,6 +79,13 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalanceTest do
       assert LabeledBalance.source(metric, %{slug: "bitcoin"}, source: :legacy) == :legacy
     end
 
+    test "an unknown source option falls back to the env var" do
+      set_from_delta_slugs("bitcoin")
+
+      assert LabeledBalance.slugs_source(["bitcoin"], source: "delta") == :delta
+      assert LabeledBalance.slugs_source(["ethereum"], source: "delta") == :legacy
+    end
+
     test "is legacy for other metrics, other versions and other selectors" do
       set_from_delta_slugs("*")
 
@@ -98,7 +105,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalanceTest do
     end
   end
 
-  describe "pair_assets_with_labels/4" do
+  describe "pair_assets_with_labels/5" do
     @metric "labelled_historical_balance"
 
     test "one label is paired with every asset" do
@@ -134,6 +141,20 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalanceTest do
                )
 
       assert Enum.sort(pairs) == [{1526, 2}, {1681, 1}]
+    end
+
+    test "a per-asset label is paired only with its own asset" do
+      # The whale label of chainlink does not exist, so only the ethereum one is found
+      labels = %{"santiment/whale_usd_balance(ethereum):v1" => {1, "ethereum"}}
+
+      assert {:ok, [{1681, 1}]} =
+               LabeledBalance.pair_assets_with_labels(
+                 @metric,
+                 ["ethereum", "chainlink"],
+                 %{"ethereum" => 1681, "chainlink" => 1526},
+                 labels,
+                 per_asset_labels: true
+               )
     end
 
     test "labels of unknown slugs are dropped" do
@@ -407,6 +428,34 @@ defmodule Sanbase.Clickhouse.MetricAdapter.LabeledBalanceTest do
         assert_received {:view_sql, sql}
         assert sql =~ "default.cumulative_labeled_balance("
         assert sql =~ "arrayZip"
+      end)
+    end
+
+    test "the ohlc aggregation is supported only in timeseries_data" do
+      mock_clickhouse([], [])
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        assert {:error, error} =
+                 MetricAdapter.timeseries_data_per_slug(
+                   "combined_historical_balance_funds",
+                   %{slug: ["bitcoin", "ethereum"]},
+                   @from,
+                   @to,
+                   "1d",
+                   source: :delta,
+                   aggregation: :ohlc
+                 )
+
+        assert error =~ "The ohlc aggregation is supported only in timeseriesData"
+
+        assert {:error, ^error} =
+                 MetricAdapter.aggregated_timeseries_data(
+                   "combined_historical_balance_funds",
+                   %{slug: ["bitcoin", "ethereum"]},
+                   @from,
+                   @to,
+                   source: :delta,
+                   aggregation: :ohlc
+                 )
       end)
     end
 

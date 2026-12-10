@@ -180,6 +180,23 @@ defmodule SanbaseWeb.AdminUserAuth do
     end
   end
 
+  def on_mount(:ensure_user_can_grant_trials, _params, _session, socket) do
+    # Editor, Owner and Trial Granter pass
+    if SanbaseWeb.AdminEditPermission.can_grant_trials?(socket) do
+      {:cont, socket}
+    else
+      socket =
+        socket
+        |> Phoenix.LiveView.put_flash(
+          :error,
+          SanbaseWeb.AdminEditPermission.trial_denied_message(socket.assigns[:current_user])
+        )
+        |> Phoenix.LiveView.redirect(to: ~p"/admin")
+
+      {:halt, socket}
+    end
+  end
+
   def on_mount(:ensure_user_has_admin_panel_owner_role, _params, _session, socket) do
     roles = socket.assigns[:current_user_role_names] || []
 

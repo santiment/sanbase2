@@ -6,6 +6,7 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialToolTest do
 
   alias Anubis.Server.Frame
   alias Anubis.Server.Response
+  alias Sanbase.Accounts.UserRole
   alias Sanbase.Billing.Subscription
   alias Sanbase.Billing.Subscription.PromoTrial
   alias Sanbase.MCP.Knowledge.GrantTrialTool
@@ -26,6 +27,7 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialToolTest do
      ]}
   ]) do
     support = insert(:user, email: "support@santiment.net")
+    {:ok, _} = UserRole.create(support.id, role(:trial_granter).id)
     customer = insert(:user, email: "customer@example.com", stripe_customer_id: "cus_trial")
 
     %{support: support, customer: customer, frame: Frame.new(%{current_user: support})}
@@ -77,6 +79,40 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialToolTest do
 
     assert %{"granted_by" => "support@santiment.net", "source" => "mcp", "trial_days" => 30} =
              listed
+  end
+
+  defp team_member(roles) do
+    user = insert(:user, email: "team#{System.unique_integer([:positive])}@santiment.net")
+    for role <- roles, do: {:ok, _} = UserRole.create(user.id, role(role).id)
+    user
+  end
+
+  test "refuses team members without a role that may grant trials", %{
+    customer: customer,
+    plans: plans
+  } do
+    for roles <- [[], [:admin_panel_viewer]] do
+      assert {:error, "[permanent] Granting a trial needs the Trial Granter" <> _} =
+               grant(
+                 %{user_id: customer.id, plan_id: plans.plan_pro.id, trial_days: 14},
+                 Frame.new(%{current_user: team_member(roles)})
+               )
+    end
+
+    refute_received {:stripe_create_subscription, _}
+    refute Repo.exists?(PromoTrial)
+  end
+
+  test "admin panel editors and owners may grant trials too", %{plans: plans} do
+    for role <- [:admin_panel_editor, :admin_panel_owner] do
+      customer = insert(:user, stripe_customer_id: "cus_#{role}")
+
+      assert {:ok, %{"granted" => true}} =
+               grant(
+                 %{user_id: customer.id, plan_id: plans.plan_pro.id, trial_days: 14},
+                 Frame.new(%{current_user: team_member([role])})
+               )
+    end
   end
 
   test "allows at most 90 days", %{customer: customer, frame: frame, plans: plans} do

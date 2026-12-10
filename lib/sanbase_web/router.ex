@@ -20,8 +20,8 @@ defmodule SanbaseWeb.Router do
     {SanbaseWeb.AdminUserAuth, :ensure_user_has_admin_panel_owner_role}
   ]
 
-  # For the LiveViews that are nothing but a write form (mass notifications,
-  # new promo trials). Admin Panel Viewer is read-only, so it is rejected here;
+  # For the LiveViews that are nothing but a write form (mass notifications).
+  # Admin Panel Viewer is read-only, so it is rejected here;
   # Editor and Owner pass (`Sanbase.Admin.Permissions.can?(:edit, ..)`). Pages
   # that mix reading and writing stay on `@admin_panel_on_mount` and check each
   # write event via `on_mount {SanbaseWeb.AdminEditPermission, {:write_events, [...]}}`.
@@ -29,6 +29,14 @@ defmodule SanbaseWeb.Router do
     {SanbaseWeb.AdminUserAuth, :ensure_authenticated},
     {SanbaseWeb.AdminUserAuth, :extract_and_assign_current_user_roles},
     {SanbaseWeb.AdminUserAuth, :ensure_user_has_admin_panel_editor_role}
+  ]
+
+  # For granting promo trials: Editor, Owner or the narrower Trial Granter role.
+  @admin_panel_trial_granter_on_mount [
+    {SanbaseWeb.AdminUserAuth, :ensure_authenticated},
+    {SanbaseWeb.AdminUserAuth, :extract_and_assign_current_user_roles},
+    {SanbaseWeb.AdminUserAuth, :ensure_user_has_admin_panel_role},
+    {SanbaseWeb.AdminUserAuth, :ensure_user_can_grant_trials}
   ]
 
   pipeline :admin_pod_only do
@@ -408,9 +416,12 @@ defmodule SanbaseWeb.Router do
       live "/promo_trials", Admin.PromoTrialLive.Index, :index
     end
 
-    # These pages send notifications or start trials: Editor or Owner only.
-    live_session :admin_panel_write_forms, on_mount: @admin_panel_editor_on_mount do
+    live_session :promo_trials_grant, on_mount: @admin_panel_trial_granter_on_mount do
       live "/promo_trials/new", Admin.PromoTrialLive.Form, :new
+    end
+
+    # These pages send notifications: Editor or Owner only.
+    live_session :admin_panel_write_forms, on_mount: @admin_panel_editor_on_mount do
       live "/notifications/manual/discord", NotificationsLive.ManualDiscordFormLive
       live "/notifications/manual/email", NotificationsLive.ManualEmailFormLive
       live "/notifications/broadcast", NotificationsLive.BroadcastNotificationFormLive

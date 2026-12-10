@@ -5,7 +5,8 @@ defmodule SanbaseWeb.Admin.WritePagesViewerDeniedTest do
   Pages that are nothing but a write form (mass notifications, new promo trials)
   redirect a Viewer away on mount. Pages that mix reading and writing stay open to
   a Viewer, but every write event is refused. Either way the error tells the
-  Viewer the exact call that grants them the Editor role.
+  Viewer the exact call that grants them the Editor role - or, for promo trials,
+  the narrower Trial Granter role, which is enough there.
   """
   use SanbaseWeb.ConnCase, async: false
 
@@ -21,8 +22,7 @@ defmodule SanbaseWeb.Admin.WritePagesViewerDeniedTest do
     "/admin/notifications/broadcast",
     "/admin/notifications/manual/email",
     "/admin/notifications/manual/discord",
-    "/admin/notifications/digest/metric_created",
-    "/admin/promo_trials/new"
+    "/admin/notifications/digest/metric_created"
   ]
 
   # {path, the events on it that write}. The guard halts before the handler runs,
@@ -31,8 +31,6 @@ defmodule SanbaseWeb.Admin.WritePagesViewerDeniedTest do
     {"/admin/subscription_grants", ~w(apply_grant re_expand revoke)},
     {"/admin/bundle_subscriptions",
      ~w(create toggle_item set_item_quantity resync cancel_subscription reactivate_subscription delete_subscription)},
-    {"/admin/promo_trials",
-     ~w(edit_days save_days confirm_cancel_all confirm_cancel_subscription do_confirmed)},
     {"/admin/bundle_offering",
      ~w(activate_bundle deactivate_bundle activate_business deactivate_business)},
     {"/admin/bundle_packages", ~w(publish)},
@@ -68,6 +66,53 @@ defmodule SanbaseWeb.Admin.WritePagesViewerDeniedTest do
       {_user, conn} = sign_in(:role_admin_panel_editor)
 
       assert {:ok, _view, _html} = live(conn, unquote(path))
+    end
+  end
+
+  @promo_trial_write_events ~w(edit_days save_days confirm_cancel_all confirm_cancel_subscription do_confirmed)
+
+  defp grant_trial_granter_call(user),
+    do: "Sanbase.Accounts.UserRole.create(#{user.id}, #{Role.trial_granter_role_id()})"
+
+  describe "promo trials, which the Trial Granter role may also grant" do
+    test "a viewer is redirected away from the new trial form and told how to get Trial Granter" do
+      {user, conn} = sign_in(:role_admin_panel_viewer)
+
+      assert {:error, {:redirect, %{to: "/admin", flash: flash}}} =
+               live(conn, "/admin/promo_trials/new")
+
+      assert flash["error"] =~ "You need the Trial Granter, Admin Panel Editor or"
+      assert flash["error"] =~ grant_trial_granter_call(user)
+    end
+
+    test "a viewer can open the promo trials but its write events are refused" do
+      {user, conn} = sign_in(:role_admin_panel_viewer)
+
+      {:ok, view, _html} = live(conn, "/admin/promo_trials")
+
+      for event <- @promo_trial_write_events do
+        html = render_hook(view, event, %{})
+
+        assert html =~ "You need the Trial Granter, Admin Panel Editor or", event
+        assert html =~ grant_trial_granter_call(user), event
+      end
+    end
+
+    test "editors, owners and viewers with the Trial Granter role can mount the new trial form" do
+      for role <- [:role_admin_panel_editor, :role_admin_panel_owner] do
+        {_user, conn} = sign_in(role)
+        assert {:ok, _view, _html} = live(conn, "/admin/promo_trials/new")
+      end
+
+      {user, conn} = sign_in(:role_admin_panel_viewer)
+      {:ok, _} = UserRole.create(user.id, role(:trial_granter).id)
+      assert {:ok, _view, _html} = live(conn, "/admin/promo_trials/new")
+    end
+
+    test "the Trial Granter role alone does not open the admin panel" do
+      {_user, conn} = sign_in(:trial_granter)
+
+      assert get(conn, "/admin/promo_trials/new").status == 401
     end
   end
 

@@ -36,6 +36,44 @@ defmodule SanbaseWeb.AdminEditPermission do
     {:cont, socket}
   end
 
+  # Same, for the events that grant, extend or cancel promo trials: those also pass
+  # for the Trial Granter role (see `Sanbase.Admin.Permissions.can_grant_trials?/1`).
+  def on_mount({:trial_write_events, events}, _params, _session, socket)
+      when is_list(events) do
+    socket =
+      Phoenix.LiveView.attach_hook(socket, :require_grant_trials, :handle_event, fn
+        event, _params, socket ->
+          if event in events and not can_grant_trials?(socket),
+            do: {:halt, put_trial_denied_flash(socket)},
+            else: {:cont, socket}
+      end)
+
+    {:cont, socket}
+  end
+
+  @doc "Whether the roles in the socket or assigns allow granting promo trials."
+  def can_grant_trials?(%Phoenix.LiveView.Socket{assigns: assigns}),
+    do: can_grant_trials?(assigns)
+
+  def can_grant_trials?(assigns) when is_map(assigns),
+    do: Permissions.can_grant_trials?(roles: Map.get(assigns, :current_user_role_names) || [])
+
+  @doc "Puts the error flash that says which roles may grant trials and how to get one."
+  def put_trial_denied_flash(%Phoenix.LiveView.Socket{} = socket) do
+    Phoenix.LiveView.put_flash(
+      socket,
+      :error,
+      trial_denied_message(socket.assigns[:current_user])
+    )
+  end
+
+  @doc "The error shown when granting, extending or cancelling a promo trial is refused."
+  def trial_denied_message(user) do
+    "You need the Trial Granter, Admin Panel Editor or Admin Panel Owner role to do this. " <>
+      "To get Trial Granter, ask a Backend Team member (ivan.i or tsvetozar.p) to run: " <>
+      "Sanbase.Accounts.UserRole.create(#{user_id(user)}, #{Role.trial_granter_role_id()})"
+  end
+
   @doc "Whether the roles in the socket or assigns allow writing."
   def can_edit?(%Phoenix.LiveView.Socket{assigns: assigns}), do: can_edit?(assigns)
   def can_edit?(%Plug.Conn{assigns: assigns}), do: can_edit?(assigns)

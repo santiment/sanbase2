@@ -84,6 +84,39 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.IndexTest do
     assert params.cancel_at == params.trial_end - 60
   end
 
+  test "a viewer with the Trial Granter role may extend a trial", context do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         update_subscription: fn _stripe_id, _params ->
+           StripeApiTestResponse.update_subscription_resp(status: "trialing")
+         end
+       ]}
+    ])
+
+    granter = insert(:user, email: "granter@santiment.net")
+
+    for role <- [:admin_panel_viewer, :trial_granter],
+        do: {:ok, _} = Sanbase.Accounts.UserRole.create(granter.id, role(role).id)
+
+    {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(granter)
+    conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)
+
+    {:ok, view, _html} = live(conn, "/admin/promo_trials")
+
+    view
+    |> element("button[phx-click='edit_days'][phx-value-id='#{context.promo_trial.id}']")
+    |> render_click()
+
+    view |> element("button[phx-click='shift_days'][phx-value-days='7']") |> render_click()
+
+    view
+    |> element("button[phx-click='save_days'][phx-value-id='#{context.promo_trial.id}']")
+    |> render_click()
+
+    assert Repo.get(PromoTrial, context.promo_trial.id).trial_days == 21
+  end
+
   test "cancelling all subscriptions of a promo trial propagates to Stripe", context do
     test_pid = self()
 

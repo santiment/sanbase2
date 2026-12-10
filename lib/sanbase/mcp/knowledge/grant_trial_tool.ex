@@ -10,9 +10,10 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialTool do
   - Confirm the user, plan and length with the team member first: this changes a real
     customer's account.
 
-  The trial is refused when the user already has an active, trialing or past due
-  subscription to the same product - an upgrade or extension is done from the admin panel.
-  Every trial records the team member who granted it, and that it came from the MCP.
+  Only team members with the Trial Granter, Admin Panel Editor or Admin Panel Owner role
+  may grant trials, as in the admin panel. The trial is refused when
+  the user already has an active, trialing or past due subscription to the same product -
+  an upgrade or extension is done from the admin panel. Every trial records the team member who granted it, and that it came from the MCP.
   """
 
   use Anubis.Server.Component, type: :tool
@@ -22,7 +23,9 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialTool do
   require Logger
 
   alias Anubis.Server.Response
+  alias Sanbase.Accounts.Role
   alias Sanbase.Accounts.User
+  alias Sanbase.Admin.Permissions
   alias Sanbase.Billing.Plan
   alias Sanbase.Billing.Subscription
   alias Sanbase.Billing.Subscription.PromoTrial
@@ -73,7 +76,8 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialTool do
     granted_by = frame.assigns.current_user
 
     result =
-      with :ok <- validate_trial_days(trial_days),
+      with :ok <- check_can_grant(granted_by),
+           :ok <- validate_trial_days(trial_days),
            {:ok, user} <- fetch_user(user_id),
            {:ok, plan} <- fetch_plan(plan_id),
            :ok <- check_no_current_subscription(user, plan) do
@@ -81,6 +85,23 @@ defmodule Sanbase.MCP.Knowledge.GrantTrialTool do
       end
 
     {:reply, to_response(result), frame}
+  end
+
+  # The knowledge MCP role alone is not enough: the same roles as in the admin panel.
+  defp check_can_grant(%User{id: user_id}) do
+    role_names = Map.get(Role.role_names_by_user_ids([user_id]), user_id, [])
+
+    case Permissions.can_grant_trials?(roles: role_names) do
+      true ->
+        :ok
+
+      false ->
+        {:error,
+         ToolError.permanent(
+           "Granting a trial needs the Trial Granter, Admin Panel Editor or Admin Panel " <>
+             "Owner role. Ask an Admin Panel Owner to grant you the Trial Granter role."
+         )}
+    end
   end
 
   defp validate_trial_days(days) when is_integer(days) and days in 1..@max_trial_days, do: :ok

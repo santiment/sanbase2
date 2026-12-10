@@ -20,7 +20,6 @@ defmodule Sanbase.Billing.Subscription do
 
   require Logger
 
-  # SAN balance discount only applies to Sanbase plans
   @percent_discount_1000_san 20
   @generic_error_message """
 
@@ -354,7 +353,7 @@ defmodule Sanbase.Billing.Subscription do
   end
 
   defp do_subscribe(user, plan, card_token, coupon) do
-    with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, coupon),
+    with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, plan, coupon),
          :ok <- has_active_subscriptions(user, plan),
          :ok <- ensure_plan_is_for_sale(user, plan),
          {:ok, user} <- Billing.create_or_update_stripe_customer(user, card_token),
@@ -378,7 +377,7 @@ defmodule Sanbase.Billing.Subscription do
   end
 
   defp do_subscribe2(user, plan, payment_method_id, coupon) do
-    with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, coupon),
+    with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, plan, coupon),
          :ok <- has_active_subscriptions(user, plan),
          :ok <- ensure_plan_is_for_sale(user, plan),
          {:ok, user} <- StripeApi.attach_payment_method_to_customer(user, payment_method_id),
@@ -519,7 +518,10 @@ defmodule Sanbase.Billing.Subscription do
     with :ok <- check_can_upgrade_downgrade(db_subscription),
          :ok <- check_same_product(db_subscription, plan),
          :ok <- check_trial_allowed_on_plan(db_subscription, plan),
-         {:ok, stripe_subscription} <- StripeApi.upgrade_downgrade(db_subscription, plan),
+         {:ok, stripe_subscription} <-
+           StripeApi.upgrade_downgrade(db_subscription, plan,
+             coupon: san_holder_coupon_on_plan_change(db_subscription, plan)
+           ),
          {:ok, db_subscription} <-
            sync_subscription_with_stripe(stripe_subscription, db_subscription),
          db_subscription <- default_preload(db_subscription, force: true) do
@@ -959,18 +961,9 @@ defmodule Sanbase.Billing.Subscription do
     end
   end
 
-  # When user doesn't provide coupon - check if he has SAN staked (only for Sanbase plans)
-  defp create_stripe_subscription(user, %Plan{product_id: product_id} = plan, nil) do
-    percent_off =
-      case product_id == @product_sanbase do
-        true ->
-          user
-          |> User.san_balance_or_zero()
-          |> percent_discount()
-
-        false ->
-          nil
-      end
+  # When user doesn't provide coupon - check if he holds enough SAN
+  defp create_stripe_subscription(user, plan, nil) do
+    percent_off = san_holder_percent_off(user, plan)
 
     # recalc percent off if customer buys annual subscription and is within 30 days from trial start date
     # comment temporarily until we decide to bring the annual discounts back
@@ -1044,10 +1037,36 @@ defmodule Sanbase.Billing.Subscription do
 
   defp update_subscription_with_coupon(subscription, nil), do: {:ok, subscription}
 
+  # The SAN holder discount is for Sanbase plans only. SanAPI plans are never
+  # discounted for holding SAN, neither automatically nor with `@san_holder_coupon`.
+  defp san_holder_percent_off(user, %Plan{product_id: @product_sanbase}) do
+    user
+    |> User.san_balance_or_zero()
+    |> percent_discount()
+  end
+
+  defp san_holder_percent_off(_user, _plan), do: nil
+
+  # A SAN holder who moves to another Sanbase plan gets the same discount as one
+  # who subscribes to it. `StripeApi.upgrade_downgrade/3` adds it only when the
+  # subscription has no discount yet.
+  defp san_holder_coupon_on_plan_change(db_subscription, %Plan{product_id: @product_sanbase}) do
+    %{user: user} = Repo.preload(db_subscription, :user)
+
+    if User.san_balance_or_zero(user) >= 1000, do: @san_holder_coupon
+  end
+
+  defp san_holder_coupon_on_plan_change(_db_subscription, _plan), do: nil
+
   defp percent_discount(balance) when balance >= 1000, do: @percent_discount_1000_san
   defp percent_discount(_), do: nil
 
-  defp maybe_validate_san_holder_coupon(user, @san_holder_coupon) do
+  defp maybe_validate_san_holder_coupon(_user, %Plan{product_id: product_id}, @san_holder_coupon)
+       when product_id != @product_sanbase do
+    {:error, "This discount code is only available for Sanbase plans"}
+  end
+
+  defp maybe_validate_san_holder_coupon(user, _plan, @san_holder_coupon) do
     if User.san_balance_or_zero(user) >= 1000 do
       {:ok, @san_holder_coupon}
     else
@@ -1055,7 +1074,7 @@ defmodule Sanbase.Billing.Subscription do
     end
   end
 
-  defp maybe_validate_san_holder_coupon(_user, coupon), do: {:ok, coupon}
+  defp maybe_validate_san_holder_coupon(_user, _plan, coupon), do: {:ok, coupon}
 
   defp fetch_current_subscription(user_id, product_id) do
     __MODULE__

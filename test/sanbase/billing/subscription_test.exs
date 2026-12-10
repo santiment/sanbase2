@@ -109,6 +109,26 @@ defmodule Sanbase.Billing.SubscriptionTest do
       assert {:error, "You need at least 1000 SAN tokens to use this discount code"} = result
     end
 
+    test "automatic discount (no coupon) is not applied to SanAPI plans", context do
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
+      plan = context.plans.plan_business_pro_monthly
+
+      {:ok, subscription} = Subscription.subscribe(user, plan, "card_token", nil)
+
+      assert subscription.status == :active
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_coupon, [:_])
+    end
+
+    test "SAN_HOLDER_1000 coupon is rejected for SanAPI plans", context do
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
+      plan = context.plans.plan_business_pro_monthly
+
+      result = Subscription.subscribe(user, plan, "card_token", "SAN_HOLDER_1000")
+
+      assert {:error, "This discount code is only available for Sanbase plans"} = result
+      refute Sanbase.MimicHelpers.called?(StripeApi, :retrieve_coupon, ["SAN_HOLDER_1000"])
+    end
+
     test "other coupons pass through unchanged", context do
       user = insert(:user, email: unique_str("test") <> "@example.com")
       plan = context.plans.plan_pro_sanbase
@@ -128,6 +148,73 @@ defmodule Sanbase.Billing.SubscriptionTest do
 
       assert subscription.status == :active
       assert Sanbase.MimicHelpers.called?(StripeApi, :retrieve_coupon, ["OTHER_COUPON"])
+    end
+  end
+
+  describe "#update_subscription - SAN holder discount on plan change" do
+    test "adds the SAN holder coupon on a Sanbase plan change", context do
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
+      subscription = insert(:subscription_pro_sanbase, user: user, stripe_id: "sub_plan_change")
+
+      params = change_plan(subscription, context.plans.plan_pro_sanbase_yearly)
+
+      assert params[:coupon] == "SAN_HOLDER_1000"
+    end
+
+    test "keeps an existing discount on a Sanbase plan change", context do
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
+      subscription = insert(:subscription_pro_sanbase, user: user, stripe_id: "sub_plan_change")
+      discount = %{coupon: %{id: "existing_coupon", percent_off: 10}}
+
+      params = change_plan(subscription, context.plans.plan_pro_sanbase_yearly, discount)
+
+      refute Map.has_key?(params, :coupon)
+    end
+
+    test "adds no coupon when the user holds less than 1000 SAN", context do
+      user =
+        insert(:user, email: unique_str("test") <> "@example.com", san_balance: Decimal.new(999))
+
+      subscription = insert(:subscription_pro_sanbase, user: user, stripe_id: "sub_plan_change")
+
+      params = change_plan(subscription, context.plans.plan_pro_sanbase_yearly)
+
+      refute Map.has_key?(params, :coupon)
+    end
+
+    test "adds no coupon on a SanAPI plan change", context do
+      user = insert(:staked_user, email: unique_str("test") <> "@example.com")
+
+      subscription =
+        insert(:subscription_business_max_monthly, user: user, stripe_id: "sub_plan_change")
+
+      params = change_plan(subscription, context.plans.plan_business_max_yearly)
+
+      refute Map.has_key?(params, :coupon)
+    end
+
+    # Changes the plan against a stubbed Stripe and returns the params sent to
+    # Stripe's subscription update.
+    defp change_plan(subscription, plan, discount \\ nil) do
+      {:ok, stripe_subscription} =
+        StripeApiTestResponse.retrieve_subscription_resp(stripe_id: subscription.stripe_id)
+
+      stripe_subscription = %{stripe_subscription | discount: discount}
+      test_pid = self()
+
+      Sanbase.Mock.prepare_mock(Stripe.Subscription, :retrieve, fn _id, _opts ->
+        {:ok, stripe_subscription}
+      end)
+      |> Sanbase.Mock.prepare_mock(Stripe.Subscription, :update, fn _id, params, _opts ->
+        send(test_pid, {:update_params, params})
+        StripeApiTestResponse.update_subscription_resp()
+      end)
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        assert {:ok, _} = Subscription.update_subscription(subscription, plan)
+      end)
+
+      assert_receive {:update_params, params}
+      params
     end
   end
 

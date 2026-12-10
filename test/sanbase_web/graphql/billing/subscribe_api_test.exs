@@ -53,7 +53,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       {StripeApi, [:passthrough], [delete_default_card: fn _ -> :ok end]},
       {Sanbase.StripeApi, [:passthrough],
        [
-         upgrade_downgrade: fn _, _ ->
+         upgrade_downgrade: fn _, _, _ ->
            StripeApiTestResponse.update_subscription_resp()
          end
        ]},
@@ -399,7 +399,8 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
          ]}
       ])
 
-      query = subscribe_mutation(context.plans.plan_essential.id)
+      # The SAN holder discount coupon is only created for Sanbase plans
+      query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
 
       assert capture_log(fn ->
                error_msg = execute_mutation_with_error(context.conn, query)
@@ -538,7 +539,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
         end)
       end
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
     end
 
     test "returns error if subscription is scheduled for cancellation", context do
@@ -577,7 +578,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
                  assert execute_mutation_with_error(context.conn, query) == error
                end) =~ error
 
-        refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+        refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
       end
     end
 
@@ -622,7 +623,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [],
          [
-           upgrade_downgrade: fn _, _ ->
+           upgrade_downgrade: fn _, _, _ ->
              {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
            end
          ]}
@@ -642,7 +643,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       Sanbase.MimicHelpers.stub_mocks([
         {Sanbase.StripeApi, [],
          [
-           upgrade_downgrade: fn _, _ ->
+           upgrade_downgrade: fn _, _, _ ->
              {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
            end
          ]}
@@ -665,7 +666,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
         assert_trial_plan_change_refused(context.conn, subscription, plan)
       end
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
     end
 
     test "a trialing subscription can be downgraded, keeping the trial and charging nothing",
@@ -676,7 +677,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = update_subscription_mutation(subscription.id, basic.id)
       execute_mutation(context.conn, query, "updateSubscription")
 
-      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: basic.id}])
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: basic.id}, :_])
 
       refute Sanbase.MimicHelpers.called?(StripeApi, :update_subscription, [
                :_,
@@ -693,7 +694,11 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = update_subscription_mutation(subscription.id, yearly.id)
       execute_mutation(context.conn, query, "updateSubscription")
 
-      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [
+               :_,
+               %{id: yearly.id},
+               :_
+             ])
 
       refute Sanbase.MimicHelpers.called?(StripeApi, :update_subscription, [
                :_,
@@ -711,7 +716,11 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
         query = update_subscription_mutation(subscription.id, plan.id)
         execute_mutation(context.conn, query, "updateSubscription")
 
-        assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: plan.id}])
+        assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [
+                 :_,
+                 %{id: plan.id},
+                 :_
+               ])
       end
     end
 
@@ -725,7 +734,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
         assert_trial_plan_change_refused(context.conn, subscription, plan)
       end
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
     end
 
     test "a trialing BUSINESS_PRO subscription cannot be moved up to BUSINESS_MAX", context do
@@ -737,7 +746,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
         context.plans.plan_business_max_monthly
       )
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
     end
 
     test "a subscription whose status is stale but whose trial has not ended is still guarded",
@@ -752,7 +761,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
 
       assert_trial_plan_change_refused(context.conn, subscription, context.plans.plan_max_sanbase)
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
     end
 
     test "a trialing subscription can move between trialled plans", context do
@@ -762,7 +771,11 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = update_subscription_mutation(subscription.id, yearly.id)
       execute_mutation(context.conn, query, "updateSubscription")
 
-      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [
+               :_,
+               %{id: yearly.id},
+               :_
+             ])
     end
 
     test "a subscription whose trial has ended can change interval", context do
@@ -778,7 +791,12 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = update_subscription_mutation(subscription.id, yearly.id)
 
       execute_mutation(context.conn, query, "updateSubscription")
-      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, %{id: yearly.id}])
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [
+               :_,
+               %{id: yearly.id},
+               :_
+             ])
     end
 
     test "a non-trialing Sanbase PRO subscription can be upgraded to MAX", context do
@@ -793,7 +811,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = update_subscription_mutation(subscription.id, context.plans.plan_max_sanbase.id)
 
       execute_mutation(context.conn, query, "updateSubscription")
-      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      assert Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
     end
 
     test "a subscription cannot be moved to another product's plan", context do
@@ -813,7 +831,7 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
                         "as it is a different product"
              end) =~ "as it is a different product"
 
-      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :upgrade_downgrade, [:_, :_, :_])
 
       reloaded = Sanbase.Repo.reload!(subscription) |> Sanbase.Repo.preload(:plan)
       assert reloaded.plan_id == subscription.plan_id

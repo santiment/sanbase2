@@ -35,6 +35,19 @@ defmodule Sanbase.Billing.Plan.SanbaseAccessChecker do
   @business_max_plan_stats Plan.upgrade_plan(@business_pro_plan_stats, extends: %{})
   @custom_plan_stats Plan.upgrade_plan(@business_max_plan_stats, extends: %{})
 
+  # Institutional includes the full Sanbase experience, which is what MAX is. It
+  # is a SanAPI plan, so this is reached whenever such a customer opens Sanbase
+  # without a separate Sanbase subscription - the same route a bundle takes, only
+  # answering as MAX instead of PRO because Sanbase is part of what was sold.
+  @institutional_plan_stats Plan.upgrade_plan(@sanbase_max_plan_stats, extends: %{})
+
+  # Enterprise is Institutional plus more API, so its Sanbase experience is the same
+  # one - MAX. Derived from `@sanbase_max_plan_stats` rather than from
+  # `@institutional_plan_stats` on purpose: the two coincide today, and deriving one
+  # from the other would make a future change to Institutional's Sanbase side change
+  # Enterprise's silently.
+  @enterprise_plan_stats Plan.upgrade_plan(@sanbase_max_plan_stats, extends: %{})
+
   def historical_data_in_days(_subscription_product, plan) do
     plan_stats(plan)
     |> Map.get(:historical_data_in_days)
@@ -59,7 +72,24 @@ defmodule Sanbase.Billing.Plan.SanbaseAccessChecker do
     |> Map.get(:access_paywalled_insights, false)
   end
 
+  # `alerts_limit/1` and `can_access_paywalled_insights?/1` are called directly
+  # from resolvers with the plan name from the request context, bypassing
+  # `AccessChecker`. This function therefore has to handle every plan type
+  # itself rather than relying on the dispatcher.
   defp plan_stats(plan) do
+    case Plan.type(plan) do
+      # Bundles are a SanAPI product and Sanbase is not part of what was sold, so their
+      # Sanbase experience is FREE's. Institutional and Enterprise include Sanbase and
+      # are answered by name above.
+      :bundle ->
+        standard_or_custom_plan_stats(Sanbase.Billing.Plan.Bundle.sanbase_equivalent_plan())
+
+      _ ->
+        standard_or_custom_plan_stats(plan)
+    end
+  end
+
+  defp standard_or_custom_plan_stats(plan) do
     case plan do
       "FREE" -> @free_plan_stats
       "BASIC" -> @basic_plan_stats
@@ -68,6 +98,8 @@ defmodule Sanbase.Billing.Plan.SanbaseAccessChecker do
       "MAX" -> @sanbase_max_plan_stats
       "BUSINESS_PRO" -> @business_pro_plan_stats
       "BUSINESS_MAX" -> @business_max_plan_stats
+      "INSTITUTIONAL" -> @institutional_plan_stats
+      "ENTERPRISE" -> @enterprise_plan_stats
       "CUSTOM" -> @custom_plan_stats
       "CUSTOM_" <> _ -> @custom_plan_stats
     end

@@ -7,37 +7,30 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
   or a watchlist. When a watchlist is provided it is converted by the Trigger module
   to a list of addresses and that is all the alert sees.
   """
-  @behaviour Sanbase.Alert.Trigger.Settings.Behaviour
-
   use Vex.Struct
+  use Sanbase.Alert.Trigger.Settings.TriggerSettingsBase, trigger_type: "wallet_assets_held"
 
   import Sanbase.Alert.Validation
-  import Sanbase.DateTimeUtils, only: [round_datetime: 1]
+  import Sanbase.Utils.DateTime, only: [round_datetime: 1]
 
   alias __MODULE__
   alias Sanbase.Alert.Type
   alias Sanbase.Clickhouse.HistoricalBalance
 
-  @derive {Jason.Encoder, except: [:filtered_target, :triggered?, :payload, :template_kv]}
-  @trigger_type "wallet_assets_held"
-
   @enforce_keys [:type, :channel, :target]
-  defstruct type: @trigger_type,
-            channel: nil,
-            selector: nil,
-            target: nil,
-            operation: nil,
-            time_window: "1d",
-            # State keeps the list of assets that the address has held
-            # during the last check. On every run the newly generated
-            # list of assets is compared against the one stored in the
-            # state. If there is a difference, the alert is triggered.
-            state: %{},
-            # Private fields, not stored in DB.
-            filtered_target: %{list: []},
-            triggered?: false,
-            payload: %{},
-            template_kv: %{}
+  defstruct [
+              type: @trigger_type,
+              channel: nil,
+              selector: nil,
+              target: nil,
+              operation: nil,
+              time_window: "1d",
+              # State keeps the list of assets that the address has held
+              # during the last check. On every run the newly generated
+              # list of assets is compared against the one stored in the
+              # state. If there is a difference, the alert is triggered.
+              state: %{}
+            ] ++ TriggerSettingsBase.private_struct_fields()
 
   @type t :: %__MODULE__{
           type: Type.trigger_type(),
@@ -54,9 +47,6 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
   validates(:channel, &valid_notification_channel?/1)
   validates(:target, &valid_crypto_address?/1)
   validates(:selector, &valid_infrastructure_selector?/1)
-
-  @spec type() :: String.t()
-  def type(), do: @trigger_type
 
   def post_create_process(%Sanbase.Alert.Trigger{} = trigger), do: fill_current_state(trigger)
   def post_update_process(%Sanbase.Alert.Trigger{} = trigger), do: fill_current_state(trigger)
@@ -84,29 +74,24 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
         filtered_target: %{list: target_list},
         selector: selector
       }) do
-    data =
-      target_list
-      |> Enum.map(fn address ->
+    # Fail on any address error: skipping it would report all its assets as new next run
+    result =
+      Enum.reduce_while(target_list, {:ok, []}, fn address, {:ok, acc} ->
         address = Sanbase.BlockchainAddress.to_internal_format(address)
 
         selector = %{address: address, infrastructure: selector.infrastructure}
 
-        with {:ok, result} when is_list(result) <- assets_held(selector) do
-          slugs_list = Enum.map(result, & &1.slug)
+        case assets_held(selector) do
+          {:ok, result} when is_list(result) ->
+            slugs_list = Enum.map(result, & &1.slug)
+            {:cont, {:ok, [{address, slugs_list} | acc]}}
 
-          {address, slugs_list}
-        else
-          result ->
-            raise("""
-            The result returned from assets_held in WalletAssetsHeldTriggerSettings has \
-            different format than the expected one.
-            Got: #{inspect(result)}
-            """)
+          {:error, _} = error ->
+            {:halt, error}
         end
       end)
-      |> Enum.reject(&(match?({:error, _}, &1) or match?({:ok, []}, &1)))
 
-    {:ok, data}
+    with {:ok, pairs} <- result, do: {:ok, Enum.reverse(pairs)}
   end
 
   defp assets_held(%{} = selector) do
@@ -115,7 +100,7 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
       |> Sanbase.Cache.hash()
 
     Sanbase.Cache.get_or_store(cache_key, fn ->
-      {:ok, _} = HistoricalBalance.assets_held_by_address(selector)
+      HistoricalBalance.assets_held_by_address(selector)
     end)
   end
 
@@ -123,20 +108,15 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
     import Sanbase.Alert.Utils
 
     alias Sanbase.Alert.ResultBuilder
+    alias Sanbase.Alert.Trigger.Settings.TriggerSettingsBase
 
     def triggered?(%WalletAssetsHeldTriggerSettings{triggered?: triggered}),
       do: triggered
 
     def evaluate(%WalletAssetsHeldTriggerSettings{} = settings, _trigger) do
-      case WalletAssetsHeldTriggerSettings.get_data(settings) do
-        {:ok, data} when is_list(data) and data != [] ->
-          build_result(data, settings)
-
-        _ ->
-          # TODO: Handle errror case
-          settings = %{settings | triggered?: false}
-          {:ok, settings}
-      end
+      TriggerSettingsBase.default_evaluate(WalletAssetsHeldTriggerSettings, settings, fn data ->
+        build_result(data, settings)
+      end)
     end
 
     def build_result(current_slugs, %WalletAssetsHeldTriggerSettings{} = settings) do

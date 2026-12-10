@@ -24,6 +24,7 @@ defmodule Sanbase.SocialData.MetricAdapter do
     ## Community messages count counts the total amount of messages in a project's
     # own social medium. All messages are counted. Handles spam
     "community_messages_count_telegram",
+    "community_messages_count_reddit",
     "community_messages_count_total"
   ]
 
@@ -32,16 +33,13 @@ defmodule Sanbase.SocialData.MetricAdapter do
                                            "social_dominance_#{source}"
                                          end)
 
-  @sentiment_timeseries_metrics for name <- ["sentiment"],
-                                    source <- @sources,
-                                    type <- [
-                                      "positive",
-                                      "negative",
-                                      "balance",
-                                      "volume_consumed",
-                                      "weighted"
-                                    ],
-                                    do: "#{name}_#{type}_#{source}"
+  @supported_sentiment_types Sanbase.SocialData.Sentiment.supported_sentiment_types()
+
+  # List of the metrics so searching for the stirng in the code base can lead to here:
+  #
+  @sentiment_timeseries_metrics for source <- @sources,
+                                    type <- @supported_sentiment_types,
+                                    do: "sentiment_#{type}_#{source}"
 
   @active_users_timeseries_metrics ["social_active_users"]
   @timeseries_metrics @social_dominance_timeseries_metrics ++
@@ -72,6 +70,9 @@ defmodule Sanbase.SocialData.MetricAdapter do
   def has_incomplete_data?(_), do: false
 
   @impl Sanbase.Metric.Behaviour
+  def version_scope(_metric), do: "social"
+
+  @impl Sanbase.Metric.Behaviour
   def complexity_weight(_), do: @default_complexity_weight
 
   @impl Sanbase.Metric.Behaviour
@@ -84,10 +85,13 @@ defmodule Sanbase.SocialData.MetricAdapter do
            when is_map(s) and (is_map_key(s, :text) or is_map_key(s, :contract_address))
 
   @impl Sanbase.Metric.Behaviour
-  def timeseries_data("nft_social_volume", selector, from, to, interval, _opts)
+  def timeseries_data("nft_social_volume", selector, from, to, interval, opts)
       when is_supported_nft_sv_selector(selector) do
+    is_market_metric = Keyword.get(opts, :is_market_metric, false)
+
     Sanbase.SocialData.social_volume(selector, from, to, interval, "total",
-      metric: "nft_social_volume"
+      metric: "nft_social_volume",
+      is_market_metric: is_market_metric
     )
     |> transform_to_value_pairs(:mentions_count)
   end
@@ -108,21 +112,27 @@ defmodule Sanbase.SocialData.MetricAdapter do
         from,
         to,
         interval,
-        _opts
+        opts
       )
       when is_binary(contract) do
+    is_market_metric = Keyword.get(opts, :is_market_metric, false)
+
     Sanbase.SocialData.social_volume(selector, from, to, interval, "total",
-      metric: "nft_social_volume"
+      metric: "nft_social_volume",
+      is_market_metric: is_market_metric
     )
     |> transform_to_value_pairs(:mentions_count)
   end
 
   @impl Sanbase.Metric.Behaviour
-  def timeseries_data(metric, selector, from, to, interval, _opts)
+  def timeseries_data(metric, selector, from, to, interval, opts)
       when metric in @social_volume_timeseries_metrics do
     "social_volume_" <> source = metric
+    is_market_metric = Keyword.get(opts, :is_market_metric, false)
 
-    Sanbase.SocialData.social_volume(selector, from, to, interval, source)
+    Sanbase.SocialData.social_volume(selector, from, to, interval, source,
+      is_market_metric: is_market_metric
+    )
     |> transform_to_value_pairs(:mentions_count)
   end
 
@@ -145,6 +155,8 @@ defmodule Sanbase.SocialData.MetricAdapter do
   def timeseries_data(metric, %{} = selector, from, to, interval, _opts)
       when metric in @sentiment_timeseries_metrics do
     "sentiment_" <> type_source = metric
+    # Here it returns the type as we've already stripped the leading 'sentiment_'
+    # from the metric
     {type, source} = SocialHelper.split_by_source(type_source)
 
     Sanbase.SocialData.sentiment(selector, from, to, interval, source, type)
@@ -154,6 +166,10 @@ defmodule Sanbase.SocialData.MetricAdapter do
   def timeseries_data(metric, %{source: _source} = selector, from, to, interval, _opts)
       when metric in @active_users_timeseries_metrics do
     Sanbase.SocialData.social_active_users(selector, from, to, interval)
+  end
+
+  def timeseries_data(_metric, selector, _from, _to, _interval, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -176,7 +192,7 @@ defmodule Sanbase.SocialData.MetricAdapter do
             aggregation = Keyword.get(opts, :aggregation) || metadata.default_aggregation
 
             value =
-              Sanbase.MathAggregation.compute(result, aggregation, & &1.value)
+              Sanbase.Utils.MathAggregation.compute(result, aggregation, & &1.value)
               |> Sanbase.Math.round_float()
 
             {:ok, %{value: value}}
@@ -215,13 +231,16 @@ defmodule Sanbase.SocialData.MetricAdapter do
     do: {:ok, Project.List.projects_slugs(preload?: false)}
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) do
+  def available_slugs(metric, _opts) do
     slugs =
       case metric do
         "social_volume_" <> _source ->
           Project.List.projects_slugs(preload?: false)
 
         "social_dominance_" <> _source ->
+          Project.List.projects_slugs(preload?: false)
+
+        "sentiment_" <> _type_source ->
           Project.List.projects_slugs(preload?: false)
 
         "community_messages_count_" <> _source ->
@@ -251,16 +270,17 @@ defmodule Sanbase.SocialData.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{address: _address}), do: []
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{contract_address: contract_address}) do
-    metrics = Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address)
-
-    # The metric is available only for `source`, not for `slug`
-    metrics -- ["social_active_users"]
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    case Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address, opts) do
+      # The metric is available only for `source`, not for `slug`
+      {:ok, metrics} -> {:ok, metrics -- ["social_active_users"]}
+      {:error, _} = error -> error
+    end
   end
 
-  def available_metrics(%{slug: slug}) do
+  def available_metrics(%{slug: slug}, _opts) do
     with %Project{telegram_link: telegram_link} <- Project.by_slug(slug, preload?: false) do
       metrics =
         case is_binary(telegram_link) do
@@ -317,6 +337,8 @@ defmodule Sanbase.SocialData.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: min_interval,
+       stabilization_period: nil,
+       can_mutate: nil,
        default_aggregation: default_aggregation,
        available_aggregations: @aggregations,
        available_selectors: selectors,
@@ -327,22 +349,34 @@ defmodule Sanbase.SocialData.MetricAdapter do
        is_deprecated: false,
        is_timebound: false,
        docs: Enum.map(docs_links(metric), fn link -> %{link: link} end),
-       is_label_fqn_metric: false
+       is_label_fqn_metric: false,
+       status: "released"
      }}
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime("nft_social_volume", _selector) do
+  def first_datetime("nft_social_volume", _selector, _opts) do
     {:ok, ~U[2009-01-01 00:00:00Z]}
   end
 
-  def first_datetime(metric, _selector) do
+  def first_datetime("social_active_users", selector, _opts) do
+    case selector do
+      %{source: source} when is_binary(source) ->
+        source_first_datetime(source)
+
+      _ ->
+        {:error,
+         "The selector must have a source field when fetching social_active_users first datetime"}
+    end
+  end
+
+  def first_datetime(metric, _selector, _opts) do
     {_metric, source} = SocialHelper.split_by_source(metric)
     source |> source_first_datetime()
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, _selector), do: {:ok, Timex.now()}
+  def last_datetime_computed_at(_metric, _selector, _opts), do: {:ok, Timex.now()}
 
   # Private functions
   # total has the datetime of the earliest of all - bitcointalk
@@ -353,6 +387,12 @@ defmodule Sanbase.SocialData.MetricAdapter do
   defp source_first_datetime("bitcointalk"), do: {:ok, ~U[2011-06-01 00:00:00Z]}
   defp source_first_datetime("youtube_videos"), do: {:ok, ~U[2018-02-13 00:00:00Z]}
   defp source_first_datetime("4chan"), do: {:ok, ~U[2018-02-13 00:00:00Z]}
+  # twitter_crypto is not a source itself, but a source selector value of social_active_users
+  defp source_first_datetime("twitter_crypto"), do: source_first_datetime("twitter")
+
+  defp source_first_datetime(source) do
+    {:error, "The source #{inspect(source)} does not have a first datetime defined"}
+  end
 
   defp docs_links(metric) do
     list =
@@ -377,5 +417,9 @@ defmodule Sanbase.SocialData.MetricAdapter do
       end
 
     Enum.map(list, &Path.join(["https://academy.santiment.net", &1]))
+  end
+
+  defp unsupported_selector_error(selector) do
+    Sanbase.Metric.Utils.unsupported_selector_error(selector)
   end
 end

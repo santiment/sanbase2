@@ -2,11 +2,12 @@ defmodule Sanbase.SocialData.SocialVolume do
   import Sanbase.Utils.ErrorHandling
   import Sanbase.SocialData.Utils, only: [maybe_add_and_rename_field: 4]
 
-  require Logger
   require Mockery.Macro
+
   alias Sanbase.Utils.Config
 
   alias Sanbase.SocialData.SocialHelper
+  alias Sanbase.SocialData.Utils
   alias Sanbase.Project
   alias Sanbase.Clickhouse.NftTrade
 
@@ -62,28 +63,38 @@ defmodule Sanbase.SocialData.SocialVolume do
       if treat_word_as_lucene_query do
         result
       else
-        # If the words are **not** treated as lucene syntax (the default behaviour)
-        # they are lowercased before they are sent to metricshub. Because of that
-        # we need to properly map the result of metricshub back to the original casing
-        # of the word that came from the API call
+        # Unless the words are treated as lucene syntax, they are lowercased before being
+        # sent to metricshub, so the result must be mapped back to the original casing of
+        # the word that came from the API call.
         SocialHelper.replace_words_with_original_casing(result, words)
       end
     end)
   end
 
   def social_volume(selector, from, to, interval, source, opts) do
-    social_volume_request(selector, from, to, interval, source, opts)
-    |> handle_response(selector)
+    with {:ok, selector_name, selector_value} when selector_name in ["search_text", "founders"] <-
+           SocialHelper.social_metrics_selector_handler(selector) do
+      social_volume_request(
+        {selector_name, selector_value},
+        selector,
+        from,
+        to,
+        interval,
+        source,
+        opts
+      )
+      |> handle_response(selector, selector_value, "/" <> opts_to_metric(opts))
+    end
   end
 
-  defp handle_response(response, selector) do
+  defp handle_response(response, selector, selector_value, endpoint) do
     case response do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
-        body
-        |> Jason.decode!()
-        |> Map.get("data")
-        |> social_volume_result()
-        |> wrap_ok()
+        data = body |> Jason.decode!() |> Map.get("data")
+
+        with {:ok, timeseries} <- Utils.element_timeseries(data, selector_value, endpoint) do
+          {:ok, social_volume_result(timeseries)}
+        end
 
       {:ok, %HTTPoison.Response{status_code: status}} ->
         warn_result("Error status #{status} fetching social volume for #{inspect(selector)}")
@@ -126,27 +137,11 @@ defmodule Sanbase.SocialData.SocialVolume do
   defp maybe_format_response(_data, [] = _words), do: %{}
 
   defp maybe_format_response(data, words) do
-    # Metricshub returns different format when a single word is provided.
-    # Unify both responses so the result is handled easily
-    # When more than 1 word is returned, the result is map where the word
-    # is the key.
-    # %{
-    #   "data" => %{
-    #     "bitcoin" => %{
-    #       "2022-10-05T00:00:00Z" => 1401
-    #     },
-    #     "ethereum" => %{
-    #       "2022-10-04T12:00:00Z" => 576,
-    #     }
-    #   }
-    # }
-    #
-    # When only 1 word is used, there is no word as key.
-    # %{
-    #   "data" => %{
-    #     "2022-10-05T00:00:00Z" => 1399
-    #   }
-    # }
+    # The data is keyed by word:
+    #   %{"data" => %{"bitcoin" => %{"2022-10-05T00:00:00Z" => 1401}, "ethereum" => ...}}
+    # Before metrics-hub v1.4.0 a single word was returned without the word key:
+    #   %{"data" => %{"2022-10-05T00:00:00Z" => 1399}}
+    # Both formats are accepted.
     case Map.values(data) |> List.first() do
       %{} ->
         data
@@ -176,6 +171,7 @@ defmodule Sanbase.SocialData.SocialVolume do
       }
       |> maybe_add_and_rename_field(selector, :only_project_channels, "project")
       |> maybe_add_and_rename_field(selector, :only_project_channels_spec, "project_spec")
+      |> maybe_add_is_market_metric_field(opts)
       |> Jason.encode_to_iodata!()
 
     options = [recv_timeout: @recv_timeout]
@@ -184,34 +180,40 @@ defmodule Sanbase.SocialData.SocialVolume do
     http_client().post(url, body, headers, options)
   end
 
-  defp social_volume_request(selector, from, to, interval, source, opts) do
-    with {:ok, selector_name, selector_value} when selector_name in ["search_text", "founders"] <-
-           SocialHelper.social_metrics_selector_handler(selector) do
-      url = Path.join([metrics_hub_url(), opts_to_metric(opts)])
+  defp social_volume_request(
+         {selector_name, selector_value},
+         selector,
+         from,
+         to,
+         interval,
+         source,
+         opts
+       ) do
+    url = Path.join([metrics_hub_url(), opts_to_metric(opts)])
 
-      options =
-        [
-          recv_timeout: @recv_timeout,
-          params:
-            [
-              {selector_name, selector_value},
-              {"from_timestamp", from |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
-              {"to_timestamp", to |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
-              {"interval", interval},
-              {"source", source}
-            ]
-            |> maybe_add_and_rename_field(selector, :only_project_channels, "project")
-            |> maybe_add_and_rename_field(selector, :only_project_channels_spec, "project_spec")
-        ]
+    options =
+      [
+        recv_timeout: @recv_timeout,
+        params:
+          [
+            {selector_name, selector_value},
+            {"from_timestamp", from |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
+            {"to_timestamp", to |> DateTime.truncate(:second) |> DateTime.to_iso8601()},
+            {"interval", interval},
+            {"source", source}
+          ]
+          |> maybe_add_and_rename_field(selector, :only_project_channels, "project")
+          |> maybe_add_and_rename_field(selector, :only_project_channels_spec, "project_spec")
+          |> maybe_add_is_market_metric_param(opts)
+      ]
 
-      http_client().get(url, [], options)
-    end
+    http_client().get(url, [], options)
   end
 
   defp social_volume_result(map) do
     Enum.map(map, fn {datetime, value} ->
       %{
-        datetime: Sanbase.DateTimeUtils.from_iso8601!(datetime),
+        datetime: Sanbase.Utils.DateTime.from_iso8601!(datetime),
         mentions_count: value
       }
     end)
@@ -227,6 +229,20 @@ defmodule Sanbase.SocialData.SocialVolume do
 
   defp metrics_hub_url() do
     Config.module_get(Sanbase.SocialData, :metricshub_url)
+  end
+
+  defp maybe_add_is_market_metric_field(body, opts) do
+    case Keyword.get(opts, :is_market_metric) do
+      true -> Map.put(body, "is_market_metric", "true")
+      _ -> body
+    end
+  end
+
+  defp maybe_add_is_market_metric_param(params, opts) do
+    case Keyword.get(opts, :is_market_metric) do
+      true -> params ++ [{"is_market_metric", "true"}]
+      _ -> params
+    end
   end
 
   defp wrap_ok(result), do: {:ok, result}

@@ -1,13 +1,13 @@
 defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
-  require Logger
+  import SanbaseWeb.Graphql.Helpers.Utils,
+    only: [transform_user_trigger: 1, to_public_trigger: 1, sanitize_trigger_settings: 1]
 
-  import SanbaseWeb.Graphql.Helpers.Utils, only: [transform_user_trigger: 1]
   import Sanbase.Utils.ErrorHandling, only: [changeset_errors: 1]
   import Absinthe.Resolution.Helpers, only: [on_load: 2]
 
   alias Sanbase.Accounts.User
-  alias Sanbase.Alert.{Trigger, UserTrigger}
-  alias Sanbase.Telegram
+  alias Sanbase.Alert.UserTrigger
+  alias Sanbase.Alerts
   alias SanbaseWeb.Graphql.SanbaseDataloader
   alias Sanbase.Billing.Plan.SanbaseAccessChecker
 
@@ -36,6 +36,16 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
     {:ok, public_triggers}
   end
 
+  def public_triggers_public_user(%User{} = user, _args, _resolution) do
+    public_triggers =
+      user.id
+      |> UserTrigger.public_triggers_for()
+      |> Enum.map(&transform_user_trigger/1)
+      |> Enum.map(fn %{trigger: trigger} -> to_public_trigger(trigger) end)
+
+    {:ok, public_triggers}
+  end
+
   def create_trigger(_root, args, %{
         context: %{auth: %{current_user: current_user} = auth}
       }) do
@@ -56,7 +66,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
 
       false ->
         {:error,
-         "You have reached the limit of alerts for your plan (#{SanbaseAccessChecker.alerts_limit(plan_name)}).Please upgrade your plan to create more alerts."}
+         """
+         You have reached the limit of alerts for your plan (#{SanbaseAccessChecker.alerts_limit(plan_name)}).
+         Please upgrade your plan to create more alerts.
+         """}
     end
   end
 
@@ -87,7 +100,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
         last_triggered =
           map
           |> Map.values()
-          |> Enum.map(&Sanbase.DateTimeUtils.from_iso8601!/1)
+          |> Enum.map(&Sanbase.Utils.DateTime.from_iso8601!/1)
           |> Enum.max(DateTime)
 
         {:ok, last_triggered}
@@ -106,6 +119,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
         {:ok, trigger}
     end
     |> handle_result("get by id")
+    |> maybe_sanitize_not_owned_trigger(current_user.id)
   end
 
   def get_trigger_by_id(_root, %{id: id}, _resolution) do
@@ -118,19 +132,45 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
         {:ok, trigger}
     end
     |> handle_result("get by id")
+    |> maybe_sanitize_not_owned_trigger(nil)
   end
 
-  def public_triggers_for_user(_root, args, _resolution) do
-    public_triggers =
-      args.user_id
-      |> UserTrigger.public_triggers_for()
-      |> Enum.map(&transform_user_trigger/1)
+  # Public triggers of other users are readable, but their settings hold private
+  # data like the notification channel (webhook URL) and templates.
+  defp maybe_sanitize_not_owned_trigger({:ok, %{user_id: user_id} = ut}, user_id)
+       when not is_nil(user_id),
+       do: {:ok, ut}
 
-    {:ok, public_triggers}
+  defp maybe_sanitize_not_owned_trigger({:ok, ut}, _current_user_id),
+    do: {:ok, sanitize_user_trigger_settings(ut)}
+
+  defp maybe_sanitize_not_owned_trigger(result, _current_user_id), do: result
+
+  def public_triggers_for_user(_root, args, _resolution) do
+    case Sanbase.Utils.EctoCommon.cast_id(args.user_id) do
+      {:ok, user_id} ->
+        public_triggers =
+          user_id
+          |> UserTrigger.public_triggers_for()
+          |> Enum.map(&transform_user_trigger/1)
+          |> Enum.map(&sanitize_user_trigger_settings/1)
+
+        {:ok, public_triggers}
+
+      :error ->
+        {:error, "Invalid user id: #{inspect(args.user_id)}"}
+    end
   end
 
   def all_public_triggers(_root, _args, _resolution) do
-    {:ok, UserTrigger.all_public_triggers() |> Enum.map(&transform_user_trigger/1)}
+    {:ok,
+     UserTrigger.all_public_triggers()
+     |> Enum.map(&transform_user_trigger/1)
+     |> Enum.map(&sanitize_user_trigger_settings/1)}
+  end
+
+  defp sanitize_user_trigger_settings(%{trigger: trigger} = ut) do
+    %{ut | trigger: Map.update!(trigger, :settings, &sanitize_trigger_settings/1)}
   end
 
   def historical_trigger_points(_root, args, _) do
@@ -152,26 +192,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserTriggerResolver do
   # Private functions
 
   defp do_create_trigger(current_user, args) do
-    UserTrigger.create_user_trigger(current_user, args)
+    Alerts.create_trigger(current_user, args)
     |> handle_result("create")
-    |> case do
-      {:ok, result} ->
-        Telegram.send_message(
-          current_user,
-          """
-          Successfully created a new alert of type: #{Trigger.human_readable_settings_type(args.settings["type"])}
-
-          Title: #{args.title}#{if args[:description], do: "\nDescription: #{args[:description]}"}
-
-          This bot will send you a message when the alert triggers 🤖
-          """
-        )
-
-        {:ok, result}
-
-      error ->
-        error
-    end
   end
 
   defp handle_result(result, operation) do

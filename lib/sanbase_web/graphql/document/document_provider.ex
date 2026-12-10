@@ -29,6 +29,14 @@ defmodule SanbaseWeb.Graphql.DocumentProvider do
   def pipeline(%Absinthe.Plug.Request.Query{pipeline: pipeline}) do
     pipeline
     |> Absinthe.Pipeline.insert_before(
+      Absinthe.Phase.Document.Validation.Result,
+      SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepth
+    )
+    |> Absinthe.Pipeline.insert_before(
+      Absinthe.Phase.Document.Validation.Result,
+      SanbaseWeb.Graphql.Phase.Document.Validation.ProvidedNonNullArgumentsInFragments
+    )
+    |> Absinthe.Pipeline.insert_before(
       Absinthe.Phase.Document.Complexity.Analysis,
       SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess
     )
@@ -117,8 +125,8 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
             {:ok, bp_root}
 
           result ->
-            # Storing it again `touch`es it and the TTL timer is restarted.
-            # This can lead to infinite storing the same value
+            # Storing it again `touch`es it, restarting the TTL timer - the same value
+            # would be stored forever.
             Process.put(:do_not_cache_query, true)
 
             {:jump, %{bp_root | result: result},
@@ -133,7 +141,7 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
     operations
     |> Enum.flat_map(fn %{selections: selections} ->
       selections
-      |> Enum.map(fn %{name: name} -> Inflex.camelize(name, :lower) end)
+      |> Enum.map(fn %{name: name} -> Sanbase.Utils.Inflect.camelize(name, :lower) end)
     end)
   end
 
@@ -147,21 +155,22 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
     }
   end
 
-  # Leave only the fields that are needed to generate the cache key
-  # This let's us cache with values that are interpolated into the query string itself
-  # The datetimes are rounded so all datetimes in a bucket generate the same
-  # cache key
+  # Only the fields the cache key needs, so values interpolated into the query string can
+  # be cached. Datetimes are rounded, so every one in a bucket gives the same key.
   defp sanitize_blueprint(%DateTime{} = dt), do: dt
 
-  defp sanitize_blueprint(
-         {:argument_data, %{function: %{"args" => %{"baseProjects" => base_projects}}}} = tuple
-       ) do
-    has_watchlist_base? =
-      Enum.any?(base_projects, fn elem ->
-        match?(%{"watchlistId" => _}, elem) or match?(%{"watchlistSlug" => _}, elem)
-      end)
+  defp sanitize_blueprint({:argument_data, %{function: %{} = function}} = tuple) do
+    function
+    |> Sanbase.WatchlistFunction.watchlist_references()
+    |> maybe_do_not_cache_watchlists()
 
-    has_watchlist_base? && Process.put(:do_not_cache_query, true)
+    tuple
+  end
+
+  defp sanitize_blueprint({:argument_data, %{selector: %{base_projects: [_ | _]}} = data} = tuple) do
+    data
+    |> Sanbase.Project.ListSelector.watchlist_base_projects()
+    |> maybe_do_not_cache_watchlists()
 
     tuple
   end
@@ -190,6 +199,18 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
   end
 
   defp sanitize_blueprint(data), do: data
+
+  # A private watchlist is accessible only by its owner, so a result built from it
+  # depends on the user and must not be cached for everyone. Public watchlists give
+  # the same result to everyone, so it can be cached.
+  defp maybe_do_not_cache_watchlists([]), do: :ok
+
+  defp maybe_do_not_cache_watchlists(references) do
+    if not Sanbase.UserList.all_public?(references),
+      do: Process.put(:do_not_cache_query, true)
+
+    :ok
+  end
 end
 
 defmodule SanbaseWeb.Graphql.Phase.Document.Execution.Idempotent do
@@ -201,6 +222,82 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.Idempotent do
   use Absinthe.Phase
   @spec run(Absinthe.Blueprint.t(), Keyword.t()) :: Absinthe.Phase.result_t()
   def run(bp_root, _), do: {:ok, bp_root}
+end
+
+defmodule SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepth do
+  @moduledoc """
+  Rejects GraphQL documents whose selection nesting exceeds @max_depth.
+
+  The existing complexity analyzer bounds total cost but does not stop a
+  client from sending a deeply-nested query that hits a single expensive
+  resolver repeatedly or exploits cycles in the schema. An explicit depth
+  cap blocks introspection/DoS attempts that bypass complexity scoring.
+  """
+  use Absinthe.Phase
+
+  @max_depth 15
+
+  @spec run(Absinthe.Blueprint.t(), Keyword.t()) :: Absinthe.Phase.result_t()
+  def run(bp_root, _) do
+    fragments = Map.new(bp_root.fragments || [], fn f -> {f.name, f} end)
+
+    max =
+      bp_root.operations
+      |> Enum.map(&operation_depth(&1, fragments))
+      |> Enum.max(fn -> 0 end)
+
+    if max > @max_depth do
+      error = %Absinthe.Phase.Error{
+        phase: __MODULE__,
+        message: "Query exceeds maximum nesting depth of #{@max_depth}"
+      }
+
+      {:ok, Absinthe.Phase.put_error(bp_root, error)}
+    else
+      {:ok, bp_root}
+    end
+  end
+
+  defp operation_depth(%{selections: selections}, fragments),
+    do: selections_depth(selections, 1, fragments, MapSet.new())
+
+  defp operation_depth(_, _), do: 0
+
+  defp selections_depth([], depth, _fragments, _seen), do: depth
+
+  defp selections_depth(selections, depth, fragments, seen) do
+    selections
+    |> Enum.map(&node_depth(&1, depth, fragments, seen))
+    |> Enum.max(fn -> depth end)
+  end
+
+  # Named fragment spreads carry no inline selections, so they resolve against
+  # bp_root.fragments, with visited names tracked so a cyclic fragment graph cannot loop the
+  # walker. Without it a query chains spreads to arbitrary depth while this phase reports 0.
+  defp node_depth(
+         %Absinthe.Blueprint.Document.Fragment.Spread{name: name},
+         depth,
+         fragments,
+         seen
+       ) do
+    cond do
+      MapSet.member?(seen, name) ->
+        depth
+
+      fragment = Map.get(fragments, name) ->
+        selections_depth(fragment.selections, depth, fragments, MapSet.put(seen, name))
+
+      true ->
+        depth
+    end
+  end
+
+  defp node_depth(%{selections: inner}, depth, fragments, seen)
+       when is_list(inner) and inner != [] do
+    selections_depth(inner, depth + 1, fragments, seen)
+  end
+
+  defp node_depth(_, depth, _fragments, _seen), do: depth
 end
 
 defmodule SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess do
@@ -225,7 +322,7 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess do
     selections
     |> Enum.flat_map(fn
       %{name: name, argument_data: %{metric: metric}} = struct ->
-        case Inflex.underscore(name) do
+        case Sanbase.Utils.Inflect.underscore(name) do
           "get_metric" ->
             get_metric_selections_to_metrics(struct.selections, metric)
 
@@ -241,17 +338,15 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess do
   defp get_metric_selections_to_metrics(selections, metric) do
     selections =
       Enum.map(selections, fn
-        %{name: name} -> name |> Inflex.underscore()
+        %{name: name} -> name |> Sanbase.Utils.Inflect.underscore()
         _ -> nil
       end)
       |> Enum.reject(&is_nil/1)
 
-    # Put the metric name in the list 0, 1 or 2 times, depending
-    # on the selections. `timeseries_data` and `aggregated_timeseries_data`
-    # would go through the complexity code once, remioing the metric
-    # name from the list both times - so it has to be there twice, while
-    # `timeseries_data_complexity` won't go through that path.
-    # `histogram_data` does not have complexity checks right now.
+    # The metric name goes in 0, 1 or 2 times: `timeseries_data` and
+    # `aggregated_timeseries_data` each run the complexity code once and each remove the
+    # name. `timeseries_data_complexity` does not take that path, and `histogram_data` has
+    # no complexity checks yet.
     temp =
       selections --
         [

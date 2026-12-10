@@ -56,6 +56,10 @@ defmodule Sanbase.Contract.MetricAdapter do
     end)
   end
 
+  def timeseries_data(_metric, selector, _from, _to, _interval, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
   @impl Sanbase.Metric.Behaviour
   def aggregated_timeseries_data(metric, _selector, _from, _to, _opts) do
     not_implemented_error("aggregated_timeseries_data", metric)
@@ -77,7 +81,7 @@ defmodule Sanbase.Contract.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(_metric, %{contract_address: contract_address})
+  def first_datetime(_metric, %{contract_address: contract_address}, _opts)
       when is_binary(contract_address) do
     query_struct = first_datetime_query(contract_address)
 
@@ -87,13 +91,25 @@ defmodule Sanbase.Contract.MetricAdapter do
     |> maybe_unwrap_ok_value()
   end
 
+  def first_datetime(_metric, selector, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, %{contract_address: contract_address})
+  def last_datetime_computed_at(_metric, %{contract_address: contract_address}, _opts)
       when is_binary(contract_address) do
     query_struct = last_datetime_computed_at_query(contract_address)
 
-    ClickhouseRepo.query_transform(query_struct, fn [unix] -> DateTime.from_unix!(unix) end)
+    # A contract with no receipts has no data, not the epoch
+    ClickhouseRepo.query_transform(query_struct, fn
+      [nil] -> nil
+      [unix] -> DateTime.from_unix!(unix)
+    end)
     |> maybe_unwrap_ok_value()
+  end
+
+  def last_datetime_computed_at(_metric, selector, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -104,6 +120,8 @@ defmodule Sanbase.Contract.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "1m",
+       stabilization_period: nil,
+       can_mutate: nil,
        default_aggregation: :count,
        available_aggregations: @aggregations,
        available_selectors: [:contract_address],
@@ -114,7 +132,8 @@ defmodule Sanbase.Contract.MetricAdapter do
        docs: [],
        is_label_fqn_metric: false,
        is_deprecated: false,
-       hard_deprecate_after: nil
+       hard_deprecate_after: nil,
+       status: "released"
      }}
   end
 
@@ -160,16 +179,23 @@ defmodule Sanbase.Contract.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{contract_address: _}), do: {:ok, @metrics}
-  def available_metrics(%{slug: _}), do: {:ok, []}
+  def available_metrics(%{contract_address: _}, _opts), do: {:ok, @metrics}
+  def available_metrics(%{slug: _}, _opts), do: {:ok, []}
 
   @impl Sanbase.Metric.Behaviour
   def available_slugs(), do: {:ok, []}
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(_metric), do: available_slugs()
+  def available_slugs(_metric, _opts), do: available_slugs()
 
   # Private functions
+
+  defp unsupported_selector_error(selector) do
+    Sanbase.Metric.Utils.unsupported_selector_error(
+      selector,
+      "The selector must have the following field: contractAddress"
+    )
+  end
 
   defp not_implemented_error(function, metric) do
     {:error, "The #{function} function is not implemented for #{metric}"}

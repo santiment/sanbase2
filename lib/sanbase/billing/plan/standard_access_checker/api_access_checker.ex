@@ -57,6 +57,27 @@ defmodule Sanbase.Billing.Plan.ApiAccessChecker do
 
   @custom_plan_stats Plan.upgrade_plan(@business_max_plan_stats, extends: %{})
 
+  # The Institutional flagship. Its history window is a deliberate 3 years rather
+  # than the unlimited one BUSINESS_MAX gets: composable packages are what sell
+  # full history, and Institutional is priced against a fixed, broad plan instead.
+  # See `docs/composable-api-plans-handover.md` §8 task IN.
+  @institutional_plan_stats Plan.upgrade_plan(@free_plan_stats,
+                              extends: %{
+                                historical_data_in_days: 3 * 365,
+                                realtime_data_cut_off_in_days: 0
+                              }
+                            )
+
+  # The Enterprise tier sits above Institutional and its history window is the
+  # difference: `nil` means no limit, which is what "full historical data across
+  # all five pillars" on the pricing page amounts to. Institutional stays at three
+  # years, so full history remains something a customer either buys as packages or
+  # buys by moving up to here.
+  # See `docs/composable-api-plans-handover.md` §8 task EP.
+  @enterprise_plan_stats Plan.upgrade_plan(@institutional_plan_stats,
+                           extends: %{historical_data_in_days: nil}
+                         )
+
   def historical_data_in_days(subscription_product, plan) do
     case subscription_product do
       nil -> historical_data_in_days_api(plan)
@@ -74,12 +95,15 @@ defmodule Sanbase.Billing.Plan.ApiAccessChecker do
       "MAX" -> @sanbase_max_plan_stats[:historical_data_in_days]
       "BUSINESS_PRO" -> @business_pro_plan_stats[:historical_data_in_days]
       "BUSINESS_MAX" -> @business_max_plan_stats[:historical_data_in_days]
+      "INSTITUTIONAL" -> @institutional_plan_stats[:historical_data_in_days]
+      "ENTERPRISE" -> @enterprise_plan_stats[:historical_data_in_days]
       "CUSTOM" -> @custom_plan_stats[:historical_data_in_days]
     end
   end
 
   def historical_data_in_days_sanbase(plan) do
     case plan do
+      "FREE" -> @free_plan_stats[:historical_data_in_days]
       "BASIC" -> @free_plan_stats[:historical_data_in_days]
       "PRO" -> @free_plan_stats[:historical_data_in_days]
       "PRO_PLUS" -> @sanbase_pro_plus_plan_stats[:historical_data_in_days]
@@ -100,16 +124,19 @@ defmodule Sanbase.Billing.Plan.ApiAccessChecker do
       "FREE" -> @free_plan_stats[:realtime_data_cut_off_in_days]
       "BASIC" -> @basic_plan_stats[:realtime_data_cut_off_in_days]
       "PRO" -> @pro_plan_stats[:realtime_data_cut_off_in_days]
-      "PRO_PLUS" -> @sanbase_pro_plus_plan_stats[:historical_data_in_days]
+      "PRO_PLUS" -> @sanbase_pro_plus_plan_stats[:realtime_data_cut_off_in_days]
       "MAX" -> @sanbase_max_plan_stats[:realtime_data_cut_off_in_days]
       "BUSINESS_PRO" -> @business_pro_plan_stats[:realtime_data_cut_off_in_days]
       "BUSINESS_MAX" -> @business_max_plan_stats[:realtime_data_cut_off_in_days]
+      "INSTITUTIONAL" -> @institutional_plan_stats[:realtime_data_cut_off_in_days]
+      "ENTERPRISE" -> @enterprise_plan_stats[:realtime_data_cut_off_in_days]
       "CUSTOM" -> @custom_plan_stats[:realtime_data_cut_off_in_days]
     end
   end
 
   def realtime_data_cut_off_in_days_sanbase(plan) do
     case plan do
+      "FREE" -> @free_plan_stats[:realtime_data_cut_off_in_days]
       "BASIC" -> @free_plan_stats[:realtime_data_cut_off_in_days]
       "PRO" -> @sanbase_pro_plan_stats[:realtime_data_cut_off_in_days]
       "PRO_PLUS" -> @sanbase_pro_plus_plan_stats[:realtime_data_cut_off_in_days]

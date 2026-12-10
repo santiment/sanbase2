@@ -56,7 +56,7 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
 
         v =
           if k in [:start_date, :end_date, :trial_start, :trial_end] and not is_nil(v) do
-            Sanbase.DateTimeUtils.from_iso8601!(v)
+            Sanbase.Utils.DateTime.from_iso8601!(v)
           else
             v
           end
@@ -72,7 +72,7 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
   end
 
   def fill_history(subscriptions, start_date, end_date) do
-    Sanbase.DateTimeUtils.generate_dates_inclusive(start_date, end_date)
+    Sanbase.Utils.DateTime.generate_dates_inclusive(start_date, end_date)
     |> Enum.each(fn date ->
       dt = DateTime.new!(date, ~T[00:00:00])
       stats = stats(subscriptions, dt)
@@ -196,6 +196,21 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
     end
   end
 
+  @doc ~s"""
+  Flatten Stripe subscriptions into the rows the revenue reports are built from.
+
+  Two fields do not mean what a single-plan subscription would suggest:
+
+  * `amount` is the sum over every item, each unit amount times its quantity, so
+    a multi-item bundle reports the whole subscription rather than one package.
+  * `plan_nickname` and `product_name` come from one arbitrary item - the lowest
+    Stripe item id among those carrying billing data, chosen only so the row is
+    stable across runs. A bundle has no single plan to name.
+
+  A subscription with no item that carries either a `price` or a legacy `plan` is
+  dropped: there is nothing to name it or price it with.
+  """
+  @spec extract_fields([Stripe.Subscription.t()]) :: [map()]
   def extract_fields(subscriptions) do
     subscriptions
     |> Enum.reject(fn subscription -> is_nil(plan(subscription)) end)
@@ -207,10 +222,11 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
         status: subscription.status,
         plan_nickname: plan(subscription).nickname,
         product_name: plan(subscription).product |> product_name(),
-        amount: plan(subscription).unit_amount,
+        amount: amount(subscription),
         latest_invoice_amount_due: latest_invoice_amount(subscription, :amount_due),
         latest_invoice_amount_paid: latest_invoice_amount(subscription, :amount_paid),
         metadata: subscription.metadata,
+        discount: extract_discount(Map.get(subscription, :discount)),
         start_date: subscription.start_date |> format_dt(:start),
         end_date: subscription.ended_at |> format_dt(:end),
         trial_start: subscription.trial_start |> format_dt(:start),
@@ -219,9 +235,66 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
     end)
   end
 
-  defp plan(subscription) do
-    (subscription.items.data |> hd()).price
+  defp extract_discount(nil), do: nil
+
+  defp extract_discount(discount) do
+    coupon = Map.get(discount, :coupon)
+
+    %{
+      coupon_id: coupon && Map.get(coupon, :id),
+      coupon_name: coupon && Map.get(coupon, :name),
+      percent_off: coupon && Map.get(coupon, :percent_off),
+      amount_off: coupon && Map.get(coupon, :amount_off),
+      duration: coupon && Map.get(coupon, :duration),
+      end: discount |> Map.get(:end) |> format_dt(:end)
+    }
   end
+
+  # Names the row - the nickname and the product it is filed under. Stripe does not order
+  # the items, so a multi-item subscription picks the lowest id among those carrying billing
+  # data: deterministic, and one unusable item cannot drop a reportable subscription. Which
+  # item it is means nothing; only `amount/1` describes the whole subscription.
+  defp plan(subscription) do
+    subscription.items.data
+    |> Enum.filter(&item_price/1)
+    |> case do
+      [] -> nil
+      items -> items |> Enum.min_by(& &1.id) |> item_price()
+    end
+  end
+
+  # Summed over the items, so a bundle reports the whole MRR and an item bought several
+  # times reports what is billed. One unusable item answers `nil`, which drops the row in
+  # `extract_fields/1`.
+  defp amount(subscription) do
+    case subscription.items.data do
+      [item] ->
+        case unit_amount(item) do
+          nil -> nil
+          amount -> amount * quantity(item)
+        end
+
+      items ->
+        Enum.reduce(items, 0, fn item, acc ->
+          acc + (unit_amount(item) || 0) * quantity(item)
+        end)
+    end
+  end
+
+  # The modern `price`, falling back to the legacy `plan` - either names the item and
+  # carries its amount, and dropping a subscription Stripe reports through only one of them
+  # loses real revenue from the report.
+  defp item_price(item), do: Map.get(item, :price) || Map.get(item, :plan)
+
+  # `Stripe.Price` calls the field `unit_amount`, the legacy `Stripe.Plan` calls
+  # it `amount`, and either object can be absent on an item.
+  defp unit_amount(item) do
+    price = item_price(item)
+
+    price && (Map.get(price, :unit_amount) || Map.get(price, :amount))
+  end
+
+  defp quantity(item), do: Map.get(item, :quantity) || 1
 
   def product_name(stripe_product_id) do
     %{
@@ -255,6 +328,8 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
       DateTime.compare(date, end_date) in [:lt, :eq]
   end
 
+  # These filter in-memory Stripe API maps, where status is a string; the Ecto queries
+  # (get_active_*_count) compare atoms via Ecto.Enum.
   def active_subscriptions(subscriptions) do
     Enum.filter(subscriptions, fn subscription ->
       subscription.status in ["active", "past_due"]
@@ -269,7 +344,7 @@ defmodule Sanbase.Billing.Subscription.Timeseries do
 
   def other_status_subscriptions(subscriptions) do
     Enum.filter(subscriptions, fn subscription ->
-      subscription.status not in ["active", "trialing"]
+      subscription.status not in ["active", "past_due", "trialing"]
     end)
   end
 

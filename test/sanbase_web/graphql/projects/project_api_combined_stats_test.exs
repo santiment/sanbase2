@@ -1,11 +1,9 @@
 defmodule SanbaseWeb.Graphql.ProjectApiCombinedStatsTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import ExUnit.CaptureLog
   import SanbaseWeb.Graphql.TestHelpers
-
-  require Sanbase.Mock
 
   setup do
     p1 = insert(:random_erc20_project)
@@ -29,36 +27,34 @@ defmodule SanbaseWeb.Graphql.ProjectApiCombinedStatsTest do
   test "existing slugs and dates", context do
     %{conn: conn, from: from, to: to, slugs: slugs, data: data} = context
 
-    fn ->
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: data}})
+    |> Sanbase.Mock.run_with_mocks(fn ->
       result = get_history_stats(conn, from, to, slugs)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: data}})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert result == %{
-                 "data" => %{
-                   "projectsListHistoryStats" => [
-                     %{"datetime" => "2017-05-13T00:00:00Z", "marketcap" => 545, "volume" => 220},
-                     %{
-                       "datetime" => "2017-05-14T00:00:00Z",
-                       "marketcap" => 2000,
-                       "volume" => 1400
-                     },
-                     %{
-                       "datetime" => "2017-05-15T00:00:00Z",
-                       "marketcap" => 2600,
-                       "volume" => 1600
-                     }
-                   ]
-                 }
+      assert result == %{
+               "data" => %{
+                 "projectsListHistoryStats" => [
+                   %{"datetime" => "2017-05-13T00:00:00Z", "marketcap" => 545, "volume" => 220},
+                   %{
+                     "datetime" => "2017-05-14T00:00:00Z",
+                     "marketcap" => 2000,
+                     "volume" => 1400
+                   },
+                   %{
+                     "datetime" => "2017-05-15T00:00:00Z",
+                     "marketcap" => 2600,
+                     "volume" => 1600
+                   }
+                 ]
                }
-      end)
-    end
+             }
+    end)
   end
 
   test "the database returns no data", context do
     %{conn: conn, from: from, to: to, slugs: slugs} = context
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: []}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: []}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       result = get_history_stats(conn, from, to, slugs)
       assert result == %{"data" => %{"projectsListHistoryStats" => []}}
@@ -70,7 +66,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiCombinedStatsTest do
 
     error_msg = "Database error"
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, error_msg})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, error_msg})
     |> Sanbase.Mock.run_with_mocks(fn ->
       assert capture_log(fn ->
                %{"errors" => [error]} = get_history_stats(conn, from, to, slugs)

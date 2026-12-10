@@ -1,7 +1,7 @@
 defmodule Sanbase.Price.SqlQuery do
   @table "asset_prices_v3"
 
-  import Sanbase.DateTimeUtils, only: [maybe_str_to_sec: 1]
+  import Sanbase.Utils.DateTime, only: [maybe_str_to_sec: 1]
 
   import Sanbase.Metric.SqlQuery.Helper,
     only: [
@@ -22,7 +22,7 @@ defmodule Sanbase.Price.SqlQuery do
       #{aggregation(aggregation, "marketcap_usd", "dt")} AS marketcap_usd,
       #{aggregation(aggregation, "volume_usd", "dt")} AS volume_usd
     FROM #{@table}
-    PREWHERE
+    WHERE
       #{slug_filter(slug_or_slugs, argument_name: "slug")} AND
       source = cast({{source}}, 'LowCardinality(String)') AND
       dt >= toDateTime({{from}}) AND
@@ -48,7 +48,7 @@ defmodule Sanbase.Price.SqlQuery do
       #{to_unix_timestamp(interval, "dt", argument_name: "interval")} AS time,
       #{aggregation(aggregation, "#{metric}", "dt")}
     FROM #{@table}
-    PREWHERE
+    WHERE
       #{slug_filter(slug_or_slugs, argument_name: "slug")} AND
       NOT isNaN(#{metric}) AND isNotNull(#{metric})  AND
       #{if metric == "marketcap_usd", do: "marketcap_usd > 0 AND"}
@@ -85,7 +85,7 @@ defmodule Sanbase.Price.SqlQuery do
       slug,
       #{aggregation(aggregation, "#{metric}", "dt")}
     FROM #{@table} FINAL
-    PREWHERE
+    WHERE
       #{slug_filter(slug_or_slugs, argument_name: "slug")} AND
       NOT isNaN(#{metric}) AND isNotNull(#{metric})  AND
       #{if metric == "marketcap_usd", do: "marketcap_usd > 0 AND"}
@@ -116,7 +116,7 @@ defmodule Sanbase.Price.SqlQuery do
     SELECT slugString, SUM(price_usd), SUM(price_btc), SUM(marketcap_usd), SUM(volume_usd), toUInt32(SUM(has_changed))
     FROM (
       SELECT
-        arrayJoin([{{slugs}}]) AS slugString,
+        arrayJoin({{slugs}}) AS slugString,
         toFloat64(0) AS price_usd,
         toFloat64(0) AS price_btc,
         toFloat64(0) AS marketcap_usd,
@@ -133,7 +133,7 @@ defmodule Sanbase.Price.SqlQuery do
         #{aggregation(volume_aggr, "volume_usd", "dt")} AS volume_usd,
         toUInt32(1) AS has_changed
       FROM #{@table}
-        PREWHERE slug IN ({{slugs}}) AND
+        WHERE slug IN ({{slugs}}) AND
         dt >= toDateTime({{from}}) AND
         dt < toDateTime({{to}}) AND
         source = cast({{source}}, 'LowCardinality(String)')
@@ -160,7 +160,7 @@ defmodule Sanbase.Price.SqlQuery do
     SELECT slugString, SUM(marketcap_usd2), SUM(volume_usd), toUInt32(SUM(has_changed))
     FROM (
       SELECT
-        arrayJoin([{{slugs}}]) AS slugString,
+        arrayJoin({{slugs}}) AS slugString,
         toFloat64(0) AS marketcap_usd2,
         toFloat64(0) AS volume_usd,
         toUInt32(0) AS has_changed
@@ -173,7 +173,7 @@ defmodule Sanbase.Price.SqlQuery do
         #{aggregation(volume_aggr, "volume_usd", "dt")} AS volume_usd,
         toUInt32(1) AS has_changed
       FROM #{@table}
-      PREWHERE
+      WHERE
         slug IN ({{slugs}}) AND
         marketcap_usd > 0 AND
         dt >= toDateTime({{from}}) AND
@@ -199,7 +199,7 @@ defmodule Sanbase.Price.SqlQuery do
     SELECT slugString, SUM(value), toUInt32(SUM(has_changed))
     FROM (
       SELECT
-        arrayJoin([{{slugs}}]) AS slugString,
+        arrayJoin({{slugs}}) AS slugString,
         toFloat64(0) AS value,
         toUInt32(0) AS has_changed
 
@@ -210,7 +210,7 @@ defmodule Sanbase.Price.SqlQuery do
         #{aggregation(aggregation, "#{metric}", "dt")} AS value,
         toUInt32(1) AS has_changed
       FROM #{@table}
-      PREWHERE
+      WHERE
         NOT isNaN(#{metric}) AND isNotNull(#{metric}) AND
         #{if metric == "marketcap_usd", do: "marketcap_usd > 0 AND"}
         slug IN ({{slugs}}) AND
@@ -224,6 +224,60 @@ defmodule Sanbase.Price.SqlQuery do
 
     params = %{
       slugs: slugs,
+      from: dt_to_unix(:from, from),
+      to: dt_to_unix(:to, to),
+      source: source
+    }
+
+    Sanbase.Clickhouse.Query.new(sql, params)
+  end
+
+  def slugs_by_filter_query(metric, from, to, operation, threshold, aggregation, source)
+      when operation in [:percent_up, :percent_down] do
+    prev_from = DateTime.add(from, -DateTime.diff(to, from))
+    threshold = threshold / 1.0
+
+    comparison =
+      case operation do
+        :percent_up -> "value >= #{threshold}"
+        :percent_down -> "value <= #{-threshold}"
+      end
+
+    sql = """
+    SELECT slug, value
+    FROM (
+      SELECT
+        curr.slug AS slug,
+        ((curr.value - prev.value) / prev.value) * 100 AS value
+      FROM (
+        SELECT slug, #{aggregation(aggregation, "#{metric}", "dt")} AS value
+        FROM #{@table}
+        WHERE
+          isNotNull(#{metric}) AND NOT isNaN(#{metric}) AND
+          #{if metric == "marketcap_usd", do: "marketcap_usd > 0 AND"}
+          dt >= toDateTime({{from}}) AND
+          dt < toDateTime({{to}}) AND
+          source = cast({{source}}, 'LowCardinality(String)')
+        GROUP BY slug
+      ) curr
+      INNER JOIN (
+        SELECT slug, #{aggregation(aggregation, "#{metric}", "dt")} AS value
+        FROM #{@table}
+        WHERE
+          isNotNull(#{metric}) AND NOT isNaN(#{metric}) AND
+          #{if metric == "marketcap_usd", do: "marketcap_usd > 0 AND"}
+          dt >= toDateTime({{prev_from}}) AND
+          dt < toDateTime({{from}}) AND
+          source = cast({{source}}, 'LowCardinality(String)')
+        GROUP BY slug
+      ) prev ON curr.slug = prev.slug
+      WHERE prev.value != 0
+    )
+    WHERE #{comparison}
+    """
+
+    params = %{
+      prev_from: dt_to_unix(:from, prev_from),
       from: dt_to_unix(:from, from),
       to: dt_to_unix(:to, to),
       source: source
@@ -257,12 +311,8 @@ defmodule Sanbase.Price.SqlQuery do
   end
 
   defp filter_order_base_query(metric, from, to, aggregation, source) do
-    # In case of `:last` aggregation, scanning big intervals of data leads to
-    # unnecessarily increased resources consumption as we're getting only the
-    # last value. We rewrite the `from` parameter to be closer to `to`. This
-    # rewrite has negative effect in cases there are lagging values. If the
-    # value is lagging more than 7 days, though, it's safe to assume it is not
-    # supported.
+    # `:last` returns one value, so `from` is rewritten closer to `to` instead of scanning
+    # a big interval. A value lagging more than 7 days is assumed unsupported.
     from =
       case aggregation do
         :last -> Enum.max([from, Timex.shift(to, days: -7)], DateTime)
@@ -276,7 +326,7 @@ defmodule Sanbase.Price.SqlQuery do
         slug,
         #{aggregation(aggregation, "#{metric}", "dt")} AS value
       FROM #{@table}
-      PREWHERE
+      WHERE
         isNotNull(#{metric}) AND NOT isNaN(#{metric}) AND
         #{if metric == "marketcap_usd", do: "marketcap_usd > 0 AND"}
         dt >= toDateTime({{from}}) AND
@@ -318,9 +368,9 @@ defmodule Sanbase.Price.SqlQuery do
         argMax(price_usd, dt) AS close_price,
         toUInt32(1) AS has_changed
       FROM #{@table}
-      PREWHERE
+      WHERE
         slug = cast({{slug}}, 'LowCardinality(String)') AND
-        source = cast({{ource}}, 'LowCardinality(String)') AND
+        source = cast({{source}}, 'LowCardinality(String)') AND
         dt >= toDateTime({{from}}) AND
         dt < toDateTime({{to}})
       GROUP BY slug
@@ -349,7 +399,7 @@ defmodule Sanbase.Price.SqlQuery do
       min(price_usd) AS low_price,
       argMax(price_usd, dt) AS close_price
     FROM #{@table}
-    PREWHERE
+    WHERE
       slug = cast({{slug}}, 'LowCardinality(String)') AND
       source = cast({{source}}, 'LowCardinality(String)') AND
       dt >= toDateTime({{from}}) AND
@@ -386,7 +436,7 @@ defmodule Sanbase.Price.SqlQuery do
         argMax(volume_usd, dt) AS volume_usd,
         toUInt32(1) AS has_changed
       FROM #{@table}
-      PREWHERE
+      WHERE
         slug IN ({{slugs}}) AND
         marketcap_usd > 0 AND
         source = cast({{source}}, 'LowCardinality(String)') AND
@@ -443,7 +493,7 @@ defmodule Sanbase.Price.SqlQuery do
     sql = """
     SELECT toUnixTimestamp(max(dt))
     FROM #{@table}
-    PREWHERE slug = cast({{slug}}, 'LowCardinality(String)')
+    WHERE slug = cast({{slug}}, 'LowCardinality(String)')
     """
 
     params = %{slug: slug}
@@ -455,7 +505,7 @@ defmodule Sanbase.Price.SqlQuery do
     sql = """
     SELECT any(dt)
     FROM #{@table}
-    PREWHERE slug = cast({{slug}}, 'LowCardinality(String)')
+    WHERE slug = cast({{slug}}, 'LowCardinality(String)')
     """
 
     params = %{slug: slug}
@@ -468,7 +518,7 @@ defmodule Sanbase.Price.SqlQuery do
     SELECT
       toUnixTimestamp(dt)
     FROM #{@table}
-    PREWHERE
+    WHERE
       slug = cast({{slug}}, 'LowCardinality(String)') AND
       source = cast({{source}}, 'LowCardinality(String)')
     ORDER BY dt ASC
@@ -484,7 +534,7 @@ defmodule Sanbase.Price.SqlQuery do
     sql = """
     SELECT distinct(slug)
     FROM #{@table}
-    PREWHERE source = cast({{source}}, 'LowCardinality(String)')
+    WHERE source = cast({{source}}, 'LowCardinality(String)')
     """
 
     params = %{source: source}
@@ -497,7 +547,7 @@ defmodule Sanbase.Price.SqlQuery do
     SELECT
       distinct(slug)
     FROM #{@table}
-    PREWHERE
+    WHERE
       dt >= toDateTime({{datetime}}) AND
       source = cast({{source}}, 'LowCardinality(String)') AND
       volume_usd >= {{volume_usd}}
@@ -529,7 +579,6 @@ defmodule Sanbase.Price.SqlQuery do
       LIMIT {{limit_per_slug}} BY slug
     )
     GROUP BY slug
-
     """
 
     params = %{slugs: slugs, source: source, limit_per_slug: limit_per_slug}

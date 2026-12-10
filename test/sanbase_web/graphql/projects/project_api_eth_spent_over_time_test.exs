@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ProjectApiEthSpentOverTimeTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
@@ -8,7 +8,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiEthSpentOverTimeTest do
   setup do
     ticker = "TESTXYZ"
 
-    p = insert(:project, %{name: "Santiment", ticker: ticker, slug: "santiment"})
+    p = insert(:project, %{name: "Santiment", ticker: ticker, slug: unique_str("santiment")})
     insert(:project_eth_address, %{project_id: p.id})
     insert(:project_eth_address, %{project_id: p.id})
 
@@ -36,7 +36,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiEthSpentOverTimeTest do
       [dt6, 5500, 1]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       query = """
       {

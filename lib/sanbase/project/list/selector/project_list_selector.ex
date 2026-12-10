@@ -7,25 +7,32 @@ defmodule Sanbase.Project.ListSelector do
   alias Sanbase.Project
   alias Sanbase.Utils.ListSelector.Transform
 
-  # Important note:
-  # #TODO: Rework this
-  # Currently, the caller must make sure that every different watchlist is resolved
-  # in a different process or call clear_detect_cycles/0 function.
-  # This is because in order to detect cycles, some storage must be used to keep
-  # data between calls. For this purposes the process dictionary is used. This can
-  # lead to issues if more than 1 watchlist is resolved.
+  # TODO: Rework. Cycle detection stores state in the process dictionary, so the caller
+  # must resolve each watchlist in its own process or call clear_detect_cycles/0 between.
   @cycle_detection_key :__get_base_projects__
   def clear_detect_cycles(), do: Process.delete(@cycle_detection_key)
 
   defdelegate valid_selector?(args), to: __MODULE__.Validator
 
   @doc ~s"""
+  The watchlists in the base projects of the selector, as `{:watchlist_id, id}` or
+  `{:watchlist_slug, slug}`. If any of them is private, the result depends on the
+  user it is resolved for, as private watchlists are accessible only by their owner.
+  """
+  @spec watchlist_base_projects(map()) :: [Sanbase.UserList.watchlist_reference()]
+  def watchlist_base_projects(args) do
+    args
+    |> get_in([:selector, :base_projects])
+    |> Sanbase.WatchlistFunction.base_projects_references()
+  end
+
+  @doc ~s"""
   Return a list of projects described by the selector object.
 
-  See `args_to_opts/1` for description of the argument format.
+  See `args_to_opts/2` for description of the argument format.
   """
-  def projects(args) do
-    with {:ok, opts} <- args_to_opts(args) do
+  def projects(args, opts \\ []) do
+    with {:ok, opts} <- args_to_opts(args, opts) do
       projects = Project.List.projects(opts)
 
       {:ok,
@@ -41,10 +48,10 @@ defmodule Sanbase.Project.ListSelector do
   @doc ~s"""
   Return a list of slugs described by the selector object.
 
-  See `args_to_opts/1` for description of the argument format.
+  See `args_to_opts/2` for description of the argument format.
   """
-  def slugs(args) do
-    with {:ok, opts} <- args_to_opts(args) do
+  def slugs(args, opts \\ []) do
+    with {:ok, opts} <- args_to_opts(args, opts) do
       slugs = Project.List.projects_slugs(opts)
 
       {:ok,
@@ -82,9 +89,15 @@ defmodule Sanbase.Project.ListSelector do
       pagination: %{page: 1, page_size: 10}
     }
   }
+
+  ## Options
+    - user_id: the id of the user the selector is resolved for. A watchlist in the
+      base_projects is resolved only if it is public or owned by this user. When not
+      provided, only public watchlists are resolved.
   """
-  def args_to_opts(args) do
-    args = Sanbase.MapUtils.atomize_keys(args)
+  def args_to_opts(args, opts \\ []) do
+    args = Sanbase.Utils.Map.atomize_keys(args)
+    user_id = Keyword.get(opts, :user_id)
 
     filters = Transform.args_to_filters(args)
     base_projects_selector = Transform.args_to_base_projects(args)
@@ -93,7 +106,7 @@ defmodule Sanbase.Project.ListSelector do
     filters_combinator = Transform.args_to_filters_combinator(args)
     include_hidden = Map.get(args, :include_hidden, false)
 
-    with {:ok, base_slugs} <- base_slugs(base_projects_selector),
+    with {:ok, base_slugs} <- base_slugs(base_projects_selector, user_id),
          {:ok, included_slugs} <- included_slugs_by_filters(filters, filters_combinator),
          included_slugs = intersect_with_base_slugs(included_slugs, base_slugs),
          included_slugs = remove_hidden_slugs(included_slugs),
@@ -129,8 +142,7 @@ defmodule Sanbase.Project.ListSelector do
         {:ok, Project.List.hidden_projects_slugs()}
       end)
 
-    # The &Kernel.--/2 operator removes the first occurrence only. Apply
-    # Enum.uniq/1 to make sure there are no duplicates that will be left
+    # &Kernel.--/2 removes the first occurrence only, so uniq first or duplicates remain.
     Enum.uniq(slugs) -- hidden_slugs
   end
 
@@ -150,15 +162,12 @@ defmodule Sanbase.Project.ListSelector do
   defp watchlist_args_to_str(%{watchlist_id: id}), do: "watchlist with id #{id}"
   defp watchlist_args_to_str(%{watchlist_slug: slug}), do: "watchlist with slug #{slug}"
 
-  # TODO: Try reworking it to use an ETS table instead of the process dictionary
-  # Also try reworking it so it can also check if a seen watchlist has been resolved
-  # This can help working around the issue where one process resolves many watchlists.
-  # ---
-  # The cycle detection uses the process dictionary, so it can give false positivies
-  # in case multiple watchlists are being resolved in the same process/api call
-  # Because of this, the `args_seen_so_far` is a list and not a set, so we can allow
-  # for some repetitions before actually giving an error. If there is indeed a cycle,
-  # it is guaranteed that it will be detected, no matter what the threshold is.
+  # TODO: use an ETS table instead of the process dictionary and check whether a seen
+  # watchlist has been resolved - that would fix one process resolving many watchlists.
+  #
+  # The process dictionary gives false positives when several watchlists are resolved in one
+  # process, so `args_seen_so_far` is a list rather than a set and tolerates some
+  # repetitions. A real cycle is still detected whatever the threshold is.
   defp detect_cycles!(args) do
     case Process.get(@cycle_detection_key) do
       nil ->
@@ -196,43 +205,44 @@ defmodule Sanbase.Project.ListSelector do
     end
   end
 
-  defp base_slugs(:all), do: {:ok, :all}
+  defp base_slugs(:all, _user_id), do: {:ok, :all}
 
-  defp base_slugs(args_list) when is_list(args_list) do
+  defp base_slugs(args_list, user_id) when is_list(args_list) do
     Enum.reduce_while(args_list, {:ok, []}, fn args, {:ok, acc} ->
-      case get_base_slugs(args) do
+      case get_base_slugs(args, user_id) do
         {:ok, slugs} -> {:cont, {:ok, slugs ++ acc}}
         {:error, error} -> {:halt, {:error, error}}
       end
     end)
   end
 
-  defp get_base_slugs(%{watchlist_id: id} = map) do
-    detect_cycles!(map)
+  defp get_base_slugs(%{watchlist_id: id} = map, user_id),
+    do: watchlist_base_slugs(map, {:watchlist_id, id}, user_id)
 
-    case Sanbase.UserList.by_id(id, []) do
-      {:ok, watchlist} -> Sanbase.UserList.get_slugs(watchlist)
-      {:error, error} -> {:error, error}
-    end
-  end
+  defp get_base_slugs(%{watchlist_slug: slug} = map, user_id),
+    do: watchlist_base_slugs(map, {:watchlist_slug, slug}, user_id)
 
-  defp get_base_slugs(%{watchlist_slug: slug} = map) do
-    detect_cycles!(map)
-    slug |> Sanbase.UserList.by_slug() |> Sanbase.UserList.get_slugs()
-  end
-
-  defp get_base_slugs(%{slugs: slugs}) when is_list(slugs) do
+  defp get_base_slugs(%{slugs: slugs}, _user_id) when is_list(slugs) do
     {:ok, slugs}
   end
 
-  defp get_base_slugs(data) do
+  defp get_base_slugs(data, _user_id) do
     {:error, "The base slugs argument is invalid: #{inspect(data)}."}
+  end
+
+  defp watchlist_base_slugs(map, reference, user_id) do
+    detect_cycles!(map)
+
+    with {:ok, watchlist} <- Sanbase.UserList.fetch_accessible(reference, user_id),
+         do: Sanbase.UserList.get_slugs(watchlist)
   end
 
   defp included_slugs_by_filters([], _filters_combinator), do: {:ok, :all}
   defp included_slugs_by_filters([%{name: "erc20"}], _filters_combinator), do: {:ok, :erc20}
 
   defp included_slugs_by_filters(filters, filters_combinator) when is_list(filters) do
+    # `on_timeout: :kill_task` turns a slow filter into an `{:exit, :timeout}` element
+    # instead of exiting the caller, which the default was doing to the alerts evaluator.
     result =
       filters
       |> Sanbase.Parallel.map(
@@ -247,10 +257,18 @@ defmodule Sanbase.Project.ListSelector do
         end,
         timeout: 60_000,
         ordered: false,
-        max_concurrency: 3
+        max_concurrency: 3,
+        on_timeout: :kill_task
       )
 
-    case Enum.find(result, &match?({:error, _}, &1)) do
+    error =
+      Enum.find(result, fn
+        {:error, _} -> true
+        {:exit, _} -> true
+        _ -> false
+      end)
+
+    case error do
       nil ->
         slugs =
           result
@@ -261,10 +279,14 @@ defmodule Sanbase.Project.ListSelector do
 
       {:error, error} ->
         {:error, error}
+
+      {:exit, reason} ->
+        {:error,
+         "One of the filters timed out or exited while being evaluated: #{inspect(reason)}"}
     end
   end
 
-  defp slugs_by_filter(%{name: "market_segments", args: args}) do
+  defp slugs_by_filter(%{name: "market_segments", args: %{market_segments: _} = args}) do
     combinator = Map.get(args, :market_segments_combinator, "and")
 
     projects =
@@ -277,31 +299,10 @@ defmodule Sanbase.Project.ListSelector do
     {:ok, slugs}
   end
 
-  defp slugs_by_filter(%{name: "metric", args: args}) do
-    args = Sanbase.Utils.ListSelector.Transform.maybe_shift_to_datetime(args)
+  defp slugs_by_filter(%{name: "metric", args: %{} = args} = filter),
+    do: metric_slugs_by_filter(args, filter)
 
-    Sanbase.Metric.slugs_by_filter(
-      args.metric,
-      args.from,
-      args.to,
-      args.operator,
-      args.threshold,
-      aggregation: args.aggregation
-    )
-  end
-
-  defp slugs_by_filter(%{metric: _} = filter) do
-    filter = Sanbase.Utils.ListSelector.Transform.maybe_shift_to_datetime(filter)
-
-    Sanbase.Metric.slugs_by_filter(
-      filter.metric,
-      filter.from,
-      filter.to,
-      filter.operator,
-      filter.threshold,
-      aggregation: filter.aggregation
-    )
-  end
+  defp slugs_by_filter(%{metric: _} = filter), do: metric_slugs_by_filter(filter, filter)
 
   defp slugs_by_filter(%{name: "traded_on_exchanges", args: args}) do
     combinator = Map.get(args, :exchanges_combinator, "and")
@@ -313,6 +314,33 @@ defmodule Sanbase.Project.ListSelector do
       "or" ->
         Sanbase.Market.slugs_by_exchange_any_of(args[:exchanges])
     end
+  end
+
+  # A filter whose dynamic datetimes could not be resolved
+  defp slugs_by_filter({:error, error}), do: {:error, error}
+
+  defp slugs_by_filter(filter), do: unsupported_filter_error(filter)
+
+  @metric_filter_fields [:metric, :from, :to, :operator, :threshold, :aggregation]
+  defp metric_slugs_by_filter(args, filter) do
+    args = Sanbase.Utils.ListSelector.Transform.maybe_shift_to_datetime(args)
+
+    if Enum.all?(@metric_filter_fields, &Map.has_key?(args, &1)) do
+      Sanbase.Metric.slugs_by_filter(
+        args.metric,
+        args.from,
+        args.to,
+        args.operator,
+        args.threshold,
+        aggregation: args.aggregation
+      )
+    else
+      unsupported_filter_error(filter)
+    end
+  end
+
+  defp unsupported_filter_error(filter) do
+    {:error, "The :project filter #{inspect(filter)} is not supported or has mistyped fields."}
   end
 
   defp ordered_slugs_by_order_by(nil, slugs), do: {:ok, slugs}

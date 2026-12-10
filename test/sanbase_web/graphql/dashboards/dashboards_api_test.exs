@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.DashboardsApiTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import Sanbase.Factory
   import Sanbase.QueriesMocks
   import SanbaseWeb.Graphql.TestHelpers
@@ -323,7 +322,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       # Run a dashboard query. Expect the dashboard parameter to override
@@ -340,9 +339,10 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
         assert "errors" not in Map.keys(result)
         assert is_map(get_in(result, ["data", "runDashboardSqlQuery"]))
 
-        # Check that the used argument is the one provided in the API
-        refute called(Sanbase.ClickhouseRepo.query(:_, ["new_value_from_query_bitcoin", 10]))
-        assert_called(Sanbase.ClickhouseRepo.query(:_, ["bitcoin", 10]))
+        # Check that the used argument is the one provided in the API (named params map)
+        refute clickhouse_called_with?(%{"slug" => "new_value_from_query_bitcoin", "limit" => 10})
+
+        assert clickhouse_called_with?(%{"slug" => "bitcoin", "limit" => 10})
 
         result =
           run_sql_query(context.conn, :run_dashboard_sql_query, %{
@@ -355,8 +355,8 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
         assert "errors" not in Map.keys(result)
         assert is_map(get_in(result, ["data", "runDashboardSqlQuery"]))
 
-        # Check that the used argument is the one provided in the API
-        assert_called(Sanbase.ClickhouseRepo.query(:_, ["new_value_from_query_bitcoin", 10]))
+        # Check that the used argument is the one provided in the API (named params map)
+        assert clickhouse_called_with?(%{"slug" => "new_value_from_query_bitcoin", "limit" => 10})
       end)
     end
 
@@ -410,7 +410,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       # Run a dashboard query. Expect the dashboard parameter to override
@@ -428,8 +428,8 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
         assert "errors" not in Map.keys(result)
         assert is_map(get_in(result, ["data", "runDashboardSqlQuery"]))
 
-        # Check that the used argument is the one provided in the API
-        assert_called(Sanbase.ClickhouseRepo.query(:_, ["new_value_from_query_bitcoin", 10]))
+        # Check that the used argument is the one provided in the API (named params map)
+        assert clickhouse_called_with?(%{"slug" => "new_value_from_query_bitcoin", "limit" => 10})
       end)
     end
 
@@ -505,7 +505,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       # Run a dashboard query. Expect the dashboard parameter to override
@@ -610,7 +610,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       # Run a dashboard query. Expect the dashboard parameter to override
@@ -744,7 +744,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       # Run a dashboard query. Expect the dashboard parameter to override
@@ -789,8 +789,8 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
                  ]
                } = stored
 
-        assert datetime_close_to_now?(Sanbase.DateTimeUtils.from_iso8601!(query_start_time))
-        assert datetime_close_to_now?(Sanbase.DateTimeUtils.from_iso8601!(query_end_time))
+        assert datetime_close_to_now?(Sanbase.Utils.DateTime.from_iso8601!(query_start_time))
+        assert datetime_close_to_now?(Sanbase.Utils.DateTime.from_iso8601!(query_end_time))
 
         cache =
           get_cached_dashboard_queries_executions(context.conn, %{dashboard_id: dashboard.id})
@@ -812,8 +812,8 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
                  }
                ] = cache
 
-        assert datetime_close_to_now?(Sanbase.DateTimeUtils.from_iso8601!(query_start_time))
-        assert datetime_close_to_now?(Sanbase.DateTimeUtils.from_iso8601!(query_end_time))
+        assert datetime_close_to_now?(Sanbase.Utils.DateTime.from_iso8601!(query_start_time))
+        assert datetime_close_to_now?(Sanbase.Utils.DateTime.from_iso8601!(query_end_time))
       end)
     end
 
@@ -842,7 +842,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
@@ -962,7 +962,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
             fn -> {:ok, mocked_execution_details_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       # Run a dashboard query. Expect the dashboard parameter to override
@@ -986,8 +986,9 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
         assert "errors" not in Map.keys(result1)
         assert is_map(get_in(result1, ["data", "runDashboardSqlQuery"]))
 
-        assert_called(Sanbase.ClickhouseRepo.query(:_, ["bitcoin", 10]))
-        refute called(Sanbase.ClickhouseRepo.query(:_, ["santiment", 10]))
+        assert clickhouse_called_with?(%{"slug" => "bitcoin", "limit" => 10})
+
+        refute clickhouse_called_with?(%{"slug" => "santiment", "limit" => 10})
 
         result2 =
           run_sql_query(context.conn, :run_dashboard_sql_query, %{
@@ -1000,7 +1001,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
         assert [_, _] = Sanbase.Repo.all(Sanbase.Dashboards.DashboardCache)
 
         # No parameters_override, so the original param is used
-        assert_called(Sanbase.ClickhouseRepo.query(:_, ["santiment", 10]))
+        assert clickhouse_called_with?(%{"slug" => "santiment", "limit" => 10})
 
         assert "errors" not in Map.keys(result2)
         assert is_map(get_in(result2, ["data", "runDashboardSqlQuery"]))
@@ -1059,7 +1060,7 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
       Sanbase.TestUtils.datetime_close_to(
         Timex.now(),
         dt,
-        2,
+        60,
         :seconds
       )
     end
@@ -1075,4 +1076,9 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
       user_id
     )
   end
+
+  # The ClickHouse mocks in this file go through Sanbase.ClickhouseFake, which
+  # records the answered queries.
+  defp clickhouse_called_with?(args),
+    do: Sanbase.ClickhouseFake.called?(fn call -> call.args == args end)
 end

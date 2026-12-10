@@ -46,8 +46,7 @@ defmodule Sanbase.Dashboards do
   @spec get_dashboard(dashboard_id(), user_id() | nil, Keyword.t()) ::
           {:ok, Dashboard.t()} | {:error, String.t()}
   def get_dashboard(dashboard_id, querying_user_id, opts \\ []) do
-    # We put the preloads here, if they are missing, as the preload value
-    # is checked in this function, too.
+    # Added here when missing, as the preload value is checked in this function too.
     opts =
       opts
       |> Keyword.put_new(:preload?, true)
@@ -55,10 +54,8 @@ defmodule Sanbase.Dashboards do
 
     Ecto.Multi.new()
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes ->
-      # The :queries preload is handled separately in the :maybe_load_queries step.
-      # This is because we want to preload the queries AND preserve the id of the record
-      # from the join-through table. This id is used to distinguish the mappings if the
-      # same queries is added multiple times to the same dashboard.
+      # :queries is preloaded in the :maybe_load_queries step instead, so the join-through
+      # id survives - it tells the mappings apart when a query is added twice.
       no_queries_preload_opts = Keyword.update(opts, :preload, [], &(&1 -- [:queries]))
       query = Dashboard.get_for_read(dashboard_id, querying_user_id, no_queries_preload_opts)
 
@@ -85,8 +82,8 @@ defmodule Sanbase.Dashboards do
   end
 
   defp get_dashboard_queries_with_mapping_id(dashboard_id) do
-    # Get the queries for the dashboard and add the the mapping id
-    # as dashboard_query_mapping_id Query virutal field
+    # The dashboard's queries, with the mapping id in the dashboard_query_mapping_id
+    # virtual field.
     DashboardQueryMapping.dashboard_id_rows(dashboard_id)
     |> Repo.all()
     |> Enum.map(fn row ->
@@ -145,7 +142,6 @@ defmodule Sanbase.Dashboards do
       Repo.update(changeset)
     end)
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       get_dashboard(dashboard_id, querying_user_id)
     end)
     |> Repo.transaction()
@@ -205,22 +201,16 @@ defmodule Sanbase.Dashboards do
         parameters_override,
         force_parameters_override_to_query
       ) do
-    # Walk over the dashboard global parameters and extract a map, where the keys
-    # are parameters of the query and the values are the global values that will
-    # override the query values (like %{"slug" => "global_slug_value"}).
-    # The name of the global parameter is not needed, only the value and the list
-    # of overrides.
+    # The dashboard global parameters as %{query parameter => overriding global value}.
+    # Only the value and the list of overrides matter, not the global parameter's name.
     overrides =
       dashboard.parameters
       |> Enum.reduce(
         %{},
         fn {key, %{"value" => value, "overrides" => overrides}}, acc ->
-          # When executing a dashboard query via runDashboardSqlQuery,the user can
-          # provide a map that overrides the dashboard global parameters. The next line
-          # overrides the default dashboard global parameters with the user provided one
-          # This means that we have 2 levels of overriding: The dashboard parameters can
-          # override the query parameters and the user-provided parameters during execution
-          # can override the dashboard parameters.
+          # runDashboardSqlQuery accepts a map overriding the dashboard global parameters,
+          # applied next: dashboard parameters override query ones, and the user-provided
+          # map overrides the dashboard parameters.
           value = Map.get(parameters_override, key, value)
 
           case Enum.find(overrides, &(&1["dashboard_query_mapping_id"] == mapping_id)) do
@@ -230,8 +220,7 @@ defmodule Sanbase.Dashboards do
         end
       )
 
-    # If true, the parameters overrides must be applied to the query without
-    # requiring the dashboard parameters being explicilty defined
+    # If true, the overrides apply without the dashboard parameters being defined.
     overrides =
       if force_parameters_override_to_query do
         query.sql_query_parameters
@@ -288,7 +277,6 @@ defmodule Sanbase.Dashboards do
       Repo.update(changeset)
     end)
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       get_dashboard(dashboard_id, querying_user_id)
     end)
     |> Repo.transaction()
@@ -325,8 +313,7 @@ defmodule Sanbase.Dashboards do
 
           updated_parameters =
             struct.parameters
-            # Just Map.put/3 in case of updated key will leave the old key in the map and the
-            # overrides will continue to work.
+            # A plain Map.put/3 would leave the old key behind and keep its overrides live.
             |> Map.delete(key)
             |> Map.put(updated_key, updated_value)
 
@@ -336,7 +323,6 @@ defmodule Sanbase.Dashboards do
       end
     end)
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       get_dashboard(dashboard_id, querying_user_id)
     end)
     |> Repo.transaction()
@@ -362,7 +348,6 @@ defmodule Sanbase.Dashboards do
       Repo.update(changeset)
     end)
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       get_dashboard(dashboard_id, querying_user_id)
     end)
     |> Repo.transaction()
@@ -444,7 +429,6 @@ defmodule Sanbase.Dashboards do
       end
     )
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       get_dashboard(dashboard_id, querying_user_id)
     end)
     |> Repo.transaction()
@@ -525,7 +509,6 @@ defmodule Sanbase.Dashboards do
       end
     )
     |> Ecto.Multi.run(:get_dashboard, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       get_dashboard(dashboard_id, querying_user_id)
     end)
     |> Repo.transaction()
@@ -564,7 +547,6 @@ defmodule Sanbase.Dashboards do
       |> Repo.update()
     end)
     |> Ecto.Multi.run(:get_dashboard_and_text_widget, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       with {:ok, dashboard} <- get_dashboard(dashboard_id, querying_user_id) do
         text_widget = Enum.find(dashboard.text_widgets, &(&1.id == text_widget_id))
         {:ok, %{dashboard: dashboard, text_widget: text_widget}}
@@ -609,7 +591,6 @@ defmodule Sanbase.Dashboards do
       end
     end)
     |> Ecto.Multi.run(:get_dashboard_and_text_widget, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       with {:ok, dashboard} <- get_dashboard(dashboard_id, querying_user_id) do
         text_widget = Enum.find(dashboard.text_widgets, &(&1.id == text_widget_id))
         {:ok, %{dashboard: dashboard, text_widget: text_widget}}
@@ -651,7 +632,6 @@ defmodule Sanbase.Dashboards do
       end
     end)
     |> Ecto.Multi.run(:get_dashboard_and_text_widget, fn _repo, %{delete_text_widget: map} ->
-      # Get the dashboard so the queries are properly preloaded
       with {:ok, dashboard} <- get_dashboard(dashboard_id, querying_user_id) do
         {:ok, %{map | dashboard: dashboard}}
       end
@@ -691,7 +671,6 @@ defmodule Sanbase.Dashboards do
       |> Repo.update()
     end)
     |> Ecto.Multi.run(:get_dashboard_and_image_widget, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       with {:ok, dashboard} <- get_dashboard(dashboard_id, querying_user_id) do
         image_widget = Enum.find(dashboard.image_widgets, &(&1.id == image_widget_id))
         {:ok, %{dashboard: dashboard, image_widget: image_widget}}
@@ -736,7 +715,6 @@ defmodule Sanbase.Dashboards do
       end
     end)
     |> Ecto.Multi.run(:get_dashboard_and_image_widget, fn _repo, _changes_so_far ->
-      # Get the dashboard so the queries are properly preloaded
       with {:ok, dashboard} <- get_dashboard(dashboard_id, querying_user_id) do
         image_widget = Enum.find(dashboard.image_widgets, &(&1.id == image_widget_id))
         {:ok, %{dashboard: dashboard, image_widget: image_widget}}
@@ -778,7 +756,6 @@ defmodule Sanbase.Dashboards do
       end
     end)
     |> Ecto.Multi.run(:get_dashboard_and_image_widget, fn _repo, %{delete_image_widget: map} ->
-      # Get the dashboard so the queries are properly preloaded
       with {:ok, dashboard} <- get_dashboard(dashboard_id, querying_user_id) do
         {:ok, %{map | dashboard: dashboard}}
       end
@@ -873,15 +850,7 @@ defmodule Sanbase.Dashboards do
   def remove_query_from_dashboard(dashboard_id, dashboard_query_mapping_id, querying_user_id) do
     Ecto.Multi.new()
     |> Ecto.Multi.run(:get_mapping, fn _repo, _changes ->
-      query = DashboardQueryMapping.by_id(dashboard_query_mapping_id)
-
-      case Repo.one(query) do
-        %DashboardQueryMapping{dashboard: %{id: ^dashboard_id, user_id: ^querying_user_id}} = dqm ->
-          {:ok, dqm}
-
-        _ ->
-          {:error, mapping_error(dashboard_query_mapping_id, dashboard_id, querying_user_id)}
-      end
+      fetch_dashboard_query_mapping(dashboard_id, dashboard_query_mapping_id, querying_user_id)
     end)
     |> Ecto.Multi.run(:remove_dashboard_query_mapping, fn _repo, %{get_mapping: struct} ->
       Repo.delete(struct)
@@ -913,15 +882,7 @@ defmodule Sanbase.Dashboards do
       ) do
     Ecto.Multi.new()
     |> Ecto.Multi.run(:get_mapping, fn _repo, _changes ->
-      query = DashboardQueryMapping.by_id(dashboard_query_mapping_id)
-
-      case Repo.one(query) do
-        %DashboardQueryMapping{dashboard: %{id: ^dashboard_id, user_id: ^querying_user_id}} = dqm ->
-          {:ok, dqm}
-
-        _ ->
-          {:error, mapping_error(dashboard_query_mapping_id, dashboard_id, querying_user_id)}
-      end
+      fetch_dashboard_query_mapping(dashboard_id, dashboard_query_mapping_id, querying_user_id)
     end)
     |> Ecto.Multi.run(:update_mapping, fn _repo, %{get_mapping: struct} ->
       changeset = DashboardQueryMapping.changeset(struct, %{settings: settings})
@@ -951,7 +912,8 @@ defmodule Sanbase.Dashboards do
           parameters_override(),
           dashboard_query_mapping_id(),
           map(),
-          user_id()
+          user_id(),
+          Keyword.t()
         ) ::
           {:ok, DashboardQueryMappingCache.t()} | {:error, String.t()}
   def cache_dashboard_query_execution(
@@ -959,13 +921,19 @@ defmodule Sanbase.Dashboards do
         parameters_override,
         dashboard_query_mapping_id,
         query_result,
-        user_id
+        user_id,
+        opts \\ []
       ) do
     Ecto.Multi.new()
     |> Ecto.Multi.run(:get_dashboard_for_cache_update, fn _repo, _changes ->
-      # Just to check that the user can mutate the dashboard. Creating a
-      # cache for a dashboard is doable only by the owner.
-      get_dashboard_for_cache_update(dashboard_id, user_id, preload?: false)
+      # With `only_owner: true` (a client-supplied result) only the owner may cache, or
+      # anyone could poison a public dashboard's cache. The default also allows caching
+      # freshly recomputed results for public dashboards.
+      get_dashboard_for_cache_update(
+        dashboard_id,
+        user_id,
+        Keyword.merge([preload?: false], opts)
+      )
     end)
     |> Ecto.Multi.run(:update_query_cache, fn _repo, %{get_dashboard_for_cache_update: _struct} ->
       Sanbase.Dashboards.DashboardCache.update_query_cache(
@@ -1020,11 +988,24 @@ defmodule Sanbase.Dashboards do
   end
 
   defp get_dashboard_for_cache_update(dashboard_id, querying_user_id, opts) do
-    query = Dashboard.get_for_cache_update(dashboard_id, querying_user_id, opts)
+    only_owner? = Keyword.get(opts, :only_owner, false)
+
+    query =
+      if only_owner? do
+        Dashboard.get_for_mutation(dashboard_id, querying_user_id, opts)
+      else
+        Dashboard.get_for_cache_update(dashboard_id, querying_user_id, opts)
+      end
 
     case Repo.one(query) do
-      %Dashboard{} = struct -> {:ok, struct}
-      _ -> {:error, "Dashboard does not exist, or it is private and owned by another user."}
+      %Dashboard{} = struct ->
+        {:ok, struct}
+
+      _ when only_owner? ->
+        {:error, "Dashboard does not exist, or it is not owned by the current user."}
+
+      _ ->
+        {:error, "Dashboard does not exist, or it is private and owned by another user."}
     end
   end
 
@@ -1055,6 +1036,18 @@ defmodule Sanbase.Dashboards do
   defp process_transaction_result({:error, _, error, _}, _ok_field),
     do: {:error, error}
 
+  defp fetch_dashboard_query_mapping(dashboard_id, dashboard_query_mapping_id, querying_user_id) do
+    query = DashboardQueryMapping.by_id(dashboard_query_mapping_id)
+
+    case Repo.one(query) do
+      %DashboardQueryMapping{dashboard: %{id: ^dashboard_id, user_id: ^querying_user_id}} = dqm ->
+        {:ok, dqm}
+
+      _ ->
+        {:error, mapping_error(dashboard_query_mapping_id, dashboard_id, querying_user_id)}
+    end
+  end
+
   defp mapping_error(dashboard_query_mapping_id, dashboard_id, querying_user_id) do
     """
     Dashboard query mapping with id #{dashboard_query_mapping_id} does not exist, \
@@ -1063,8 +1056,7 @@ defmodule Sanbase.Dashboards do
   end
 
   defp mask_dashboard_not_viewable_parts(%Dashboard{} = dashboard, querying_user_id) do
-    # When viewing a dashboard, hide the SQL query text and query parameters
-    # if the query is private and the querying user is not the owner of the query
+    # Hide the SQL text and parameters of a private query from anyone but its owner.
     masked_queries =
       dashboard.queries
       |> Enum.map(&mask_query_not_viewable_parts(&1, querying_user_id))
@@ -1077,7 +1069,7 @@ defmodule Sanbase.Dashboards do
          querying_user_id
        )
        when query_owner_user_id != querying_user_id do
-    %{query | sql_query_text: "<masked>", sql_query_parameters: %{}}
+    %{query | sql_query_text: Sanbase.Accounts.masked_sentinel(), sql_query_parameters: %{}}
   end
 
   defp mask_query_not_viewable_parts(query, _dashboard_owner_user_id), do: query

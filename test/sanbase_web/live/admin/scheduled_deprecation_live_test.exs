@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.ScheduledDeprecationLiveTest do
-  use SanbaseWeb.ConnCase, async: true
+  use SanbaseWeb.ConnCase, async: false
   use Oban.Testing, repo: Sanbase.Repo
 
   import Phoenix.LiveViewTest
@@ -12,7 +12,7 @@ defmodule SanbaseWeb.ScheduledDeprecationLiveTest do
   describe "scheduled deprecation form" do
     setup do
       user = insert(:user)
-      admin_role = insert(:role_admin_panel_viewer)
+      admin_role = role(:admin_panel_editor)
       Sanbase.Accounts.UserRole.create(user.id, admin_role.id)
       {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user)
       conn = Plug.Test.init_test_session(build_conn(), jwt_tokens)
@@ -204,6 +204,7 @@ defmodule SanbaseWeb.ScheduledDeprecationLiveTest do
       )
     end
 
+    @tag capture_log: true
     test "handles Oban job scheduling errors gracefully", %{conn: conn} do
       # Using with_mock instead of Oban.Testing.stub_global which is private
       with_mock(Oban, [],

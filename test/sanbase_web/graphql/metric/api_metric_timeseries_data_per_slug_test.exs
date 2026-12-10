@@ -1,12 +1,13 @@
 defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
   setup do
-    %{user: user} = insert(:subscription_pro_sanbase, user: insert(:user))
+    %{user: user} =
+      insert(:subscription_pro_sanbase, user: insert(:user, metric_access_level: "alpha"))
+
     project1 = insert(:random_project, slug: "aaaaa")
     project2 = insert(:random_project, slug: "bbbbb")
     conn = setup_jwt_auth(build_conn(), user)
@@ -28,18 +29,14 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
     dt1 = ~U[2020-10-10 00:00:00Z]
     dt2 = ~U[2020-10-11 00:00:00Z]
 
-    data = [
-      %{
-        datetime: dt1,
-        data: [%{slug: project1.slug, value: 200}, %{slug: project2.slug, value: 150}]
-      },
-      %{
-        datetime: dt2,
-        data: [%{slug: project1.slug, value: 400}, %{slug: project2.slug, value: 100}]
-      }
+    rows = [
+      [DateTime.to_unix(dt1), project1.slug, 200],
+      [DateTime.to_unix(dt1), project2.slug, 150],
+      [DateTime.to_unix(dt2), project1.slug, 400],
+      [DateTime.to_unix(dt2), project2.slug, 100]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.PricePair.timeseries_data_per_slug/6, {:ok, data})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       result =
         get_timeseries_per_slug_metric(
@@ -54,25 +51,14 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
         |> extract_timeseries_data_per_slug()
 
       assert %{"datetime" => dt_str1, "data" => data1} = result |> Enum.at(0)
-      assert dt_str1 |> Sanbase.DateTimeUtils.from_iso8601!() == dt1
+      assert dt_str1 |> Sanbase.Utils.DateTime.from_iso8601!() == dt1
       assert %{"slug" => project1.slug, "value" => 200.0} in data1
       assert %{"slug" => project2.slug, "value" => 150.0} in data1
 
       assert %{"datetime" => dt_str2, "data" => data2} = result |> Enum.at(1)
-      assert dt_str2 |> Sanbase.DateTimeUtils.from_iso8601!() == dt2
+      assert dt_str2 |> Sanbase.Utils.DateTime.from_iso8601!() == dt2
       assert %{"slug" => project1.slug, "value" => 400.0} in data2
       assert %{"slug" => project2.slug, "value" => 100.0} in data2
-
-      assert_called(
-        Sanbase.PricePair.timeseries_data_per_slug(
-          [project1.slug, project2.slug],
-          "USD",
-          from,
-          to,
-          "1d",
-          :_
-        )
-      )
     end)
   end
 
@@ -89,7 +75,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
       [DateTime.to_unix(dt2), project2.slug, 200]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       result =
         get_timeseries_per_slug_metric(
@@ -104,12 +90,12 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
         |> extract_timeseries_data_per_slug()
 
       assert %{"datetime" => dt_str1, "data" => data1} = result |> Enum.at(0)
-      assert dt_str1 |> Sanbase.DateTimeUtils.from_iso8601!() == dt1
+      assert dt_str1 |> Sanbase.Utils.DateTime.from_iso8601!() == dt1
       assert %{"slug" => project1.slug, "value" => 400.0} in data1
       assert %{"slug" => project2.slug, "value" => 100.0} in data1
 
       assert %{"datetime" => dt_str2, "data" => data2} = result |> Enum.at(1)
-      assert dt_str2 |> Sanbase.DateTimeUtils.from_iso8601!() == dt2
+      assert dt_str2 |> Sanbase.Utils.DateTime.from_iso8601!() == dt2
       assert %{"slug" => project1.slug, "value" => 500.0} in data2
       assert %{"slug" => project2.slug, "value" => 200.0} in data2
     end)
@@ -128,7 +114,7 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
       [DateTime.to_unix(dt2), project2.slug, 200]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       # Without fields renaming
       result =
@@ -145,12 +131,12 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
         |> get_in(["data", "getMetric", "timeseriesDataPerSlugJson"])
 
       assert %{"datetime" => dt_str1, "data" => data1} = result |> Enum.at(0)
-      assert dt_str1 |> Sanbase.DateTimeUtils.from_iso8601!() == dt1
+      assert dt_str1 |> Sanbase.Utils.DateTime.from_iso8601!() == dt1
       assert %{"slug" => project1.slug, "value" => 400} in data1
       assert %{"slug" => project2.slug, "value" => 100} in data1
 
       assert %{"datetime" => dt_str2, "data" => data2} = result |> Enum.at(1)
-      assert dt_str2 |> Sanbase.DateTimeUtils.from_iso8601!() == dt2
+      assert dt_str2 |> Sanbase.Utils.DateTime.from_iso8601!() == dt2
       assert %{"slug" => project1.slug, "value" => 500} in data2
       assert %{"slug" => project2.slug, "value" => 200} in data2
 
@@ -169,12 +155,12 @@ defmodule SanbaseWeb.Graphql.ApiMetricTimeseriesDataPerSlugTest do
         |> get_in(["data", "getMetric", "timeseriesDataPerSlugJson"])
 
       assert %{"dt" => dt_str1, "d" => data1} = result |> Enum.at(0)
-      assert dt_str1 |> Sanbase.DateTimeUtils.from_iso8601!() == dt1
+      assert dt_str1 |> Sanbase.Utils.DateTime.from_iso8601!() == dt1
       assert %{"s" => project1.slug, "v" => 400} in data1
       assert %{"s" => project2.slug, "v" => 100} in data1
 
       assert %{"dt" => dt_str2, "d" => data2} = result |> Enum.at(1)
-      assert dt_str2 |> Sanbase.DateTimeUtils.from_iso8601!() == dt2
+      assert dt_str2 |> Sanbase.Utils.DateTime.from_iso8601!() == dt2
       assert %{"s" => project1.slug, "v" => 500} in data2
       assert %{"s" => project2.slug, "v" => 200} in data2
     end)

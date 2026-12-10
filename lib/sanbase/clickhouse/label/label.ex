@@ -8,14 +8,10 @@ defmodule Sanbase.Clickhouse.Label do
   import Sanbase.Metric.SqlQuery.Helper,
     only: [label_id_by_label_fqn_filter: 2, label_id_by_label_key_filter: 2]
 
-  alias Sanbase.Accounts.User
-
   @type label :: %{
           name: String.t(),
           metadata: String.t()
         }
-
-  @create_label_topic "label_changes"
 
   def label_fqns_with_asset(slug) do
     query_struct = label_fqns_with_asset_query(slug)
@@ -104,6 +100,12 @@ defmodule Sanbase.Clickhouse.Label do
 
   def add_labels(slug, maps) when is_list(maps) do
     addresses = get_list_of_addresses(maps)
+    add_labels_for_addresses(slug, maps, addresses)
+  end
+
+  defp add_labels_for_addresses(_slug, maps, []), do: {:ok, maps}
+
+  defp add_labels_for_addresses(slug, maps, addresses) do
     blockchain = slug_to_blockchain(slug)
     query_struct = addresses_labels_query(slug, blockchain, addresses)
 
@@ -141,33 +143,6 @@ defmodule Sanbase.Clickhouse.Label do
     )
   end
 
-  def add_user_labels_to_address(%User{id: user_id, username: username}, selector, labels)
-      when not is_nil(username) do
-    for label <- labels do
-      data = %{
-        type: "SINGLE",
-        event: "CREATE",
-        blockchain:
-          Sanbase.BlockchainAddress.blockchain_from_infrastructure(selector.infrastructure),
-        address: Sanbase.BlockchainAddress.to_internal_format(selector.address),
-        label: %{
-          key: label,
-          owner: username,
-          owner_id: user_id
-        },
-        event_dt: DateTime.to_iso8601(DateTime.utc_now()),
-        change_reason: %{}
-      }
-
-      key = label <> data.event_dt
-      {key, Jason.encode!(data)}
-    end
-    |> Sanbase.KafkaExporter.send_data_to_topic_from_current_process(@create_label_topic)
-  end
-
-  def add_user_labels_to_address(%User{username: nil}, _selector, _labels),
-    do: {:error, "Username is required for creating custom address labels"}
-
   # Private functions
 
   defp label_fqns_with_asset_query(slug) do
@@ -192,7 +167,7 @@ defmodule Sanbase.Clickhouse.Label do
     sql = """
     SELECT address, blockchain, dictGetString('default.labels', 'fqn', label_id) AS label_fqn
     FROM label_addresses
-    PREWHERE
+    WHERE
       #{label_id_by_label_fqn_filter(label_fqns, argument_name: "label_fqns")}
     GROUP BY address, blockchain, label_id
     LIMIT 20000
@@ -206,7 +181,7 @@ defmodule Sanbase.Clickhouse.Label do
     sql = """
     SELECT address, blockchain, dictGetString('default.labels', 'fqn', label_id) AS label_fqn
     FROM label_addresses
-    PREWHERE
+    WHERE
       #{label_id_by_label_fqn_filter(label_fqns, argument_name: "label_fqns")} AND
       blockchain = {{blockchain}}
     GROUP BY address, blockchain, label_id
@@ -221,7 +196,7 @@ defmodule Sanbase.Clickhouse.Label do
     sql = """
     SELECT address, blockchain, dictGetString('default.labels', 'fqn', label_id) AS label_fqn
     FROM label_addresses
-    PREWHERE
+    WHERE
       #{label_id_by_label_key_filter(label_keys, argument_name: "label_keys")}
     GROUP BY address, blockchain, label_id
     LIMIT 20000
@@ -235,7 +210,7 @@ defmodule Sanbase.Clickhouse.Label do
     sql = """
     SELECT address, blockchain, dictGetString('default.labels', 'fqn', label_id) AS label_fqn
     FROM label_addresses
-    PREWHERE
+    WHERE
       #{label_id_by_label_key_filter(label_keys, argument_name: "label_keys")} AND
       blockchain = {{blockchain}}
     GROUP BY address, blockchain, label_id
@@ -364,7 +339,7 @@ defmodule Sanbase.Clickhouse.Label do
                     FROM
                         current_label_addresses
                     WHERE
-                        address IN [{{addresses}}] AND blockchain = {{blockchain}}
+                        address IN ({{addresses}}) AND blockchain = {{blockchain}}
                 ) AS a
             LEFT JOIN
               (

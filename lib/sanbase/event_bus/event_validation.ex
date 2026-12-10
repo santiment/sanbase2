@@ -53,19 +53,35 @@ defmodule Sanbase.EventBus.EventValidation do
       when event_type in [:create_alert, :delete_alert],
       do: valid_integer_id?(user_id) and valid_integer_id?(alert_id)
 
-  def valid?(%{event_type: :alert_triggered, user_id: user_id, alert_id: alert_id}),
-    do: valid_integer_id?(user_id) and valid_integer_id?(alert_id)
+  def valid?(%{
+        event_type: :alert_triggered,
+        user_id: user_id,
+        alert_id: alert_id,
+        alert_title: alert_title,
+        alert_description: alert_description,
+        alert_is_active: alert_is_active
+      }),
+      do:
+        valid_integer_id?(user_id) and valid_integer_id?(alert_id) and
+          (is_nil(alert_title) or is_binary(alert_title)) and
+          (is_nil(alert_description) or is_binary(alert_description)) and
+          is_boolean(alert_is_active)
 
   #############################################################################
   ## Comments Events
   #############################################################################
   def valid?(%{
         event_type: :create_comment,
-        user_id: user_id,
         comment_id: comment_id,
-        entity: entity
+        user_id: user_id,
+        entity_type: entity_type,
+        entity_name: entity_name,
+        entity_owner_user_id: entity_owner_user_id
       }),
-      do: valid_integer_id?(user_id) and valid_integer_id?(comment_id) and is_atom(entity)
+      do:
+        valid_integer_id?(user_id) and valid_integer_id?(comment_id) and is_atom(entity_type) and
+          (is_nil(entity_name) or is_binary(entity_name)) and
+          valid_integer_id?(entity_owner_user_id)
 
   def valid?(%{
         event_type: event_type,
@@ -78,7 +94,7 @@ defmodule Sanbase.EventBus.EventValidation do
   #############################################################################
   ## Insight Events
   #############################################################################
-  def valid?(%{event_type: event_type, user_id: user_id, insight_id: insight_id})
+  def valid?(%{event_type: event_type, user_id: user_id, insight_id: insight_id, title: title})
       when event_type in [
              :create_insight,
              :update_insight,
@@ -86,14 +102,18 @@ defmodule Sanbase.EventBus.EventValidation do
              :publish_insight,
              :unpublish_insight
            ],
-      do: valid_integer_id?(user_id) and valid_integer_id?(insight_id)
+      do: valid_integer_id?(user_id) and valid_integer_id?(insight_id) and is_binary(title)
 
   #############################################################################
   ## Watchlist Events
   #############################################################################
-  def valid?(%{event_type: event_type, user_id: user_id, watchlist_id: watchlist_id})
-      when event_type in [:create_watchlist, :delete_watchlist],
-      do: valid_integer_id?(user_id) and valid_integer_id?(watchlist_id)
+  def valid?(%{event_type: event_type, user_id: user_id, name: name, watchlist_id: watchlist_id})
+      when event_type in [
+             :create_watchlist,
+             :update_watchlist,
+             :delete_watchlist
+           ],
+      do: valid_integer_id?(user_id) and valid_integer_id?(watchlist_id) and is_binary(name)
 
   #############################################################################
   ## Apikey Events
@@ -191,6 +211,24 @@ defmodule Sanbase.EventBus.EventValidation do
   end
 
   #############################################################################
+  ## Vote Events
+  #############################################################################
+  def valid?(%{
+        event_type: vote_event,
+        user_id: user_id,
+        entity_id: entity_id,
+        entity_type: entity_type,
+        entity_name: entity_name,
+        entity_owner_user_id: entity_owner_user_id
+      })
+      when vote_event in [:create_vote, :remove_vote] do
+    valid_integer_id?(user_id) and
+      valid_integer_id?(entity_owner_user_id) and
+      valid_integer_id?(entity_id) and is_atom(entity_type) and
+      (is_nil(entity_name) or is_binary(entity_name))
+  end
+
+  #############################################################################
   ## Promoter Events
   #############################################################################
   def valid?(%{
@@ -206,8 +244,6 @@ defmodule Sanbase.EventBus.EventValidation do
         user_id: user_id
       })
       when event_type in [
-             :subscribe_weekly_newsletter,
-             :unsubscribe_weekly_newsletter,
              :subscribe_biweekly_report,
              :unsubscribe_biweekly_report,
              :subscribe_monthly_newsletter,
@@ -216,6 +252,11 @@ defmodule Sanbase.EventBus.EventValidation do
              :unsubscribe_metric_updates
            ] do
     valid_integer_id?(user_id)
+  end
+
+  def valid?(%{event_type: event_type, user_id: user_id, list: list_key})
+      when event_type in [:subscribe_email_list, :unsubscribe_email_list] do
+    valid_integer_id?(user_id) and Map.has_key?(Sanbase.Email.Lists.all(), list_key)
   end
 
   #############################################################################
@@ -231,7 +272,8 @@ defmodule Sanbase.EventBus.EventValidation do
              :bulk_metric_registry_change,
              :create_metric_registry,
              :update_metric_registry,
-             :delete_metric_registry
+             :delete_metric_registry,
+             :metric_tag_change
            ] do
     true
   end
@@ -254,8 +296,11 @@ defmodule Sanbase.EventBus.EventValidation do
   defp valid_maybe_nil_string_field_change?(old, new),
     do: (is_nil(old) or is_binary(old)) and (is_nil(new) or is_binary(new)) and old != new
 
-  defp valid_subscription_stripe_id?(%{type: :liquidity_subscription, stripe_subscription_id: id}),
-    do: is_nil(id) or valid_string_id?(id)
+  defp valid_subscription_stripe_id?(%{
+         type: :liquidity_subscription,
+         stripe_subscription_id: id
+       }),
+       do: is_nil(id) or valid_string_id?(id)
 
   defp valid_subscription_stripe_id?(%{type: :nft_subscription, stripe_subscription_id: id}),
     do: is_nil(id) or valid_string_id?(id)

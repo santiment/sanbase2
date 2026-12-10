@@ -225,7 +225,7 @@ defmodule Sanbase.Dashboards.Dashboard do
   def by_id(dashboard_id, opts \\ []) do
     query = from(d in __MODULE__, where: d.id == ^dashboard_id)
 
-    # The frontend can emit multiple updateDashboardPanel requests in parallel
+    # The frontend can emit multiple dashboard update requests in parallel
     # and they can end up executing on multiple backend nodes. In such case,
     # without locking, a race condition is possible and not all updates
     # will be applied.
@@ -247,17 +247,8 @@ defmodule Sanbase.Dashboards.Dashboard do
 
   @impl Sanbase.Entity.Behaviour
   def by_ids(ids, opts) when is_list(ids) do
-    preload = Keyword.get(opts, :preload, [:featured_item])
-
-    result =
-      from(ul in base_query(),
-        where: ul.id in ^ids,
-        preload: ^preload,
-        order_by: fragment("array_position(?, ?::int)", ^ids, ul.id)
-      )
-      |> Repo.all()
-
-    {:ok, result}
+    opts = Keyword.put_new(opts, :preload, [:featured_item])
+    Sanbase.Entity.Query.by_ids_with_order(base_query(), ids, opts)
   end
 
   @impl Sanbase.Entity.Behaviour
@@ -286,6 +277,10 @@ defmodule Sanbase.Dashboards.Dashboard do
 
   def public?(dashboard), do: dashboard.is_public
 
+  def entity_ids_by_opts(opts) do
+    base_entity_ids_query(opts)
+  end
+
   # Private functions
 
   defp base_query() do
@@ -300,10 +295,8 @@ defmodule Sanbase.Dashboards.Dashboard do
     |> Sanbase.Entity.Query.maybe_filter_by_users(opts)
     |> Sanbase.Entity.Query.maybe_filter_by_cursor(:inserted_at, opts)
     |> Sanbase.Entity.Query.maybe_filter_min_title_length(opts, :name)
-    |> Sanbase.Entity.Query.maybe_filter_min_description_length(
-      opts,
-      :description
-    )
+    |> Sanbase.Entity.Query.maybe_filter_min_description_length(opts, :description)
+    |> Sanbase.Entity.Query.maybe_apply_public_status_and_private_access(opts)
     |> select([ul], ul.id)
   end
 

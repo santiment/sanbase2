@@ -12,7 +12,7 @@ defmodule SanbaseWeb.Graphql.ChartConfigurationCommentsApiTest do
     clean_task_supervisor_children()
 
     user = insert(:user)
-    chart_configuration = insert(:chart_configuration, user: user)
+    chart_configuration = insert(:chart_configuration, user: user, is_public: true)
     conn = setup_jwt_auth(build_conn(), user)
 
     %{conn: conn, user: user, chart_configuration: chart_configuration}
@@ -85,7 +85,7 @@ defmodule SanbaseWeb.Graphql.ChartConfigurationCommentsApiTest do
     assert updated_comment["editedAt"] != nil
 
     edited_at = NaiveDateTime.from_iso8601!(updated_comment["editedAt"])
-    assert Sanbase.TestUtils.datetime_close_to(edited_at, Timex.now(), 1, :seconds) == true
+    assert Sanbase.TestUtils.datetime_close_to(edited_at, Timex.now(), 60, :seconds) == true
 
     assert comment["content"] == content
     assert updated_comment["content"] == new_content

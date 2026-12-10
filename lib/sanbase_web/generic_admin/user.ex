@@ -1,10 +1,12 @@
 defmodule SanbaseWeb.GenericAdmin.User do
+  @behaviour SanbaseWeb.GenericAdmin
   alias Sanbase.Accounts.User
-  alias SanbaseWeb.GenericAdminController
 
   @schema_module User
 
   def schema_module, do: @schema_module
+  def resource_name, do: "users"
+  def singular_resource_name, do: "user"
 
   def resource do
     %{
@@ -13,10 +15,9 @@ defmodule SanbaseWeb.GenericAdmin.User do
         :id,
         :username,
         :email,
-        :twitter_id,
         :is_superuser,
-        :san_balance,
-        :metric_access_level
+        :metric_access_level,
+        :are_activity_traces_hidden
       ],
       edit_fields: [
         :is_superuser,
@@ -24,7 +25,10 @@ defmodule SanbaseWeb.GenericAdmin.User do
         :email,
         :stripe_customer_id,
         :metric_access_level,
-        :feature_access_level
+        :feature_access_level,
+        :available_metrics_lookback_days,
+        :is_mcp_banned,
+        :are_activity_traces_hidden
       ],
       fields_override: %{
         metric_access_level: %{
@@ -51,6 +55,41 @@ defmodule SanbaseWeb.GenericAdmin.User do
         }
       }
     }
+  end
+
+  @doc """
+  Custom show-page actions, mapped to the permission each needs.
+  `GenericAdminController.show_action/2` dispatches only what is listed here.
+  `view_user_overview` and `view_user_metrics_usage` get `:show` because they only
+  redirect to a page with its own role gate; everything else mutates the user, so
+  the controller runs it only on POST (CSRF-checked), never on GET.
+  """
+  def show_actions() do
+    %{
+      view_user_overview: :show,
+      view_user_metrics_usage: :show,
+      reset_api_call_limits: :edit,
+      reset_queries_credits_spent: :edit,
+      mcp_ban_user: :edit,
+      mcp_unban_user: :edit,
+      hide_activity_traces_user: :edit,
+      unhide_activity_traces_user: :edit
+    }
+  end
+
+  @doc """
+  GenericAdmin hook called after a successful create/update. When the
+  admin edit form flipped `:are_activity_traces_hidden`, fan the cache
+  refresh out to the rest of the cluster so the change applies
+  immediately on every web pod instead of waiting up to 30 minutes for
+  the TTL.
+  """
+  def after_filter(%Sanbase.Accounts.User{}, %Ecto.Changeset{} = changeset, _changes) do
+    if Map.has_key?(changeset.changes, :are_activity_traces_hidden) do
+      Sanbase.Accounts.ProtectedUser.refresh()
+    end
+
+    :ok
   end
 
   def has_many(user) do
@@ -91,7 +130,7 @@ defmodule SanbaseWeb.GenericAdmin.User do
         rows: user.eth_accounts,
         fields: [:id, :address, :san_balance],
         funcs: %{
-          plan: fn eth_account ->
+          san_balance: fn eth_account ->
             case Sanbase.Accounts.EthAccount.san_balance(eth_account) do
               :error -> +0.0
               san_balance -> san_balance
@@ -111,8 +150,9 @@ defmodule SanbaseWeb.GenericAdmin.User do
       %{
         resource: "user_apikey_tokens",
         resource_name: "Apikey tokens",
+        actions: [:delete],
         rows: Sanbase.Accounts.UserApikeyToken.user_tokens_structs(user) |> elem(1),
-        fields: [:id, :token],
+        fields: [:id, :token, :revoked_at, :inserted_at],
         funcs: %{},
         create_link_kv: []
       },
@@ -144,6 +184,26 @@ defmodule SanbaseWeb.GenericAdmin.User do
     {:ok, executions_details} = Sanbase.Queries.user_executions_summary(user.id)
 
     [
+      %{
+        name: "Overview Dashboard",
+        fields: [
+          %{
+            field_name: "user overview",
+            data: "Subscription, all creations with depth, and abuse flags"
+          }
+        ],
+        actions: [:view_user_overview]
+      },
+      %{
+        name: "Metrics Usage",
+        fields: [
+          %{
+            field_name: "metrics usage",
+            data: "Metrics, signals and queries called (API key and webapp), from api_call_data"
+          }
+        ],
+        actions: [:view_user_metrics_usage]
+      },
       %{
         name: "Api Calls Limits",
         fields: [
@@ -183,6 +243,29 @@ defmodule SanbaseWeb.GenericAdmin.User do
           }
         ],
         actions: []
+      },
+      %{
+        name: "MCP Access",
+        fields: [
+          %{field_name: "is_mcp_banned", data: inspect(user.is_mcp_banned)},
+          %{field_name: "mcp_banned_at", data: inspect(user.mcp_banned_at)},
+          %{field_name: "mcp_banned_reason", data: user.mcp_banned_reason || "-"}
+        ],
+        actions: if(user.is_mcp_banned, do: [:mcp_unban_user], else: [:mcp_ban_user])
+      },
+      %{
+        name: "Activity Traces (NDA Privacy)",
+        fields: [
+          %{
+            field_name: "are_activity_traces_hidden",
+            data: inspect(user.are_activity_traces_hidden)
+          }
+        ],
+        actions:
+          if(user.are_activity_traces_hidden,
+            do: [:unhide_activity_traces_user],
+            else: [:hide_activity_traces_user]
+          )
       }
     ]
   end
@@ -195,24 +278,64 @@ defmodule SanbaseWeb.GenericAdmin.User do
     end
   end
 
+  def view_user_overview(conn, %{id: id}) do
+    Phoenix.Controller.redirect(conn, to: "/admin/user_overview?user_id=#{id}")
+  end
+
+  def view_user_metrics_usage(conn, %{id: id}) do
+    Phoenix.Controller.redirect(conn, to: "/admin/user_metrics_usage?user_id=#{id}")
+  end
+
   def reset_api_call_limits(conn, %{id: id}) do
     {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
 
     Sanbase.ApiCallLimit.reset(user)
 
-    GenericAdminController.show(conn, %{"resource" => "users", "id" => user.id})
+    redirect_to_user(conn, user.id, "API call limits reset.")
   end
 
   def reset_queries_credits_spent(conn, %{id: user_id}) do
     Sanbase.Math.to_integer(user_id)
     |> Sanbase.ModeratorQueries.reset_user_monthly_credits()
 
-    GenericAdminController.show(conn, %{"resource" => "users", "id" => user_id})
+    redirect_to_user(conn, user_id, "Queries credits spent reset.")
+  end
+
+  def mcp_ban_user(conn, %{id: id}) do
+    {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
+    User.mcp_ban!(user, "Banned via admin")
+    redirect_to_user(conn, user.id, "User banned from MCP.")
+  end
+
+  def mcp_unban_user(conn, %{id: id}) do
+    {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
+    User.mcp_unban!(user)
+    redirect_to_user(conn, user.id, "User unbanned from MCP.")
+  end
+
+  def hide_activity_traces_user(conn, %{id: id}) do
+    {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
+    User.hide_activity_traces!(user)
+    redirect_to_user(conn, user.id, "Activity traces hidden.")
+  end
+
+  def unhide_activity_traces_user(conn, %{id: id}) do
+    {:ok, user} = Sanbase.Math.to_integer(id) |> User.by_id()
+    User.unhide_activity_traces!(user)
+    redirect_to_user(conn, user.id, "Activity traces unhidden.")
+  end
+
+  # Mutating actions arrive as a POST: redirect back to the user page
+  # (post/redirect/get) so a browser refresh does not resubmit the action.
+  defp redirect_to_user(conn, user_id, message) do
+    conn
+    |> Phoenix.Controller.put_flash(:info, message)
+    |> Phoenix.Controller.redirect(to: "/admin/generic/#{user_id}?resource=users")
   end
 
   def user_link(row) do
     if row.user_id do
-      SanbaseWeb.GenericAdmin.Subscription.href(
+      SanbaseWeb.GenericAdmin.resource_link(
         "users",
         row.user_id,
         row.user.email || row.user.username
@@ -225,90 +348,6 @@ defmodule SanbaseWeb.GenericAdmin.User do
   defimpl String.Chars, for: Map do
     def to_string(map) do
       inspect(map)
-    end
-  end
-end
-
-defmodule SanbaseWeb.GenericAdmin.UserSettings do
-  @schema_module Sanbase.Accounts.UserSettings
-  def schema_module(), do: @schema_module
-
-  def resource do
-    %{
-      index_fields: [:id],
-      fields_override: %{
-        settings: %{
-          value_modifier: fn us ->
-            Map.from_struct(us.settings)
-            |> Map.delete(:alerts_fired)
-            |> Jason.encode!(pretty: true)
-          end
-        }
-      }
-    }
-  end
-end
-
-defmodule SanbaseWeb.GenericAdmin.UserList do
-  import Ecto.Query
-  def schema_module(), do: Sanbase.UserList
-
-  def resource do
-    %{
-      actions: [:edit],
-      preloads: [:user],
-      index_fields: [:id, :name, :slug, :type, :is_featured, :is_public, :user_id, :function],
-      edit_fields: [:name, :slug, :description, :type, :is_public, :is_featured],
-      fields_override: %{
-        is_featured: %{
-          type: :boolean,
-          search_query:
-            from(
-              ul in Sanbase.UserList,
-              left_join: featured_item in Sanbase.FeaturedItem,
-              on: ul.id == featured_item.user_list_id,
-              where: not is_nil(featured_item.id),
-              preload: [:user]
-            )
-            |> distinct(true)
-        },
-        user_id: %{
-          value_modifier: &SanbaseWeb.GenericAdmin.User.user_link/1
-        },
-        function: %{
-          value_modifier: fn ul ->
-            Map.from_struct(ul.function) |> Jason.encode!(pretty: true)
-          end
-        },
-        type: %{
-          type: :select,
-          collection: ~w[project blockchain_address]
-        }
-      }
-    }
-  end
-
-  def before_filter(user_list) do
-    user_list = Sanbase.Repo.preload(user_list, [:featured_item])
-    is_featured = if user_list.featured_item, do: true, else: false
-
-    %{user_list | is_featured: is_featured}
-  end
-
-  def after_filter(user_list, params) do
-    is_featured = params["is_featured"] |> String.to_existing_atom()
-    Sanbase.FeaturedItem.update_item(user_list, is_featured)
-  end
-
-  def user_list_link(row) do
-    if row.user_list_id do
-      SanbaseWeb.GenericAdmin.Subscription.href(
-        "user_lists",
-        row.user_list_id,
-        row.user_list.name
-      )
-    else
-      ""
     end
   end
 end

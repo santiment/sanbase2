@@ -10,14 +10,6 @@ defmodule Sanbase.Application.Alerts do
   """
   def children() do
     children = [
-      # Mutex used when sending notifications for triggered alerts
-      # Guards agains concurrently sending notifications to a single user
-      # which can bypass the limit for alerts per day
-      Supervisor.child_spec(
-        {Mutex, name: Sanbase.AlertMutex},
-        id: Sanbase.AlertMutex
-      ),
-
       # Start the alert evaluator cache
       {Sanbase.Cache,
        [
@@ -32,6 +24,16 @@ defmodule Sanbase.Application.Alerts do
       start_if(
         fn -> {Sanbase.Alerts.Scheduler, []} end,
         fn -> Sanbase.Alerts.Scheduler.enabled?() end
+      ),
+
+      # Start libcluster in alerts so we can broadcast to web pods
+      start_in(
+        {Cluster.Supervisor,
+         [
+           Application.get_env(:libcluster, :topologies),
+           [name: Sanbase.ClusterSupervisor]
+         ]},
+        [:dev, :prod]
       )
     ]
 

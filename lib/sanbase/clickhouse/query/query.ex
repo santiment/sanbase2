@@ -4,11 +4,21 @@ defmodule Sanbase.Clickhouse.Query do
 
   This struct can be used to build the string representation of an SQL query by
   using named parameters and a template. It also provides options for adding
-  the Clickhous specific SETTINGS and FORMAT fragments to the query.
+  the ClickHouse specific SETTINGS to the query.
   """
   alias Sanbase.Clickhouse.Query.Environment
+  alias Sanbase.RequestContext
+  alias Sanbase.Accounts.ActivityTracesConfig
 
-  defstruct [:sql, :parameters, :log_comment, :leading_comments, :format, :environment]
+  defstruct [
+    :sql,
+    :parameters,
+    :log_comment,
+    :leading_comments,
+    :environment,
+    :context,
+    settings: []
+  ]
 
   @type sql :: String.t()
   @type parameters :: Map.t()
@@ -19,28 +29,28 @@ defmodule Sanbase.Clickhouse.Query do
           log_comment: map() | nil,
           leading_comments: [],
           environment: Environment.t(),
-          format: String.t()
+          context: RequestContext.t() | nil,
+          settings: [{atom(), integer() | float() | String.t()}]
         }
 
-  @default_format "JSONCompact"
-
   @doc ~s"""
-  Create a new query by providing the SQL, positional parameters
-  represented as a map and an optional list of options - settings and format.
+  Create a new query by providing the SQL, named parameters
+  represented as a map and an optional list of options - settings, etc.
 
   The SQL is parametrized by templating and named parameters.
+
+  `:settings` adds ClickHouse settings, e.g. `[max_result_rows: 1000]`. `log_comment`
+  and `log_queries` cannot be overridden.
 
     ## Examples
     iex> Sanbase.Clickhouse.Query.new(
     ...    "SELECT * FROM intraday_metrics WHERE asset_id = get_asset_id({{slug}})) LIMIT 5",
-    ...    %{slug: "bitcoin"},
-    ...    format: "JSONCompact"
+    ...    %{slug: "bitcoin"}
     ...  )
 
     %Sanbase.Clickhouse.Query{
       sql: "SELECT * FROM intraday_metrics WHERE asset_id = get_asset_id({{slug}})) LIMIT 5",
-      parameters: %{slug: "bitcoin"},
-      format: "JSONCompact"
+      parameters: %{slug: "bitcoin"}
     }
   """
   @spec new(sql, parameters, Keyword.t()) :: t()
@@ -49,9 +59,10 @@ defmodule Sanbase.Clickhouse.Query do
       sql: sql,
       parameters: parameters,
       log_comment: Keyword.get(opts, :log_comment, %{}),
-      format: Keyword.get(opts, :format, @default_format),
       environment: Keyword.get(opts, :environment, Environment.empty()),
-      leading_comments: Keyword.get(opts, :leading_comments, [])
+      leading_comments: Keyword.get(opts, :leading_comments, []),
+      context: Keyword.get(opts, :context),
+      settings: Keyword.get(opts, :settings, [])
     }
   end
 
@@ -81,13 +92,13 @@ defmodule Sanbase.Clickhouse.Query do
   def get_sql_text(%__MODULE__{} = query), do: query.sql
   def get_sql_parameters(%__MODULE__{} = query), do: query.parameters
 
-  @spec put_sql(t(), parameters) :: t()
+  @spec put_parameters(t(), parameters) :: t()
   def put_parameters(%__MODULE__{} = struct, parameters) when is_map(parameters) do
     %{struct | parameters: parameters}
   end
 
   @doc ~s"""
-
+  Add a single key-value pair to the query's parameters map.
   """
   @spec add_parameter(t(), any(), any()) :: t()
   def add_parameter(%__MODULE__{} = struct, key, value) do
@@ -117,33 +128,90 @@ defmodule Sanbase.Clickhouse.Query do
 
   @doc ~s"""
   Process the SQL query and named parameters and return a map with keys:
-  - sql: The SQL query string transformed to use positional parameters, so the
-    clickhousex library can use it.
-  - args: The parameters transformed to a list of arguments, positionally ordered.
-    Adding/removing/reordering elements in this list will cause a database error, as
-    the order is specific for the sql query.
+  - sql: The SQL query string with `{{key}}` placeholders replaced by typed
+    named parameters (`{slug:String}`, `{from:DateTime}`, etc.) for the `ch` driver.
+  - args: A string-keyed params map matching the generated placeholders.
+
+  ## Example
+
+      query = Query.new(
+        "SELECT * FROM metrics WHERE slug = {{slug}} AND dt > {{from}}",
+        %{slug: "bitcoin", from: ~U[2024-01-01 00:00:00Z]}
+      )
+
+      {:ok, %{sql: sql, args: args}} = Query.get_sql_args(query)
+      # sql  => "SELECT * FROM metrics WHERE slug = {slug:String} AND dt > {from:DateTime}"
+      # args => %{"slug" => "bitcoin", "from" => ~U[2024-01-01 00:00:00Z]}
   """
-  @spec get_sql_args(t()) :: {:ok, %{sql: String.t(), args: list()}} | {:error, String.t()}
+  @spec get_sql_args(t()) :: {:ok, %{sql: String.t(), args: map()}} | {:error, String.t()}
   def get_sql_args(%__MODULE__{} = query) do
     query = preprocess_query(query)
 
     with {:ok, {sql, args}} <-
-           Sanbase.TemplateEngine.run_generate_positional_params(
+           Sanbase.TemplateEngine.run_generate_clickhouse_params(
              query.sql,
              params: query.parameters,
              env: query.environment
            ) do
+      # The SQL builder, when some `maybe_<something>` function returns empty result
+      # can make the SQL query have a lot of blank rows. Replace them with single row
+      # new rows can have some spaces between them.
+      sql = sql |> String.replace(~r"(\n\s*\n)+", "\n")
       result = %{sql: sql, args: args}
       {:ok, result}
     end
   end
+
+  @doc """
+  Interpolate parameters into a query string for display/debugging.
+
+  Replaces typed placeholders like `{limit:UInt8}` or `{$0:Int64}` with their actual values,
+  producing a copy-pasteable SQL string.
+  """
+  @named_placeholder_regex ~r/\{([a-zA-Z_][a-zA-Z0-9_]*):[^}]+\}/
+  @positional_placeholder_regex ~r/\{\$(\d+):[^}]+\}/
+
+  @spec interpolate(iodata(), list() | map()) :: String.t()
+  def interpolate(query, []), do: IO.iodata_to_binary(query)
+
+  def interpolate(query, params) when is_map(params) and map_size(params) == 0,
+    do: IO.iodata_to_binary(query)
+
+  def interpolate(query, params) when is_list(params) do
+    query_str = IO.iodata_to_binary(query)
+    params_by_index = params |> Enum.with_index() |> Map.new(fn {v, i} -> {i, v} end)
+
+    Regex.replace(@positional_placeholder_regex, query_str, fn _full, idx_str ->
+      idx = String.to_integer(idx_str)
+      inspect_param(Map.fetch!(params_by_index, idx))
+    end)
+  end
+
+  def interpolate(query, params) when is_map(params) do
+    query_str = IO.iodata_to_binary(query)
+
+    Regex.replace(@named_placeholder_regex, query_str, fn _full, key ->
+      inspect_param(Map.fetch!(params, key))
+    end)
+  end
+
+  defp inspect_param(s) when is_binary(s), do: "'#{String.replace(s, "'", "\\'")}'"
+  defp inspect_param(n) when is_number(n), do: to_string(n)
+  defp inspect_param(b) when is_boolean(b), do: to_string(b)
+  defp inspect_param(%DateTime{} = dt), do: "'#{DateTime.to_iso8601(dt)}'"
+  defp inspect_param(%NaiveDateTime{} = dt), do: "'#{NaiveDateTime.to_iso8601(dt)}'"
+  defp inspect_param(%Date{} = d), do: "'#{Date.to_iso8601(d)}'"
+
+  defp inspect_param(list) when is_list(list),
+    do: "[#{Enum.map_join(list, ",", &inspect_param/1)}]"
+
+  defp inspect_param(other), do: inspect(other)
 
   # Private functions
 
   defp preprocess_query(query) do
     query
     |> trim_trailing_semicolon()
-    |> add_format()
     |> add_settings()
     |> prepend_leading_comments()
   end
@@ -169,17 +237,85 @@ defmodule Sanbase.Clickhouse.Query do
     %{query | sql: new_sql}
   end
 
-  defp add_settings(%{log_comment: map} = struct) when map_size(map) == 0, do: struct
-
-  defp add_settings(%{sql: sql, log_comment: log_comment} = query) do
-    settings = "log_comment='#{Jason.encode!(log_comment)}'"
-
-    sql = sql <> "\nSETTINGS #{settings}"
-    %{query | sql: sql}
+  # Explicit context threaded by the caller wins — preferred path.
+  defp add_settings(%{context: %RequestContext{} = ctx} = query) do
+    apply_settings(query, ctx.user_id, ActivityTracesConfig.hidden?(:hide_ch_query_log, ctx))
   end
 
-  defp add_format(%{sql: sql, format: format} = query) do
-    sql = sql <> "\nFORMAT #{format}"
-    %{query | sql: sql}
+  # Transitional fallback for call sites that haven't been migrated to
+  # thread `:context` yet. Reads from `Logger.metadata` seeded at the
+  # edge. Aim to remove once every CH-issuing path passes ctx explicitly.
+  defp add_settings(%{context: nil} = query) do
+    ctx = RequestContext.current()
+    apply_settings(query, ctx.user_id, ActivityTracesConfig.hidden?(:hide_ch_query_log, ctx))
+  end
+
+  defp apply_settings(
+         %{sql: sql, log_comment: log_comment, settings: settings} = query,
+         user_id,
+         activity_traces_hidden?
+       ) do
+    log_comment =
+      cond do
+        activity_traces_hidden? ->
+          # Keep user_id (matches the Kafka api_call export) but drop the
+          # request/stacktrace breadcrumbs that could reveal what was queried.
+          log_comment
+          |> Map.drop([:stacktrace, :graphql_request_log_id])
+          |> Map.put(:user_id, user_id)
+
+        user_id ->
+          Map.put_new(log_comment, :user_id, user_id)
+
+        true ->
+          Map.put_new(log_comment, :user_id, 0)
+      end
+
+    log_comment_str =
+      if map_size(log_comment) > 0 do
+        " log_comment='#{escape_string_literal(Jason.encode!(log_comment))}'"
+      end
+
+    log_queries_str = if activity_traces_hidden?, do: " log_queries=0"
+
+    extra_settings_strs =
+      (settings || [])
+      |> Keyword.drop([:log_comment, :log_queries])
+      |> Enum.map(fn {key, value} -> " #{setting_name!(key)}=#{setting_value!(value)}" end)
+
+    settings_parts =
+      (extra_settings_strs ++ [log_comment_str, log_queries_str])
+      |> Enum.reject(&is_nil/1)
+
+    settings_str =
+      case settings_parts do
+        [] -> ""
+        parts -> "\nSETTINGS" <> Enum.join(parts, ",")
+      end
+
+    %{query | sql: sql <> settings_str}
+  end
+
+  defp setting_name!(key) when is_atom(key) do
+    name = Atom.to_string(key)
+
+    if Regex.match?(~r/^[a-z_][a-z0-9_]*$/, name),
+      do: name,
+      else: raise(ArgumentError, "Invalid ClickHouse setting name: #{inspect(key)}")
+  end
+
+  defp setting_value!(value) when is_integer(value), do: Integer.to_string(value)
+  defp setting_value!(value) when is_float(value), do: Float.to_string(value)
+  defp setting_value!(value) when is_binary(value), do: "'#{escape_string_literal(value)}'"
+
+  defp setting_value!(value),
+    do: raise(ArgumentError, "Invalid ClickHouse setting value: #{inspect(value)}")
+
+  # `graphql_request_log_id` is the client's `x-request-id` and Jason does not
+  # escape `'`. Backslash first, so the ones added here are not re-escaped.
+  defp escape_string_literal(str) do
+    str
+    |> String.replace("\\", "\\\\")
+    |> String.replace("'", "\\'")
   end
 end

@@ -1,5 +1,5 @@
 defmodule Sanbase.CommentTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
   alias Sanbase.Comments.EntityComment
@@ -15,7 +15,12 @@ defmodule Sanbase.CommentTest do
       EntityComment.create_and_link(@insight_entity_type, post.id, user.id, nil, "some comment")
 
     post_comments =
-      EntityComment.get_comments(@insight_entity_type, post.id, %{cursor: nil, limit: 100})
+      EntityComment.get_comments(
+        @insight_entity_type,
+        post.id,
+        %{cursor: nil, limit: 100},
+        user.id
+      )
 
     assert length(post_comments) == 1
     assert [%{comment: %{id: post_comment_id}}] = post_comments
@@ -37,7 +42,7 @@ defmodule Sanbase.CommentTest do
       )
 
     watchlist_comments =
-      EntityComment.get_comments(:watchlist, watchlist.id, %{cursor: nil, limit: 100})
+      EntityComment.get_comments(:watchlist, watchlist.id, %{cursor: nil, limit: 100}, user.id)
 
     assert length(watchlist_comments) == 1
     assert [%{comment: %{id: watchlist_id}}] = watchlist_comments
@@ -59,42 +64,19 @@ defmodule Sanbase.CommentTest do
       )
 
     chart_configuration_comments =
-      EntityComment.get_comments(:chart_configuration, chart_configuration.id, %{
-        cursor: nil,
-        limit: 100
-      })
+      EntityComment.get_comments(
+        :chart_configuration,
+        chart_configuration.id,
+        %{
+          cursor: nil,
+          limit: 100
+        },
+        user.id
+      )
 
     assert length(chart_configuration_comments) == 1
     assert [%{comment: %{id: chart_configuration_id}}] = chart_configuration_comments
     assert comment.id == chart_configuration_id
-  end
-
-  test "add a comment to a timeline event" do
-    watchlist = insert(:watchlist)
-    user = insert(:user)
-
-    timeline_event =
-      insert(:timeline_event,
-        user_list: watchlist,
-        user: user,
-        event_type: Sanbase.Timeline.TimelineEvent.update_watchlist_type()
-      )
-
-    {:ok, comment} =
-      EntityComment.create_and_link(
-        :timeline_event,
-        timeline_event.id,
-        user.id,
-        nil,
-        "some comment"
-      )
-
-    timeline_event_comments =
-      EntityComment.get_comments(:timeline_event, timeline_event.id, %{cursor: nil, limit: 100})
-
-    assert length(timeline_event_comments) == 1
-    [%{comment: %{id: timeline_event_comment_id}}] = timeline_event_comments
-    assert comment.id == timeline_event_comment_id
   end
 
   test "add a comment to a blockchain address" do
@@ -111,10 +93,15 @@ defmodule Sanbase.CommentTest do
       )
 
     blockchain_address_comments =
-      EntityComment.get_comments(:blockchain_address, blockchain_address.id, %{
-        cursor: nil,
-        limit: 100
-      })
+      EntityComment.get_comments(
+        :blockchain_address,
+        blockchain_address.id,
+        %{
+          cursor: nil,
+          limit: 100
+        },
+        user.id
+      )
 
     assert length(blockchain_address_comments) == 1
     [%{comment: %{id: blockchain_address_comment_id}}] = blockchain_address_comments

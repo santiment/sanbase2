@@ -22,6 +22,17 @@ defmodule Sanbase.Utils.ErrorHandling do
     |> Jason.encode!()
   end
 
+  @doc ~s"""
+  Turn an `{:error, changeset}` result into an `{:error, message: ..., details: ...}`
+  that can be returned from a GraphQL resolver. Other results are returned as is.
+  """
+  @spec maybe_transform_changeset_error(result, String.t()) :: result when result: any()
+  def maybe_transform_changeset_error({:error, %Ecto.Changeset{} = changeset}, message) do
+    {:error, message: message, details: changeset_errors(changeset)}
+  end
+
+  def maybe_transform_changeset_error(result, _message), do: result
+
   def not_implemented_function_for_metric_error(function, metric) do
     {:error, "The #{function} function is not implemented for #{metric}"}
   end
@@ -30,6 +41,18 @@ defmodule Sanbase.Utils.ErrorHandling do
     log_id = UUID.uuid4()
     Logger.error("[#{log_id}] #{message}")
     {:error, "[#{log_id}] Error executing #{query_name}. See logs for details."}
+  end
+
+  @doc ~s"""
+  Log `details` (any term) with a new log id and return a message for the caller
+  that has only `public_message` and the log id. Use it where an internal error
+  (an exception, a database or HTTP error) would otherwise reach the caller.
+  """
+  @spec internal_error_message(String.t(), any()) :: String.t()
+  def internal_error_message(public_message, details) do
+    log_id = UUID.uuid4()
+    Logger.error("[#{log_id}] #{public_message}: #{inspect(details)}")
+    "[#{log_id}] #{public_message}. See logs for details."
   end
 
   def warn_result(message, query_name \\ "query") do
@@ -53,17 +76,13 @@ defmodule Sanbase.Utils.ErrorHandling do
           {UUID.uuid4(), reason}
       end
 
-    target_str =
-      case target_description do
-        nil -> ""
-        _ -> "for #{target_description} "
-      end
+    target_str = "for #{target_description}"
 
-    error_msg = "[#{uuid}] Can't fetch #{metric} #{target_str}#{identifier_to_string(identifier)}"
+    error_msg =
+      "[#{uuid}] Can't fetch #{metric} #{target_str} #{identifier_to_string(identifier)}"
 
     error_msg_with_reason = error_msg <> ", Reason: #{inspect(message)}"
 
-    # TODO: Maybe remove this warning
     Logger.warning(error_msg_with_reason)
 
     case Keyword.get(opts, :propagate_reason, true) do

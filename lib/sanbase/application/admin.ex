@@ -5,7 +5,6 @@ defmodule Sanbase.Application.Admin do
   to when the admin dashboard was part of the web pod
   """
   import Sanbase.ApplicationUtils
-  require Logger
 
   def init() do
     :ok
@@ -19,7 +18,21 @@ defmodule Sanbase.Application.Admin do
   def children() do
     # Define workers and child supervisors to be supervised
     children = [
-      {Oban, oban_admin_config()},
+      # Persistent GenServer for bulk AI description generation jobs
+      Sanbase.AI.DescriptionJob,
+      # Persistent GenServer for invoice archive generation jobs
+      Sanbase.Billing.Invoices.GenerationJob,
+      # Persistent GenServer for manual credit payment imports from Stripe
+      Sanbase.Billing.CreditPayments.SyncJob,
+      # Persistent GenServer for manual Stripe invoice imports (Business Clients page)
+      Sanbase.Billing.InvoiceMirror.SyncJob,
+      # Oban admin instance.
+      # Wrapped in a dedicated supervisor with a relaxed restart policy so
+      # transient `Oban.Sonar` crashes during dev recompiles don't cascade.
+      start_if(
+        fn -> {Sanbase.Application.ObanSupervisor, config: oban_admin_config()} end,
+        &Sanbase.Application.ObanSupervisor.enabled?/0
+      ),
 
       # Start the libcluster in admin, so we can send messages to the web pods when some
       # important tables changes.

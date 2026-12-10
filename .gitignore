@@ -77,3 +77,25 @@ npm-debug.log
 .aider.ident.cache.v1/
 .aider.tags.cache.v1/
 .aider.input.history
+
+# claude
+/.claude/
+CLAUDE.md
+
+# agent tooling
+/.agents/
+skills-lock.json
+
+# load test data
+load_test/data/apikeys.json
+load_test/data/slugs.json
+
+.worktrees
+memory/
+
+PLAN.md
+PLAN_PROGRESS.md
+.mix/
+.hex/
+dev_tunnel.sh
+docker-compose.override.yaml

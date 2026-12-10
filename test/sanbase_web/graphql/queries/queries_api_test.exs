@@ -159,6 +159,66 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
     end
   end
 
+  describe "Subscription required to run queries" do
+    # The users created by `insert(:user)` have @santiment.net emails and are
+    # treated as Santiment employees, which bypass the subscription check. Use a
+    # regular, non-employee user here to exercise the subscription gate.
+    setup do
+      free_user = insert(:user, email: "free-user@example.com")
+      subscribed_user = insert(:user, email: "subscribed-user@example.com")
+      insert(:subscription_pro_sanbase, user: subscribed_user)
+
+      %{
+        free_conn: setup_jwt_auth(build_conn(), free_user),
+        subscribed_conn: setup_jwt_auth(build_conn(), subscribed_user)
+      }
+    end
+
+    test "free user without an active subscription cannot run queries", context do
+      args = %{
+        sql_query_text: "SELECT * FROM intraday_metrics LIMIT {{limit}}",
+        sql_query_parameters: %{limit: 2}
+      }
+
+      response = run_sql_query(context.free_conn, :run_raw_sql_query, args)
+
+      assert get_in(response, ["data", "runRawSqlQuery"]) == nil
+
+      error_msg = get_in(response, ["errors", Access.at(0), "message"])
+      assert error_msg =~ "Running queries requires an active subscription"
+    end
+
+    test "user with an active subscription can run queries", context do
+      Application.put_env(:__sanbase_queries__, :__store_execution_details__, false)
+
+      on_exit(fn ->
+        Application.delete_env(:__sanbase_queries__, :__store_execution_details__)
+      end)
+
+      mock_fun =
+        Sanbase.Mock.wrap_consecutives(
+          [
+            fn -> {:ok, mocked_clickhouse_result()} end,
+            fn -> {:ok, mocked_execution_details_result()} end
+          ],
+          arity: 3
+        )
+
+      Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        args = %{
+          sql_query_text: "SELECT * FROM intraday_metrics LIMIT {{limit}}",
+          sql_query_parameters: %{limit: 2}
+        }
+
+        response = run_sql_query(context.subscribed_conn, :run_raw_sql_query, args)
+
+        assert get_in(response, ["errors"]) in [nil, []]
+        assert get_in(response, ["data", "runRawSqlQuery", "clickhouseQueryId"]) != nil
+      end)
+    end
+  end
+
   describe "Run Queries" do
     test "run raw sql query", context do
       # In test env the storing runs not async and there's a 7500ms sleep
@@ -174,7 +234,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
@@ -224,7 +284,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
@@ -268,7 +328,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
@@ -315,7 +375,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
             fn -> {:ok, mocked_clickhouse_result()} end,
             fn -> {:ok, mocked_execution_details_result()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
@@ -345,6 +405,42 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
                  "queriesExecutedMinuteLimit" => 100,
                  "queriesExecutedMonth" => 1
                }
+      end)
+    end
+
+    test "picks most permissive dynamic repo when user has both SANBASE and SANAPI subscriptions",
+         context do
+      insert(:subscription_pro_sanbase, user: context.user)
+      insert(:subscription_business_max_monthly, user: context.user)
+
+      Application.put_env(:__sanbase_queries__, :__store_execution_details__, false)
+
+      on_exit(fn ->
+        Application.delete_env(:__sanbase_queries__, :__store_execution_details__)
+      end)
+
+      mock_fun =
+        Sanbase.Mock.wrap_consecutives(
+          [
+            fn -> {:ok, mocked_clickhouse_result()} end,
+            fn -> {:ok, mocked_execution_details_result()} end
+          ],
+          arity: 3
+        )
+
+      Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        args = %{
+          sql_query_text: "SELECT * FROM intraday_metrics LIMIT {{limit}}",
+          sql_query_parameters: %{limit: 2}
+        }
+
+        response = run_sql_query(context.conn, :run_raw_sql_query, args)
+
+        # The SANAPI BUSINESS_MAX subscription should win over SANBASE PRO
+        assert Process.get(:queries_dynamic_repo) == Sanbase.ClickhouseRepo.BusinessMaxUser
+        assert get_in(response, ["errors"]) in [nil, []]
+        assert get_in(response, ["data", "runRawSqlQuery", "clickhouseQueryId"]) != nil
       end)
     end
 
@@ -378,6 +474,54 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
     end
   end
 
+  describe "getUserQueries" do
+    test "another user does not get the owner's private queries", context do
+      {:ok, private_query} = Sanbase.Queries.create_query(%{is_public: false}, context.user.id)
+      {:ok, public_query} = Sanbase.Queries.create_query(%{is_public: true}, context.user.id)
+
+      get_ids = fn conn ->
+        conn
+        |> post(
+          "/graphql",
+          query_skeleton(
+            "{ getUserQueries(userId: #{context.user.id}, page: 1, pageSize: 10) { id } }"
+          )
+        )
+        |> json_response(200)
+        |> get_in(["data", "getUserQueries"])
+        |> Enum.map(& &1["id"])
+      end
+
+      # The owner asks first, so a result cached by the arguments alone would hold
+      # the private query when the other user asks with the same arguments.
+      owner_ids = get_ids.(context.conn)
+      assert private_query.id in owner_ids
+      assert public_query.id in owner_ids
+
+      other_ids = get_ids.(context.conn2)
+      refute private_query.id in other_ids
+      assert public_query.id in other_ids
+    end
+
+    test "without userId every user gets their own queries", context do
+      {:ok, private_query} = Sanbase.Queries.create_query(%{is_public: false}, context.user.id)
+      {:ok, other_query} = Sanbase.Queries.create_query(%{is_public: false}, context.user2.id)
+
+      get_ids = fn conn ->
+        conn
+        |> post("/graphql", query_skeleton("{ getUserQueries(page: 1, pageSize: 10) { id } }"))
+        |> json_response(200)
+        |> get_in(["data", "getUserQueries"])
+        |> Enum.map(& &1["id"])
+      end
+
+      # Same arguments, different callers: the key of a cache built from the
+      # arguments alone would not even contain a user id.
+      assert get_ids.(context.conn) == [private_query.id]
+      assert get_ids.(context.conn2) == [other_query.id]
+    end
+  end
+
   describe "Caching" do
     test "cache query executions", context do
       Application.put_env(:__sanbase_queries__, :__store_execution_details__, false)
@@ -389,7 +533,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
       {:ok, query} = create_query(context.user.id)
 
       Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
+        &Sanbase.ClickhouseRepo.query/3,
         {:ok, mocked_clickhouse_result()}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
@@ -431,7 +575,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
         assert length(caches) == 2
 
         owner_user_id = context.user.id |> to_string()
-        own_user_id = context.user.id |> to_string()
+        own_user_id = context.user2.id |> to_string()
 
         owner_cache = caches |> Enum.find(&(&1["user"]["id"] == owner_user_id))
         own_cache = caches |> Enum.find(&(&1["user"]["id"] == own_user_id))
@@ -550,7 +694,7 @@ defmodule SanbaseWeb.Graphql.QueriesApiTest do
              }}
           end
         ]
-        |> Sanbase.Mock.wrap_consecutives(arity: 2)
+        |> Sanbase.Mock.wrap_consecutives(arity: 3)
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
       |> Sanbase.Mock.run_with_mocks(fn ->

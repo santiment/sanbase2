@@ -19,7 +19,6 @@ defmodule Sanbase.RepoReader do
       repository_url: 0
     ]
 
-  require Logger
   @repository repository()
   @repository_url repository_url()
 
@@ -34,7 +33,7 @@ defmodule Sanbase.RepoReader do
   def validate_changes(fork_repo, branch, changed_files_list) do
     # Replace / with : so it is not interpreted as directories.
     # fork_repo is in the form organization/repository
-    path = Temp.mkdir!(String.replace(fork_repo, "/", ":"))
+    path = Sanbase.Utils.Temp.mkdir!(String.replace(fork_repo, "/", ":"))
 
     try do
       changed_directories = files_to_directories(changed_files_list)
@@ -59,7 +58,7 @@ defmodule Sanbase.RepoReader do
   """
   @spec update_projects(list(String.t())) :: :ok | {:error, String.t()}
   def update_projects(changed_files_list) do
-    path = Temp.mkdir!(@repository)
+    path = Sanbase.Utils.Temp.mkdir!(@repository)
 
     try do
       changed_directories = files_to_directories(changed_files_list)
@@ -175,12 +174,15 @@ defmodule Sanbase.RepoReader do
 
     contracts
     |> Enum.reduce_while(:ok, fn contract_map, _acc ->
-      args = %{
-        address: contract_map["address"] |> Sanbase.BlockchainAddress.to_internal_format(),
-        decimals: contract_map["decimals"],
-        label: contract_map["label"],
-        description: contract_map["description"]
-      }
+      # Pass only the fields present in the data, so missing fields do not
+      # overwrite the existing values of the contract with nil
+      args =
+        for {key, field} <- [decimals: "decimals", label: "label", description: "description"],
+            Map.has_key?(contract_map, field),
+            into: %{
+              address: contract_map["address"] |> Sanbase.BlockchainAddress.to_internal_format()
+            },
+            do: {key, contract_map[field]}
 
       case Project.ContractAddress.add_contract(project, args) do
         {:ok, _} -> {:cont, :ok}

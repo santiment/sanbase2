@@ -11,9 +11,12 @@ defmodule Sanbase.Alert.Scheduler do
   """
 
   alias Sanbase.Accounts.User
-  alias Sanbase.Alert.{UserTrigger, HistoricalActivity}
+  alias Sanbase.Alert.{Trigger, UserTrigger, HistoricalActivity}
   alias Sanbase.Alert.Evaluator
+  alias Sanbase.Alert.Validation.NotificationChannel
   alias Sanbase.Alert
+
+  import Sanbase.Alert.EventEmitter, only: [emit_event: 3]
 
   require Logger
 
@@ -57,20 +60,19 @@ defmodule Sanbase.Alert.Scheduler do
     alerts =
       type
       |> UserTrigger.get_active_triggers_by_type()
+      |> filter_and_deactivate_webhook_bad_url_triggers(info_map)
       |> filter_receivable_triggers(info_map)
       |> filter_not_frozen_triggers(info_map)
 
-    # The batches are run sequentially for now. If they start running in parallel
-    # the batches creation becomes more complicated - all the alerts of a user
-    # must end up in a single batch so no race conditions updating the DB can occur.
+    # Sequential for now. Running batches in parallel needs all of a user's alerts in one
+    # batch, or two batches race on the same DB rows.
     batches =
       split_into_batches(alerts)
       |> batches_to_maps()
 
     alerts_count = length(alerts)
 
-    # Extend the info map with the data that is not not prior the first definition
-    # of it.
+    # Add the data that was not known when the map was first built.
     info_map =
       Map.merge(info_map, %{
         alerts_count: alerts_count,
@@ -88,11 +90,9 @@ defmodule Sanbase.Alert.Scheduler do
   end
 
   defp split_into_batches(alerts) do
-    # The state is going to be a list of mapsets, each of which will have a size
-    # slightly larger than the @batch_size. All of a given users' alerts are put
-    # in the same batch, so they can be run concurrently. Because the intial state
-    # contains an empty mapset, if there are no alerts the result must be run
-    # through Enum.reject(&Enum.empty?)
+    # A list of mapsets, each slightly larger than @batch_size. All of a user's alerts go
+    # in one batch so batches can run concurrently. The initial state holds an empty
+    # mapset, hence the Enum.reject(&Enum.empty?) on the result.
     init_state = [MapSet.new()]
 
     Enum.group_by(alerts, & &1.user_id)
@@ -108,10 +108,7 @@ defmodule Sanbase.Alert.Scheduler do
     |> Enum.reject(&Enum.empty?/1)
   end
 
-  # Transform the list of batches represented as lists to a list of batches
-  # represented as maps. The map includes extra information for the number of
-  # alerts in the batch and what part of the whole alerts list this batch
-  # covers
+  # Batches as maps, with the alert count and the part of the list they cover.
   defp batches_to_maps(batches) do
     batches
     |> Enum.reduce({[], 0}, fn alerts, {batches, size_so_far} ->
@@ -150,6 +147,20 @@ defmodule Sanbase.Alert.Scheduler do
 
           #{Exception.format(:error, e, __STACKTRACE__)}
           """)
+
+          # One issue per alert type and exception, whatever the batch or the run
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            fingerprint: [
+              "alert_batch_exception",
+              to_string(info_map.type),
+              inspect(e.__struct__)
+            ],
+            tags: %{alert_type: to_string(info_map.type)},
+            extra: %{run_uuid: info_map.run_uuid, batch: index}
+          )
+
+          :ok
       end
     end
 
@@ -174,10 +185,10 @@ defmodule Sanbase.Alert.Scheduler do
 
     fired_alerts =
       updated_user_triggers
+      |> Enum.zip(sent_list_results)
       |> get_fired_alerts_data()
 
     fired_alerts |> persist_historical_activity()
-    fired_alerts |> persist_timeline_events()
 
     updated_user_triggers |> deactivate_non_repeating()
 
@@ -203,9 +214,7 @@ defmodule Sanbase.Alert.Scheduler do
     """)
   end
 
-  # Do not execute alerts that are frozen. Frozen alerts are alerts
-  # that were created more than X days ago and their owner is a free user.
-  # This is the current restriction about alerts of free users.
+  # Frozen alerts - older than X days and owned by a free user - are not executed.
   defp filter_not_frozen_triggers(user_triggers, info_map) do
     %{type: type, run_uuid: run_uuid} = info_map
 
@@ -227,33 +236,53 @@ defmodule Sanbase.Alert.Scheduler do
     filtered
   end
 
+  # Deactivate legacy alerts whose only destinations are invalid webhooks (http scheme, IP
+  # host, malformed) - they deliver nothing. Alerts with other channels are kept and their
+  # webhook is refused at send time.
+  defp filter_and_deactivate_webhook_bad_url_triggers(user_triggers, info_map) do
+    {bad_url_triggers, rest} =
+      Enum.split_with(user_triggers, &only_bad_webhook_url_channels?/1)
+
+    for %UserTrigger{} = ut <- bad_url_triggers do
+      Logger.info("""
+      [#{info_map.run_uuid}] Deactivating alert with id #{ut.id} because its only \
+      destinations are webhooks with invalid URLs.
+      """)
+
+      UserTrigger.update_is_active(ut.id, ut.user_id, false)
+    end
+
+    rest
+  end
+
+  defp only_bad_webhook_url_channels?(%UserTrigger{trigger: %{settings: %{channel: channel}}}) do
+    case List.wrap(channel) do
+      [] -> false
+      entries -> Enum.all?(entries, &bad_webhook_url_entry?/1)
+    end
+  end
+
+  defp only_bad_webhook_url_channels?(_user_trigger), do: false
+
+  # Only webhook entries with an invalid URL are bad entries.
+  defp bad_webhook_url_entry?(entry) do
+    with {:ok, url} <- NotificationChannel.webhook_url(entry),
+         {:error, _} <- Sanbase.Utils.Validation.valid_webhook_url?(url) do
+      true
+    else
+      _ -> false
+    end
+  end
+
   defp filter_receivable_triggers(user_triggers, info_map) do
     %{type: type, run_uuid: run_uuid} = info_map
 
     filtered =
-      Enum.filter(user_triggers, fn %{trigger: trigger, user: user} ->
+      Enum.filter(user_triggers, fn %{trigger: trigger, user: user} = ut ->
         channels = List.wrap(trigger.settings.channel)
 
         channels != [] and
-          Enum.any?(channels, fn
-            "email" ->
-              User.Alert.can_receive_email_alert?(user)
-
-            "telegram" ->
-              User.Alert.can_receive_telegram_alert?(user)
-
-            %{"webhook" => webhook_url} ->
-              User.Alert.can_receive_webhook_alert?(user, webhook_url)
-
-            "web_push" ->
-              # web push cannot be received currently. So if the other channels
-              # like telegram and email are not receivable, then the presence of
-              # web push should not cause scheduling of the alert
-              false
-
-            _ ->
-              true
-          end)
+          Enum.any?(channels, &channel_receivable?(&1, user, ut))
       end)
 
     total_count = length(user_triggers)
@@ -271,6 +300,36 @@ defmodule Sanbase.Alert.Scheduler do
     filtered
   end
 
+  # Web push cannot be received, so it alone does not schedule the alert.
+  defp channel_receivable?("email", user, _ut), do: User.Alert.can_receive_email_alert?(user)
+
+  defp channel_receivable?("telegram", user, _ut),
+    do: User.Alert.can_receive_telegram_alert?(user)
+
+  defp channel_receivable?("web_push", _user, _ut), do: false
+
+  defp channel_receivable?(%{"webhook" => url}, user, _ut),
+    do: User.Alert.can_receive_webhook_alert?(user, url)
+
+  defp channel_receivable?(%{webhook: url}, user, _ut),
+    do: User.Alert.can_receive_webhook_alert?(user, url)
+
+  defp channel_receivable?(%{"telegram_channel" => chat_id}, user, _ut),
+    do: User.Alert.can_receive_telegram_channel_alert?(user, chat_id)
+
+  defp channel_receivable?(%{telegram_channel: chat_id}, user, _ut),
+    do: User.Alert.can_receive_telegram_channel_alert?(user, chat_id)
+
+  # A bare "webhook"/"telegram_channel" string or an unknown channel has no URL or chat id
+  # to send to. Skip the evaluation instead of crashing later in send_to_channel/3.
+  defp channel_receivable?(channel, _user, ut) do
+    Logger.warning(
+      "Skipping alert evaluation: unsupported notification channel #{inspect(channel)} for user_trigger_id=#{ut.id}"
+    )
+
+    false
+  end
+
   defp deactivate_non_repeating(triggers) do
     for %UserTrigger{id: ut_id, user: user, trigger: %{is_repeating: false}} <-
           triggers do
@@ -280,23 +339,21 @@ defmodule Sanbase.Alert.Scheduler do
 
   # returns a tuple {updated_user_triggers, send_result_list}
   defp send_and_mark_as_sent(triggers, info_map) do
-    # Group by user. Separate user groups can be executed concurrently, but
-    # the triggers of the same user must not be concurrent. By doing this we
-    # drop the Mutex dependency while sending notifications that were necessary
-    # so the alerts sent can be tracked properly. If two triggers for the same
-    # user are executed concurrently, the `max_alerts_to_sent` cannot be enforced
-    # without using any synchronization technique.
+    # Separate users run concurrently, the triggers of one user do not: `max_alerts_to_sent`
+    # cannot be enforced across concurrent triggers without a mutex.
     grouped_by_user = Enum.group_by(triggers, fn %{user: user} -> user.id end)
 
-    # On timeout, the map returns {:error, :timeout} tuple, so instead of using map_type: :flat_map,
-    # we need to use map_type: :map and flatten the result with List.flatten/1, otherwise
-    # a matching error is raised
+    # A timeout returns an {:error, :timeout} tuple, which :flat_map cannot match - hence
+    # map_type: :map plus List.flatten/1.
     grouped_by_user
     |> Sanbase.Parallel.map(
-      fn {_user_id, triggers} -> send_triggers_sequentially(triggers) end,
+      fn {_user_id, triggers} -> send_triggers_sequentially(triggers, info_map) end,
       max_concurrency: 15,
       ordered: false,
       map_type: :map,
+      # A killed task loses its in-flight trigger's unrecorded send results and resends
+      # next run, so keep the timeout a generous backstop.
+      timeout: 60_000,
       on_timeout: :kill_task
     )
     |> List.flatten()
@@ -305,7 +362,7 @@ defmodule Sanbase.Alert.Scheduler do
     |> Enum.unzip()
   end
 
-  def send_triggers_sequentially(triggers) do
+  def send_triggers_sequentially(triggers, info_map) do
     triggers
     |> Enum.map(fn %UserTrigger{} = user_trigger ->
       case Alert.send(user_trigger) do
@@ -313,17 +370,20 @@ defmodule Sanbase.Alert.Scheduler do
           {user_trigger, []}
 
         list when is_list(list) ->
-          {:ok, %{last_triggered: last_triggered}} = handle_send_results_list(user_trigger, list)
+          {:ok, send_results_map} = handle_send_results_list(user_trigger, list)
 
-          user_trigger = update_trigger_last_triggered(user_trigger, last_triggered)
+          user_trigger = update_trigger_after_send(user_trigger, send_results_map, info_map)
+
+          if send_results_map.any_success? do
+            emit_event({:ok, user_trigger}, :alert_triggered, %{})
+          end
 
           {user_trigger, list}
       end
     end)
   end
 
-  # This function is called after the timeouts are removed from the result
-  # The missing alerts are those which task for sending them to the user timed out
+  # Called after the timeouts are removed - the missing alerts are the timed out ones.
   defp report_sending_alert_timeout(result, triggers, info_map) do
     %{type: type, run_uuid: run_uuid, index: index} = info_map
 
@@ -345,90 +405,126 @@ defmodule Sanbase.Alert.Scheduler do
     result
   end
 
-  defp update_trigger_last_triggered(user_trigger, last_triggered) do
+  defp update_trigger_after_send(user_trigger, send_results_map, info_map) do
+    failing_state = Trigger.FailingState.next(user_trigger.trigger, send_results_map)
+
+    deactivation_reason =
+      cond do
+        Trigger.FailingState.deactivate_now?(send_results_map) ->
+          "of permanent send failures: #{inspect(send_results_map.permanent_failure_reasons)}"
+
+        Trigger.FailingState.deactivate?(failing_state) ->
+          "sending it failed on #{failing_state.consecutive_failed_days} consecutive days " <>
+            "(#{failing_state.failed_attempts} failed sends since #{failing_state.failing_since})"
+
+        true ->
+          nil
+      end
+
     {:ok, updated_user_trigger} =
-      UserTrigger.update_user_trigger(user_trigger.user.id, %{
-        id: user_trigger.id,
-        last_triggered: last_triggered,
-        settings: user_trigger.trigger.settings
+      UserTrigger.record_send_result(user_trigger, %{
+        last_triggered: send_results_map.last_triggered,
+        failing_state: failing_state,
+        deactivate?: deactivation_reason != nil
       })
 
-    put_in(
-      user_trigger.trigger.last_triggered,
-      updated_user_trigger.trigger.last_triggered
-    )
+    if deactivation_reason do
+      Logger.info("""
+      [#{info_map.run_uuid}] Deactivating alert with id #{user_trigger.id} because \
+      #{deactivation_reason}.
+      """)
+    end
+
+    updated_user_trigger
   end
 
   defp handle_send_results_list(
          %{trigger: %{last_triggered: last_triggered}},
          send_results_list
        ) do
-    # Round the datetimes 30 seconds because the `last_triggered` is used as
-    # part of a cache key. If `now` is left as is the last triggered time of
-    # all alerts will be different, sometimes only by a second
+    # `last_triggered` is part of a cache key, so round to 30s - otherwise every alert
+    # gets a distinct time, sometimes off by a second.
     now =
       Timex.now()
-      |> Sanbase.DateTimeUtils.round_datetime(second: 30)
+      |> Sanbase.Utils.DateTime.round_datetime(second: 30)
       |> Timex.set(microsecond: {0, 0})
 
-    # Update all triggered_at regardless if the send to the channel succeed
-    # because the alert will be stored in the timeline events.
-    # Keep count of the total alerts triggered and the number of alerts
-    # that were not sent succesfully. Reasons can be:
-    # - missing email/telegram linked when such channel is chosen;
-    # - webhook failed to be sent;
-    # - daily alerts limit is reached;
-    {last_triggered, total_triggered, total_failed} =
+    # Failed sends are not marked as triggered - the alert fires for them
+    # again on the next run.
+    {last_triggered, any_success?, delivery_failures_count, permanent_failure_reasons} =
       send_results_list
-      |> Enum.reduce({last_triggered, _total = 0, _failed = 0}, fn
-        {identifier_or_list, _result = :ok}, {acc, total, failed} ->
-          # Example: {["elem1", "elem2"], :ok} or {"0x4efb548a2cb8f0af7c591cef21053f6875b5d38f", :ok}
-          # This case happens when multiple identifiers (for example emerging words)
-          # are handled in one notification.
+      |> Enum.reduce({last_triggered, false, 0, []}, fn
+        {identifier_or_list, _result = :ok}, {acc, _any_success, delivery_failures, permanent} ->
+          # Multiple identifiers (e.g. emerging words) in one notification, like
+          # {["elem1", "elem2"], :ok}.
           list = identifier_or_list |> List.wrap()
           acc = Enum.reduce(list, acc, &Map.put(&2, &1, now))
 
-          {acc, total + 1, failed}
+          {acc, true, delivery_failures, permanent}
 
-        {_identifier_or_list, _error_result}, {acc, total, failed} ->
-          {acc, total + 1, failed + 1}
+        {_identifier_or_list, error_result}, {acc, any_success, delivery_failures, permanent} ->
+          delivery_failures =
+            if Trigger.FailingState.delivery_failure?(error_result),
+              do: delivery_failures + 1,
+              else: delivery_failures
+
+          permanent =
+            case error_result do
+              {:error, %{reason: reason}} ->
+                if Trigger.FailingState.permanent_failure?(error_result),
+                  do: [reason | permanent],
+                  else: permanent
+
+              _ ->
+                permanent
+            end
+
+          {acc, any_success, delivery_failures, permanent}
       end)
 
     {:ok,
      %{
        last_triggered: last_triggered,
-       total_triggered: total_triggered,
-       total_sent_succesfully: total_triggered - total_failed,
-       total_sent_failed: total_failed
+       any_success?: any_success?,
+       any_delivery_failure?: delivery_failures_count > 0,
+       delivery_failures_count: delivery_failures_count,
+       permanent_failure_reasons: Enum.uniq(permanent_failure_reasons),
+       all_permanent_failures?:
+         send_results_list != [] and
+           length(permanent_failure_reasons) == length(send_results_list)
      }}
   end
 
-  defp get_fired_alerts_data(user_triggers) do
-    user_triggers
+  # When every delivery of an evaluated trigger fails, `last_triggered` stays unchanged so
+  # it retries - but its old value must not be recorded as a new historical activity.
+  defp get_fired_alerts_data(send_results) do
+    send_results
     |> Enum.map(fn
-      %UserTrigger{
-        trigger: %{
-          settings: %{triggered?: true} = settings,
-          last_triggered: last_triggered
-        }
-      } = ut
-      when is_non_empty_map(last_triggered) ->
-        identifier_kv_map =
-          settings.template_kv
-          |> Enum.into(%{}, fn {identifier, {_, kv}} -> {identifier, kv} end)
-
-        %{
-          user_trigger_id: ut.id,
-          user_id: ut.user_id,
-          payload: settings.payload,
-          triggered_at: max_last_triggered(last_triggered) |> DateTime.to_naive(),
-          data: %{user_trigger_data: identifier_kv_map}
-        }
-
-      _ ->
-        nil
+      {ut, results} when is_list(results) and results != [] -> fired_alert_data(ut, results)
+      _ -> nil
     end)
     |> Enum.reject(&is_nil/1)
+  end
+
+  defp fired_alert_data(%UserTrigger{} = ut, results) do
+    %{trigger: %{settings: settings, last_triggered: last_triggered}} = ut
+
+    delivered? = Enum.any?(results, fn {_identifier, result} -> result == :ok end)
+
+    if match?(%{triggered?: true}, settings) and delivered? and
+         is_non_empty_map(last_triggered) do
+      identifier_kv_map =
+        settings.template_kv
+        |> Enum.into(%{}, fn {identifier, {_, kv}} -> {identifier, kv} end)
+
+      %{
+        user_trigger_id: ut.id,
+        user_id: ut.user_id,
+        payload: settings.payload,
+        triggered_at: max_last_triggered(last_triggered) |> DateTime.to_naive(),
+        data: %{user_trigger_data: identifier_kv_map}
+      }
+    end
   end
 
   # Fixme: remove after frontend migrates to use only Timeline Events
@@ -438,11 +534,6 @@ defmodule Sanbase.Alert.Scheduler do
     |> Enum.each(fn chunk ->
       Sanbase.Repo.insert_all(HistoricalActivity, chunk)
     end)
-  end
-
-  defp persist_timeline_events(fired_triggers) do
-    fired_triggers
-    |> Sanbase.Timeline.TimelineEvent.create_trigger_fired_events()
   end
 
   defp log_sent_messages_stats([], type, info_map) do
@@ -500,7 +591,7 @@ defmodule Sanbase.Alert.Scheduler do
         dt
 
       datetime_str when is_binary(datetime_str) ->
-        Sanbase.DateTimeUtils.from_iso8601!(datetime_str)
+        Sanbase.Utils.DateTime.from_iso8601!(datetime_str)
     end)
     |> Enum.max_by(&DateTime.to_unix/1)
   end

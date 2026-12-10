@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ProjectApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   alias Sanbase.Utils.Config
 
@@ -72,7 +72,7 @@ defmodule SanbaseWeb.Graphql.ProjectApiTest do
 
   test "fetch market segments and tags for projects", context do
     ms1 = insert(:market_segment, name: "Ethereum", type: "Infrastructure")
-    ms2 = insert(:market_segment, name: "DeFi", type: "Financial")
+    ms2 = insert(:market_segment, name: unique_str("DeFi"), type: "Financial")
     p1 = insert(:random_project, market_segments: [ms1])
     p2 = insert(:random_project, market_segments: [ms1])
     p3 = insert(:random_project, market_segments: [ms2])
@@ -106,9 +106,9 @@ defmodule SanbaseWeb.Graphql.ProjectApiTest do
            } in result
 
     assert %{
-             "marketSegments" => ["DeFi"],
+             "marketSegments" => [ms2.name],
              "slug" => p3.slug,
-             "tags" => [%{"name" => "DeFi", "type" => "Financial"}]
+             "tags" => [%{"name" => ms2.name, "type" => "Financial"}]
            } in result
   end
 
@@ -173,6 +173,21 @@ defmodule SanbaseWeb.Graphql.ProjectApiTest do
                  %{"currencyCode" => "USD", "amount" => "300"}
                ]
              }
+  end
+
+  test "fetching a project by a non-integer id returns an error", context do
+    query = """
+    {
+      project(id: "abc") {
+        name
+      }
+    }
+    """
+
+    result = context.conn |> post("/graphql", query_skeleton(query, "project"))
+
+    assert %{"data" => %{"project" => nil}, "errors" => [error]} = json_response(result, 200)
+    assert error["message"] == "Project with id 'abc' not found."
   end
 
   test "fetch project by coinmarketcap id", context do

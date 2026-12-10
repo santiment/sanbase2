@@ -5,7 +5,7 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   import Sanbase.Factory
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
 
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
@@ -15,6 +15,69 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
 
   defp seconds_ago(seconds) do
     Timex.shift(DateTime.utc_now(), seconds: -seconds)
+  end
+
+  test "get most recent insights for current user properly orders drafts and published",
+       context do
+    %{conn: conn, user: user} = context
+
+    i1 =
+      insert(:published_post,
+        inserted_at: seconds_ago(45),
+        published_at: seconds_ago(45),
+        title: "Title 1",
+        user: user
+      )
+
+    i2 =
+      insert(:post,
+        ready_state: "draft",
+        inserted_at: seconds_ago(40),
+        title: "Title 2",
+        user: user
+      )
+
+    i3 =
+      insert(:published_post,
+        inserted_at: seconds_ago(25),
+        published_at: seconds_ago(25),
+        title: "Title 1",
+        user: user
+      )
+
+    result =
+      get_most_recent(conn, [:insight],
+        current_user_data_only: true,
+        filter: %{map_as_input_object: true}
+      )
+
+    data = result["data"]
+    stats = result["stats"]
+
+    assert stats["totalEntitiesCount"] == 3
+    assert length(data) == 3
+    assert Enum.at(data, 0)["insight"]["id"] == i3.id
+    assert Enum.at(data, 1)["insight"]["id"] == i2.id
+    assert Enum.at(data, 2)["insight"]["id"] == i1.id
+  end
+
+  test "getMostRecent with currentUserVotedForOnly returns only entities the current user voted for",
+       %{conn: conn} do
+    i1 = insert(:published_post, inserted_at: seconds_ago(60), published_at: seconds_ago(60))
+    i2 = insert(:published_post, inserted_at: seconds_ago(40), published_at: seconds_ago(40))
+    i3 = insert(:published_post, inserted_at: seconds_ago(20), published_at: seconds_ago(20))
+
+    vote(conn, "insightId", i1.id)
+    vote(conn, "insightId", i3.id)
+
+    result = get_most_recent(conn, [:insight], current_user_voted_for_only: true)
+    data = result["data"]
+
+    assert result["stats"]["totalEntitiesCount"] == 2
+    insight_ids = Enum.map(data, fn d -> d["insight"]["id"] end)
+    assert i1.id in insight_ids
+    assert i3.id in insight_ids
+    refute i2.id in insight_ids
   end
 
   test "get most recent insight with paywall and tags filter", %{conn: conn} do
@@ -437,7 +500,7 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   describe "views count" do
     test "moderator can see views count" do
       moderator_user = insert(:user)
-      role = insert(:role_san_moderator)
+      role = role(:san_moderator)
       {:ok, _} = Sanbase.Accounts.UserRole.create(moderator_user.id, role.id)
       Sanbase.Cache.clear_all()
 
@@ -604,6 +667,10 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
   end
 
   test "get most recent screeners with metrics filter", context do
+    # valid_function?/1 below evaluates the filters; answer them without ClickHouse.
+    # The stub belongs to this test only.
+    Mimic.stub(Sanbase.Metric, :slugs_by_filter, fn _, _, _, _, _, _ -> {:ok, []} end)
+
     function = fn metrics ->
       function = %Sanbase.WatchlistFunction{
         name: "selector",
@@ -622,10 +689,8 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
         }
       }
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Metric.slugs_by_filter/6, {:ok, []})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        assert Sanbase.WatchlistFunction.valid_function?(function)
-      end)
+      # valid_function?/1 returns true or {:error, reason}; a bare assert would accept both
+      assert Sanbase.WatchlistFunction.valid_function?(function) == true
 
       function
     end
@@ -818,6 +883,24 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
     created_trigger
   end
 
+  defp vote(conn, entity_key, entity_id) do
+    mutation = """
+    mutation {
+      vote(#{entity_key}: #{entity_id}) {
+        votes{
+          totalVotes totalVoters currentUserVotes
+        }
+      }
+    }
+    """
+
+    %{} =
+      conn
+      |> post("/graphql", mutation_skeleton(mutation))
+      |> json_response(200)
+      |> get_in(["data", "vote"])
+  end
+
   defp get_most_recent(conn, entity_or_entities, opts \\ []) do
     opts =
       opts
@@ -833,23 +916,24 @@ defmodule SanbaseWeb.Graphql.GetMostRecentApiTest do
         map -> map
       end
 
-    query = """
-    {
-      getMostRecent(#{map_to_args(args)}){
-        stats { currentPage currentPageSize totalPagesCount totalEntitiesCount }
-        data {
-          addressWatchlist{ id }
-          chartConfiguration{ id }
-          dashboard{ id }
-          query{ id }
-          insight{ id }
-          projectWatchlist{ id }
-          screener{ id views }
-          userTrigger{ trigger{ id } }
+    query =
+      """
+      {
+        getMostRecent(#{map_to_args(args)}){
+          stats { currentPage currentPageSize totalPagesCount totalEntitiesCount }
+          data {
+            addressWatchlist{ id insertedAt }
+            chartConfiguration{ id insertedAt }
+            dashboard{ id insertedAt }
+            query{ id insertedAt }
+            insight{ id insertedAt publishedAt }
+            projectWatchlist{ id insertedAt }
+            screener{ id views insertedAt }
+            userTrigger{ trigger{ id insertedAt } }
+          }
         }
       }
-    }
-    """
+      """
 
     conn
     |> post("/graphql", query_skeleton(query))

@@ -116,6 +116,8 @@ defmodule Sanbase.Clickhouse.TopHolders.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "1d",
+       stabilization_period: nil,
+       can_mutate: true,
        default_aggregation: @default_aggregation,
        available_aggregations: @aggregations,
        available_selectors: [:slug, :holders_count],
@@ -126,7 +128,8 @@ defmodule Sanbase.Clickhouse.TopHolders.MetricAdapter do
        is_deprecated: false,
        hard_deprecate_after: nil,
        docs: [],
-       is_label_fqn_metric: false
+       is_label_fqn_metric: false,
+       status: "released"
      }}
   end
 
@@ -161,13 +164,13 @@ defmodule Sanbase.Clickhouse.TopHolders.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{address: _address}), do: []
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{contract_address: contract_address}) do
-    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address)
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address, opts)
   end
 
-  def available_metrics(%{slug: slug}) do
+  def available_metrics(%{slug: slug}, _opts) do
     with %Project{} = project <- Project.by_slug(slug, preload: [:infrastructure]),
          {:ok, infr} <- Project.infrastructure_real_code(project) do
       if infr in @supported_infrastructures and Project.has_contract_address?(project) do
@@ -186,7 +189,7 @@ defmodule Sanbase.Clickhouse.TopHolders.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(metric, %{slug: slug}) do
+  def first_datetime(metric, %{slug: slug}, _opts) do
     with {:ok, contract, _decimals, infr} <- Project.contract_info_infrastructure_by_slug(slug),
          true <- chain_supported?(infr, slug, metric) do
       table = to_table(contract, infr)
@@ -200,7 +203,7 @@ defmodule Sanbase.Clickhouse.TopHolders.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(metric, %{slug: slug}) do
+  def last_datetime_computed_at(metric, %{slug: slug}, _opts) do
     with {:ok, contract, _decimals, infr} <- Project.contract_info_infrastructure_by_slug(slug),
          true <- chain_supported?(infr, slug, metric) do
       table = to_table(contract, infr)
@@ -240,7 +243,7 @@ defmodule Sanbase.Clickhouse.TopHolders.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) when metric in @metrics do
+  def available_slugs(metric, _opts) when metric in @metrics do
     available_slugs()
   end
 

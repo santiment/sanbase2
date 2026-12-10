@@ -1,5 +1,6 @@
 defmodule Sanbase.Entity.Query do
   import Ecto.Query
+  import Sanbase.Alert.TriggerQuery
 
   @doc ~s"""
   Apply a datetime filter, if defined in the opts, to a query.
@@ -29,13 +30,34 @@ defmodule Sanbase.Entity.Query do
 
   @spec maybe_filter_by_users(Ecto.Query.t(), Sanbase.Entity.opts()) :: Ecto.Query.t()
   def maybe_filter_by_users(query, opts) do
-    case Keyword.get(opts, :user_ids) do
-      nil ->
-        query
+    cond do
+      user_ids = Keyword.get(opts, :user_ids_and_all_other_public) ->
+        case query.from.source do
+          {_, Sanbase.Insight.Post} ->
+            query
+            |> where(
+              [e],
+              e.user_id in ^user_ids or e.ready_state == ^Sanbase.Insight.Post.published()
+            )
 
-      user_ids ->
+          {_, Sanbase.Alert.UserTrigger} ->
+            query
+            |> where(
+              [e],
+              e.user_id in ^user_ids or public_trigger?()
+            )
+
+          _ ->
+            query
+            |> where([e], e.user_id in ^user_ids or e.is_public == true)
+        end
+
+      user_ids = Keyword.get(opts, :user_ids) ->
         query
-        |> where([ul], ul.user_id in ^user_ids)
+        |> where([e], e.user_id in ^user_ids)
+
+      true ->
+        query
     end
   end
 
@@ -94,6 +116,103 @@ defmodule Sanbase.Entity.Query do
         |> where([elem], fragment("LENGTH(?)", field(elem, ^column)) >= ^len)
 
       _ ->
+        query
+    end
+  end
+
+  def maybe_apply_public_status_and_private_access(query, opts) do
+    public_status = Keyword.get(opts, :public_status, :public)
+    can_access_private = Keyword.get(opts, :can_access_user_private_entities, false)
+
+    cond do
+      match?({_, Sanbase.Insight.Post}, query.from.source) ->
+        case public_status do
+          :all when can_access_private ->
+            query
+
+          :private when can_access_private ->
+            query |> where([p], p.ready_state == ^Sanbase.Insight.Post.draft())
+
+          status when status in [:public, :all] ->
+            # Handle :all without private access
+            query
+            |> where(
+              [p],
+              p.ready_state == ^Sanbase.Insight.Post.published() and
+                p.state == ^Sanbase.Insight.Post.approved_state()
+            )
+        end
+
+      match?({_, Sanbase.Alert.UserTrigger}, query.from.source) ->
+        case public_status do
+          :all when can_access_private ->
+            query
+
+          :private when can_access_private ->
+            query |> where([ut], private_trigger?())
+
+          status when status in [:public, :all] ->
+            # Handle :all without private access
+            query |> where([ut], public_trigger?())
+        end
+
+      true ->
+        case public_status do
+          :all when can_access_private ->
+            query
+
+          :private when can_access_private ->
+            query |> where([ul], ul.is_public == false)
+
+          status when status in [:public, :all] ->
+            # Handle :all without private access
+            query |> where([ul], ul.is_public == true)
+        end
+    end
+  end
+
+  def force_apply_public_status_and_private_access(query, opts) do
+    public_status = Keyword.fetch!(opts, :public_status)
+    can_access_private = Keyword.fetch!(opts, :can_access_user_private_entities)
+
+    case public_status do
+      :all when can_access_private ->
+        query
+
+      :private when can_access_private ->
+        query |> where([ul], ul.is_public == false)
+
+      status when status in [:public, :all] ->
+        # Handle :all without private access
+        query |> where([ul], ul.is_public == true)
+    end
+  end
+
+  @doc """
+  Fetch entities by ids preserving the order of the given ids list.
+  Used by entities that implement the Entity.Behaviour by_ids callback with the same pattern.
+  """
+  @spec by_ids_with_order(Ecto.Query.t(), [integer()], Keyword.t()) ::
+          {:ok, list()}
+  def by_ids_with_order(base_query, ids, opts) do
+    result =
+      from(entity in base_query,
+        where: entity.id in ^ids,
+        order_by: fragment("array_position(?, ?::int)", ^ids, entity.id)
+      )
+      |> maybe_preload(opts)
+      |> Sanbase.Repo.all()
+
+    {:ok, result}
+  end
+
+  defp maybe_preload(query, opts) do
+    case Keyword.get(opts, :preload?, true) do
+      true ->
+        preload = Keyword.get(opts, :preload, [])
+        query |> preload(^preload)
+
+      false ->
         query
     end
   end

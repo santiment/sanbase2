@@ -22,12 +22,12 @@ defmodule Sanbase.Messaging.Discord do
       {:ok, %HTTPoison.Response{status_code: code}} when code in 200..299 ->
         :ok
 
-      {:ok, %HTTPoison.Response{status_code: 429, body: body} = resp} ->
-        body = body |> Jason.decode!()
-
+      {:ok, %HTTPoison.Response{status_code: 429, body: body}} ->
         Logger.info(
-          "Cannot publish #{alert_name} alert in Discord: HTTP Response: #{inspect(resp)}"
+          "Cannot publish #{alert_name} alert in Discord: HTTP Status: 429. Body: #{inspect(body)}"
         )
+
+        body = body |> Jason.decode!()
 
         Process.sleep(body["retry_after"] + 1000)
 
@@ -38,9 +38,9 @@ defmodule Sanbase.Messaging.Discord do
           Map.update(opts, :retry_count, 0, &(&1 + 1))
         )
 
-      {:ok, %HTTPoison.Response{} = resp} ->
+      {:ok, %HTTPoison.Response{status_code: status, body: body}} ->
         Logger.error(
-          "Cannot publish #{alert_name} alert in Discord: HTTP Response: #{inspect(resp)}"
+          "Cannot publish #{alert_name} alert in Discord: HTTP Status: #{status}. Body: #{inspect(body)}"
         )
 
         {:error, "Cannot publish #{alert_name} alert in Discord"}

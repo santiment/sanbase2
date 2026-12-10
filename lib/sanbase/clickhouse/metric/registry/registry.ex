@@ -29,15 +29,20 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   def min_interval_map(), do: get(:min_interval_map)
   def min_plan_map(), do: get(:min_plan_map)
   def names_map(), do: get(:names_map)
+  def can_mutate_map(), do: get(:can_mutate_map)
+  def stabilization_period_map(), do: get(:stabilization_period_map)
   def name_to_metric_map(), do: get(:name_to_metric_map)
+  def name_to_status_map(), do: get(:name_to_status_map)
+  def registry_id_map(), do: get(:registry_id_map)
   def required_selectors_map(), do: get(:required_selectors_map)
   def selectors_map(), do: get(:selectors_map)
   def soft_deprecated_metrics_map(), do: get(:soft_deprecated_metrics_map)
   def table_map(), do: get(:table_map)
   def timebound_flag_map(), do: get(:timebound_flag_map)
+  def version_scope_map(), do: get(:version_scope_map)
 
-  # Internals below. Some of the functions are public as they are called from
-  # other modules, for example when refreshing the stored data in the persistent_term
+  # Internals below. Some are public because other modules call them, for example when
+  # refreshing the data stored in the persistent_term.
 
   @functions [
     {:access_map, []},
@@ -70,12 +75,17 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     {:min_interval_map, []},
     {:min_plan_map, []},
     {:name_to_metric_map, []},
+    {:name_to_status_map, []},
+    {:registry_id_map, []},
+    {:can_mutate_map, []},
+    {:stabilization_period_map, []},
     {:names_map, []},
     {:required_selectors_map, []},
     {:selectors_map, []},
     {:soft_deprecated_metrics_map, []},
     {:table_map, []},
-    {:timebound_flag_map, []}
+    {:timebound_flag_map, []},
+    {:version_scope_map, []}
   ]
 
   def by_name(name) do
@@ -83,15 +93,9 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     |> Enum.find(fn metric -> metric.metric == name end)
   end
 
-  def alpha_metrics() do
+  def metrics_by_status(status) do
     get_metrics([])
-    |> Enum.filter(&(&1.status == "alpha"))
-    |> MapSet.new(& &1.metric)
-  end
-
-  def beta_metrics() do
-    get_metrics([])
-    |> Enum.filter(&(&1.status == "beta"))
+    |> Enum.filter(&(&1.status == status))
     |> MapSet.new(& &1.metric)
   end
 
@@ -112,10 +116,9 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   end
 
   def refresh_stored_terms() do
-    Logger.info("Refreshing stored terms in the #{__MODULE__}")
-    # First clear the registry cache so the new data can be fetched
-    # from the DB, otherwise the changes that triggered this refresh won't
-    # be reflected here
+    Logger.info("Refreshing stored terms in the #{__MODULE__} module")
+    # Clear the registry cache first, or the changes that triggered this refresh are not
+    # re-fetched from the DB.
     Sanbase.Cache.clear(registry_cache_key([]))
     Sanbase.Cache.clear(registry_cache_key(remove_hard_deprecated: true))
     Sanbase.Cache.clear(registry_cache_key(remove_hard_deprecated: false))
@@ -141,9 +144,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   end
 
   defp get_metrics_from_registry(opts) do
-    # Do not allow any other keys to be passed.
-    # This is important as we need to invalidate all possible caches when
-    # refreshign the stored terms
+    # No other keys allowed - every possible cache must be invalidated on refresh.
     Keyword.validate!(opts, [:remove_hard_deprecated])
 
     Sanbase.Cache.get_or_store(registry_cache_key(opts), fn ->
@@ -164,10 +165,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   defp filter_exposed_environments(metrics, _opts) do
     deploy_env = Sanbase.Utils.Config.module_get(Sanbase, :deployment_env)
 
-    # the value of exposed_environments can be one of: all, none, stage, prod.
-    # the metric is visible if it is "all" or if the env
-    # matches the current deploy env of stage or prod.
-    # also, in dev mode all metrics are visible, for dev purposes
+    # exposed_environments is all/none/stage/prod: visible when "all" or when it matches
+    # the deploy env. In dev everything is visible.
     Enum.filter(
       metrics,
       fn m ->
@@ -213,10 +212,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     end)
   end
 
-  # When trying to fetch the metrics from the DB, several attempts are made
-  # After the second attempt, if it still fails, it will start sleeping between
-  # 5 milliseconds and 2 seconds. If at the end it still fails, it will get the metrics
-  # from the local files.
+  # Retried a few times, sleeping 5ms to 2s from the second attempt on. If every attempt
+  # fails, the local files are used.
   @sleep_time_ms %{
     1 => 0,
     2 => 5,
@@ -231,12 +228,10 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   }
   @max_attempts 10
 
-  # Try to fetch the metrics from the database table
-  # The following options can be passed:
-  #   remove_hard_deprecate: boolean() - Remove the hard deprecated metrics who  have
-  #     hard_deprecate_after set to a date in the past
-  #   from: The name of the function that called this function. This can be used in logs
-  #     for debug purposes
+  # Fetch the metrics from the database table. Options:
+  #   remove_hard_deprecate: boolean() - drop metrics whose hard_deprecate_after is in the
+  #     past
+  #   from: the name of the calling function, used in logs for debugging
   defp get_metrics(opts, attempt \\ 1) do
     case get_metrics_from_registry(opts) do
       {:ok, data} ->
@@ -253,15 +248,9 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     end
   end
 
-  # Get the data from the persistent_term that is stored under `key`
-  # If the record does not exist, invoke `compute(key)` to compute it,
-  # store the data in persistent_term and then return it.
-  # The arguments are:
-  #   func -- the name of the function
-  #   args -- the arguments that will be passed to compute.
-  # The arguments are all packed in a single list so `compute/2` can be always a function
-  # of 2 arguments. This makes it more easy to automatically refresh the values
-  # using the refresh_stored_terms/0 function
+  # The data in persistent_term under `key`, computed with `compute(key)` and stored first
+  # if missing. Packing `fun` and `args` in one list keeps `compute/2` two-argument, which
+  # is what lets refresh_stored_terms/0 refresh everything automatically.
   defp get(fun, args \\ []) when is_atom(fun) and is_list(args) do
     key = key(fun, args)
 
@@ -279,10 +268,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   defp key(fun, args) when is_atom(fun) and is_list(args),
     do: {__MODULE__, fun, args}
 
-  # NOTE: The compute/2 function should NEVER call one of the public functions that get
-  # their data from the persistent_term. Doing this will interfer with how the refresh
-  # works and it will essentially not refresh the data with the newest data from the
-  # database.
+  # NOTE: compute/2 must NEVER call a public function reading from the persistent_term -
+  # that interferes with the refresh and leaves the data stale.
   defp compute(:aggregations, []), do: Sanbase.Metric.SqlQuery.Helper.aggregations()
 
   defp compute(:aggregations_with_nil, []), do: [nil] ++ aggregations()
@@ -295,10 +282,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   defp compute(:table_map, []) do
     get_metrics([])
     |> Map.new(fn map ->
-      # Almost all metrics have a single source table.
-      # The exceptions are custom metrics that are handled in a custom way,
-      # so for them there will be no "FROM #{Map.get(Registry.table_map(), metric)}" code
-      # so it is safe to unpack the list in case of single table
+      # Almost all metrics have a single source table; the exceptions are custom metrics
+      # emitting no "FROM ...", so unpacking the single-table list is safe.
       table_or_tables =
         case map.tables do
           [table] -> table.name
@@ -341,14 +326,24 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
   end
 
   defp compute(:docs_links_map, []) do
-    get_metrics([])
-    |> Map.new(fn m ->
-      {m.metric, m.docs}
-    end)
+    get_metrics([]) |> Map.new(fn m -> {m.metric, m.docs} end)
   end
 
   defp compute(:name_to_metric_map, []) do
     get_metrics([]) |> Map.new(&{&1.metric, &1.internal_metric})
+  end
+
+  defp compute(:name_to_status_map, []) do
+    get_metrics([]) |> Map.new(&{&1.metric, &1.status})
+  end
+
+  # Maps every resolved metric name to the id of the metric registry record it
+  # comes from. Template metrics and aliases all point to their parent record,
+  # which is what the category mappings reference.
+  defp compute(:registry_id_map, []) do
+    get_metrics([])
+    |> Enum.reject(&is_nil(&1.id))
+    |> Map.new(&{&1.metric, &1.id})
   end
 
   defp compute(:metric_to_names_map, []) do
@@ -368,6 +363,18 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
 
   defp compute(:incomplete_data_map, []) do
     get_metrics([]) |> Map.new(&{&1.metric, &1.has_incomplete_data})
+  end
+
+  defp compute(:stabilization_period_map, []) do
+    get_metrics([]) |> Map.new(&{&1.metric, &1.stabilization_period})
+  end
+
+  defp compute(:version_scope_map, []) do
+    get_metrics([]) |> Map.new(&{&1.metric, &1.version_scope})
+  end
+
+  defp compute(:can_mutate_map, []) do
+    get_metrics([]) |> Map.new(&{&1.metric, &1.can_mutate})
   end
 
   defp compute(:incomplete_metrics, []) do
@@ -393,10 +400,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter.Registry do
     get_metrics([])
     |> Enum.reject(&(&1.required_selectors == []))
     |> Map.new(fn m ->
-      # ["slug", "label_fqn|label_fqns"] should be parsed as [:slug, [:label_fqn, :label_fqns]]
-      # When the element is a list itself, it means that one of the elements must be present.
-      # In the above example, when querying the metric the user must provide slug and label_fqn or
-      # slug and label_fqns
+      # ["slug", "label_fqn|label_fqns"] parses as [:slug, [:label_fqn, :label_fqns]]: a
+      # nested list means one of its elements must be present.
       required_selectors =
         m.required_selectors
         |> Enum.map(& &1.type)

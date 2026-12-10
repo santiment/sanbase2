@@ -79,7 +79,12 @@ defmodule SanbaseWeb.Graphql.Schema.SocialDataQueries do
 
       complexity(&Complexity.from_to_interval/3)
       middleware(AccessControl, %{allow_realtime_data: true})
-      cache_resolve(&SocialDataResolver.get_trending_words/3, ttl: 600, max_ttl_offset: 240)
+      # The resolver masks the top results for FREE users, so the plan must be in the key
+      cache_resolve(&SocialDataResolver.get_trending_words/3,
+        ttl: 600,
+        max_ttl_offset: 240,
+        include_subscription_in_key: true
+      )
     end
 
     @desc ~s"""
@@ -102,7 +107,12 @@ defmodule SanbaseWeb.Graphql.Schema.SocialDataQueries do
 
       complexity(&Complexity.from_to_interval/3)
       middleware(AccessControl, %{allow_realtime_data: true})
-      cache_resolve(&SocialDataResolver.get_trending_stories/3, ttl: 600, max_ttl_offset: 240)
+      # The resolver masks the top results for FREE users, so the plan must be in the key
+      cache_resolve(&SocialDataResolver.get_trending_stories/3,
+        ttl: 600,
+        max_ttl_offset: 240,
+        include_subscription_in_key: true
+      )
     end
 
     @desc ~s"""
@@ -160,32 +170,6 @@ defmodule SanbaseWeb.Graphql.Schema.SocialDataQueries do
     end
 
     @desc ~s"""
-    Returns the historical score for a given word within a time interval
-
-    Arguments description:
-      * word - the word the historical score is requested for
-      * source - one of the following:
-        1. TELEGRAM
-        2. REDDIT
-        3. TWITTER_CRYPTO
-        4. ALL
-      * from - a string representation of datetime value according to the iso8601 standard, e.g. "2018-04-16T10:02:19Z"
-      * to - a string representation of datetime value according to the iso8601 standard, e.g. "2018-04-16T10:02:19Z"
-    """
-    field :word_trend_score, list_of(:word_trend_score) do
-      meta(access: :restricted)
-
-      arg(:word, non_null(:string))
-      arg(:from, non_null(:datetime))
-      arg(:to, non_null(:datetime))
-      arg(:source, :trending_words_source)
-
-      complexity(&Complexity.from_to_interval/3)
-      middleware(AccessControl, %{allow_realtime_data: true})
-      cache_resolve(&SocialDataResolver.word_trend_score/3, ttl: 600, max_ttl_offset: 240)
-    end
-
-    @desc ~s"""
     Returns context for a trending word and the corresponding context score.
 
     Arguments description:
@@ -240,6 +224,11 @@ defmodule SanbaseWeb.Graphql.Schema.SocialDataQueries do
       If false, the words are all lowercased and the AND/NOT/OR keywords meaning is lost.
       """
       arg(:treat_word_as_lucene_query, :boolean, default_value: false)
+
+      @desc ~s"""
+      If true, the metric will be marked as a market metric in the metrics hub request. Default is false.
+      """
+      arg(:is_market_metric, :boolean, default_value: false)
 
       complexity(&Complexity.from_to_interval/3)
       middleware(AccessControl, %{allow_realtime_data: true})

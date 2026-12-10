@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.UserApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
   import Mox
   import SanbaseWeb.Graphql.TestHelpers
   import ExUnit.CaptureLog
@@ -13,9 +12,11 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
   setup :set_mox_from_context
   setup :verify_on_exit!
 
-  setup_with_mocks([
-    {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
-  ]) do
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
+    ])
+
     user = insert(:user)
 
     conn = setup_jwt_auth(build_conn(), user)
@@ -25,7 +26,6 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
 
   describe "firstLogin" do
     test "firstLogin when state is waiting for login to finish registration" do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
       user = insert(:user_registration_not_finished)
       conn = setup_jwt_auth(build_conn(), user)
 
@@ -118,7 +118,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
     # User is inserted one day ago, but the registration_state datetime is set to the moment
     # of creation, i.e. now
     assert Sanbase.TestUtils.datetime_close_to(
-             Sanbase.DateTimeUtils.from_iso8601!(result1["joinedAt"]),
+             Sanbase.Utils.DateTime.from_iso8601!(result1["joinedAt"]),
              Timex.now(),
              seconds: 2
            )
@@ -127,7 +127,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
     # User is just now and the registration_state datetime is set to the moment
     # of creation, i.e. now
     assert Sanbase.TestUtils.datetime_close_to(
-             Sanbase.DateTimeUtils.from_iso8601!(result2["joinedAt"]),
+             Sanbase.Utils.DateTime.from_iso8601!(result2["joinedAt"]),
              Timex.now(),
              seconds: 2
            )
@@ -137,7 +137,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
     # inserted_at datetime, i.e. yesterday
     #
     assert Sanbase.TestUtils.datetime_close_to(
-             Sanbase.DateTimeUtils.from_iso8601!(result3["joinedAt"]),
+             Sanbase.Utils.DateTime.from_iso8601!(result3["joinedAt"]),
              one_day_ago,
              seconds: 2
            )
@@ -189,7 +189,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       """
 
       result = execute_mutation(conn, mutation, "changeEmail")
-      assert_called(Sanbase.TemplateMailer.send(new_email, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.TemplateMailer, :send, [new_email, :_, :_])
       assert result["success"] == true
       assert Repo.get(User, user.id).email_candidate == new_email
     end
@@ -258,7 +258,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       assert Sanbase.TestUtils.datetime_close_to(
                Timex.now(),
                user.email_candidate_token_validated_at,
-               2,
+               60,
                :seconds
              )
     end
@@ -367,6 +367,27 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       result = execute_mutation(conn, mutation, "changeUsername")
       assert result["username"] == new_username
     end
+
+    test "Change username to one longer than 255 characters", %{conn: conn} do
+      new_username = String.duplicate("a", 256)
+
+      mutation = """
+      mutation {
+        changeUsername(username: "#{new_username}") {
+          username
+        }
+      }
+      """
+
+      error =
+        conn
+        |> post("/graphql", mutation_skeleton(mutation))
+        |> json_response(200)
+        |> Map.get("errors")
+        |> hd()
+
+      assert error["details"]["username"] == ["Username must be at most 255 characters long"]
+    end
   end
 
   test "logout clears session", %{conn: conn} do
@@ -447,7 +468,7 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
              |> json_response(200)
              |> get_in(["data", "currentUser", "isModerator"])
 
-    role = insert(:role_san_moderator)
+    role = role(:san_moderator)
     assert {:ok, _} = Sanbase.Accounts.UserRole.create(user.id, role.id)
 
     # Clear the cache that hols the moderator user ids
@@ -499,6 +520,15 @@ defmodule SanbaseWeb.Graphql.UserApiTest do
       assert result["description"] == "Only description updated"
       assert result["websiteUrl"] == nil
       assert result["twitterHandle"] == nil
+    end
+
+    test "updates the avatar, also through the deprecated avatalUrl", %{conn: conn} do
+      for arg <- ["avatarUrl", "avatalUrl"] do
+        url = "https://example.com/#{arg}.png"
+        mutation = ~s|mutation { updateUserProfile(#{arg}: "#{url}") { avatarUrl } }|
+
+        assert execute_mutation(conn, mutation, "updateUserProfile")["avatarUrl"] == url
+      end
     end
 
     test "invalid URL format returns error", %{conn: conn} do

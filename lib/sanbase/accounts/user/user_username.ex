@@ -50,16 +50,22 @@ defmodule Sanbase.Accounts.User.Name do
     end
   end
 
+  @forbidden_characters ~w"> < / \\ & ; : # = { } ^ % , [ ] ( ) ?"
   defp has_forbidden_characters?(value, fieldname) do
-    case String.contains?(value, [">", "<", "/", "\\"]) do
-      false -> false
-      true -> {:error, "#{fieldname} must not contain the forbidden characters >, <, /, \\"}
+    case String.contains?(value, @forbidden_characters) do
+      false ->
+        false
+
+      true ->
+        {:error,
+         "#{fieldname} must not contain the forbidden characters #{@forbidden_characters |> Enum.join(", ")}"}
     end
   end
 
   defp valid_length?(value, fieldname) do
     case String.length(value) do
       len when len <= 3 -> {:error, "#{fieldname} must be at least 4 characters long"}
+      len when len > 255 -> {:error, "#{fieldname} must be at most 255 characters long"}
       _ -> true
     end
   end

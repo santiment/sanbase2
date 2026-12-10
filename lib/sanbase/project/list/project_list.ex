@@ -197,7 +197,7 @@ defmodule Sanbase.Project.List do
 
   def projects_with_source(source, opts) do
     projects_query(opts)
-    |> preload([:source_slug_mappings])
+    |> preload([:source_slug_mappings, :contract_addresses])
     |> Repo.all()
     |> Enum.filter(fn project ->
       source in Enum.map(project.source_slug_mappings, & &1.source)
@@ -588,12 +588,15 @@ defmodule Sanbase.Project.List do
   def currently_trending_projects(opts \\ [])
 
   def currently_trending_projects(opts) do
-    {:ok, trending_words} =
-      Sanbase.SocialData.TrendingWords.get_currently_trending_words(10, :all)
+    with {:ok, trending_words} <-
+           Sanbase.SocialData.TrendingWords.get_currently_trending_words(10, :all) do
+      projects =
+        trending_words
+        |> Enum.map(&String.downcase(&1.word))
+        |> by_name_ticker_slug(opts)
 
-    trending_words
-    |> Enum.map(&String.downcase(&1.word))
-    |> by_name_ticker_slug(opts)
+      {:ok, projects}
+    end
   end
 
   # Private functions
@@ -699,9 +702,10 @@ defmodule Sanbase.Project.List do
   defp order_by_rank(query, opts) do
     case Keyword.get(opts, :min_volume) do
       nil ->
+        # Put all the assets without CMC rank at the end, ordered alphabetically
         from(p in query,
-          inner_join: latest_cmc in assoc(p, :latest_coinmarketcap_data),
-          order_by: latest_cmc.rank
+          left_join: latest_cmc in assoc(p, :latest_coinmarketcap_data),
+          order_by: [asc_nulls_last: latest_cmc.rank, asc: p.slug]
         )
 
       _ ->
@@ -733,7 +737,7 @@ defmodule Sanbase.Project.List do
           p in query,
           inner_join: latest_cmc in assoc(p, :latest_coinmarketcap_data),
           where: latest_cmc.volume_usd >= ^min_volume,
-          order_by: latest_cmc.rank
+          order_by: [asc: latest_cmc.rank, asc: p.slug]
         )
     end
   end

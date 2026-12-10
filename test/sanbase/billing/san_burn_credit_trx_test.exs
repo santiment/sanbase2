@@ -1,5 +1,5 @@
 defmodule Sanbase.Billing.SanBurnCreditTransactionTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
   import Sanbase.Factory
 
   alias Sanbase.Billing.Subscription.SanBurnCreditTransaction
@@ -17,9 +17,11 @@ defmodule Sanbase.Billing.SanBurnCreditTransactionTest do
 
     data = %{price_usd: 4, price_btc: 0.03, marketcap: 100, volume: 100}
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.Price.last_record_before/2, {:ok, data})
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
-    |> Sanbase.Mock.prepare_mock2(&Sanbase.StripeApi.add_credit/3, {:ok, %{}})
+    Mimic.stub(Sanbase.StripeApi, :add_credit, fn _, _, _ -> {:ok, %{}} end)
+
+    Mimic.stub(Sanbase.Price, :last_record_before, fn _, _ -> {:ok, data} end)
+
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       SanBurnCreditTransaction.run()
       [burn_trx] = SanBurnCreditTransaction.all()

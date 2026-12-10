@@ -1,12 +1,10 @@
 defmodule Sanbase.Billing.SanbaseProductAccessTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
-  import Sanbase.TestHelpers
 
-  alias Sanbase.Metric
   alias Sanbase.Signal
   alias Sanbase.Clickhouse.TopHolders
 
@@ -16,19 +14,27 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
   @product "SANBASE"
 
-  setup_all_with_mocks([
-    {Sanbase.Price, [:passthrough], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]},
-    {Sanbase.Signal, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]},
-    {TopHolders, [], [top_holders: fn _, _, _, _ -> top_holders_resp() end]},
-    {Sanbase.Alert.UserTrigger, [:passthrough],
-     [triggers_count_for: fn _ -> @triggers_free_limit_count end]}
-  ]) do
-    []
+  setup do
+    Mimic.stub(TopHolders, :top_holders, fn _, _, _, _ -> top_holders_resp() end)
+
+    Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
+      @triggers_free_limit_count
+    end)
+
+    :ok
   end
 
   setup do
-    user = insert(:user)
+    # Per test: Mimic stubs belong to the process that sets them, so not setup_all
+    Sanbase.MimicHelpers.stub_mocks([
+      {Sanbase.Price, [:passthrough], [timeseries_data: fn _, _, _, _ -> price_resp() end]},
+      {Sanbase.Signal, [:passthrough],
+       [timeseries_data: fn _, _, _, _, _, _ -> signal_resp() end]}
+    ])
+
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
+    user = insert(:user, metric_access_level: "alpha")
     project = insert(:random_erc20_project)
 
     conn = setup_jwt_auth(build_conn(), user)
@@ -47,7 +53,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -57,7 +63,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "historyPrice")
 
-      assert_called(Sanbase.Price.timeseries_data(:_, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.Price, :timeseries_data, [:_, from, to, :_])
       assert result != nil
     end
 
@@ -70,7 +76,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getSignal")
 
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -83,8 +90,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -95,8 +102,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, :_, :_, :_))
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, :_, :_, :_])
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -109,7 +116,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -125,7 +132,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query_with_error(context.conn, query, "getMetric")
 
-      refute called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
       assert result != nil
     end
 
@@ -135,7 +142,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -146,7 +153,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       query = restricted_access_query(slug, from, to)
       result = execute_query_with_error(context.conn, query)
 
-      refute called(TopHolders.top_holders(slug, from, to, :_))
+      refute called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -157,7 +164,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -170,7 +177,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end
@@ -190,7 +197,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -200,7 +207,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "historyPrice")
 
-      assert_called(Sanbase.Price.timeseries_data(:_, from, to, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.Price, :timeseries_data, [:_, from, to, :_])
       assert result != nil
     end
 
@@ -213,7 +220,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getSignal")
 
-      assert_called(Signal.timeseries_data(signal, :_, from, to, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Signal, :timeseries_data, [signal, :_, from, to, :_, :_])
+
       assert result != nil
     end
 
@@ -226,7 +234,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query, "getMetric")
 
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -237,7 +245,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -248,7 +256,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
 
@@ -259,7 +267,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
   end
@@ -277,7 +285,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
 
       result = execute_query(context.conn, query)
 
-      assert_called(TopHolders.top_holders(slug, from, to, :_))
+      assert called?(TopHolders, :top_holders, [slug, from, to, :_])
       assert result != nil
     end
   end
@@ -328,7 +336,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -340,8 +348,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -353,8 +361,8 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, :_, :_, :_, :_))
-      refute called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, :_, :_, :_, :_])
+      refute called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -366,7 +374,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -378,7 +386,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -390,7 +398,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -402,7 +410,7 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
 
@@ -414,128 +422,108 @@ defmodule Sanbase.Billing.SanbaseProductAccessTest do
       selector = %{slug: slug}
       query = metric_query(metric, selector, from, to)
       result = execute_query(data.jwt_conn, query, "getMetric")
-      assert_called(Metric.timeseries_data(metric, :_, from, to, :_, :_))
+      assert called?(Sanbase.Metric, :timeseries_data, [metric, :_, from, to, :_, :_])
       assert result != nil
     end
   end
 
   describe "Triggers limits for FREE plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_free_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("FREE")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("FREE")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_free_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("FREE")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("FREE")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for PRO plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_pro_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("SANBASE_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_pro_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("SANBASE_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for Sanbase MAX plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("SANBASE_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("SANBASE_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("SANBASE_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for BUSINESS PRO plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("BUSINESS_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_PRO")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("BUSINESS_PRO")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 
   describe "Triggers limits for BUSINESS MAX plan" do
     test "When limit not reached - user can create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count - 1
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
       end)
+
+      data = setup_subscription("BUSINESS_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] != nil
     end
 
     test "When limit reached - user cannot create new trigger", _context do
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Alert.UserTrigger.triggers_count_for/1,
+      Mimic.stub(Sanbase.Alert.UserTrigger, :triggers_count_for, fn _ ->
         @triggers_max_business_limit_count
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        data = setup_subscription("BUSINESS_MAX")
-        assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
       end)
+
+      data = setup_subscription("BUSINESS_MAX")
+      assert create_trigger_mutation(data.jwt_conn)["trigger"]["id"] == nil
     end
   end
 

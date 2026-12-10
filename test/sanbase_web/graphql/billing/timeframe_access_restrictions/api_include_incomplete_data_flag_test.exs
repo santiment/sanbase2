@@ -1,23 +1,17 @@
 defmodule Sanbase.Billing.ApiIncludeIncompleteDataFlagTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   alias Sanbase.Accounts.Apikey
-  alias Sanbase.Metric
 
   @moduletag capture_log: true
 
-  setup_all_with_mocks([
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _, _ -> metric_resp() end]}
-  ]) do
-    []
-  end
-
   setup do
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _, _ -> metric_resp() end)
+
     user = insert(:user)
     insert(:subscription_custom, user: user)
 
@@ -40,18 +34,23 @@ defmodule Sanbase.Billing.ApiIncludeIncompleteDataFlagTest do
     query = metric_query(metric, project.slug, from, to, interval, false)
     execute_query(conn, query, "getMetric")
 
-    refute called(Metric.timeseries_data(metric, %{slug: project.slug}, from, to, interval, :_))
+    refute called?(Sanbase.Metric, :timeseries_data, [
+             metric,
+             %{slug: project.slug},
+             from,
+             to,
+             interval,
+             :_
+           ])
 
-    assert called(
-             Metric.timeseries_data(
-               metric,
-               %{slug: project.slug},
-               from,
-               end_of_previous_day,
-               interval,
-               :_
-             )
-           )
+    assert called?(Sanbase.Metric, :timeseries_data, [
+             metric,
+             %{slug: project.slug},
+             from,
+             end_of_previous_day,
+             interval,
+             :_
+           ])
   end
 
   test "incomplete data is included when flag is true", context do
@@ -65,18 +64,23 @@ defmodule Sanbase.Billing.ApiIncludeIncompleteDataFlagTest do
     query = metric_query(metric, project.slug, from, to, interval, true)
     execute_query(conn, query, "getMetric")
 
-    assert called(Metric.timeseries_data(metric, %{slug: project.slug}, from, to, interval, :_))
+    assert called?(Sanbase.Metric, :timeseries_data, [
+             metric,
+             %{slug: project.slug},
+             from,
+             to,
+             interval,
+             :_
+           ])
 
-    refute called(
-             Metric.timeseries_data(
-               metric,
-               %{slug: project.slug},
-               from,
-               end_of_previous_day,
-               interval,
-               :_
-             )
-           )
+    refute called?(Sanbase.Metric, :timeseries_data, [
+             metric,
+             %{slug: project.slug},
+             from,
+             end_of_previous_day,
+             interval,
+             :_
+           ])
   end
 
   test "returns error if both from and to are today", context do

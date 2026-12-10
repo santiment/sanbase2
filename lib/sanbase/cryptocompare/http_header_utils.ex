@@ -22,8 +22,6 @@ defmodule Sanbase.Cryptocompare.HTTPHeaderUtils do
     defparsec(:list_of_values, leading_integer |> repeat(pair))
   end
 
-  require Logger
-
   @doc ~s"""
   Parse the X-RateLimit-Reset-All header value returned by cryptocompare.
   The list of values is parsed into a list of maps, each of which has the time
@@ -65,33 +63,63 @@ defmodule Sanbase.Cryptocompare.HTTPHeaderUtils do
     end
   end
 
-  def get_biggest_ratelimited_window(resp) do
-    get_header(resp, "X-RateLimit-Reset-All")
-    |> elem(1)
-    |> parse_value_list()
-    |> Enum.max_by(& &1.value)
-    |> Map.get(:value)
-  end
+  @default_reset_seconds 60
 
   def rate_limited?(resp) do
     # If any of the rate limit periods has 0 remaining requests
     # it means that the rate limit is reached
-    zero_remainings =
-      get_header(resp, "X-RateLimit-Remaining-All")
-      |> elem(1)
-      |> parse_value_list()
-      |> Enum.filter(&(&1.value == 0))
-
-    case zero_remainings do
-      [] ->
-        false
-
-      list ->
-        {:error_limited, Enum.max_by(list, & &1.time_period)}
+    with {_header, value} <- get_header(resp, "X-RateLimit-Remaining-All"),
+         list when is_list(list) <- parse_value_list(value),
+         [_ | _] = zero_remainings <- Enum.filter(list, &(&1.value == 0)) do
+      {:error_limited, Enum.max_by(zero_remainings, & &1.time_period)}
+    else
+      # Header missing, unparseable or no exhausted windows
+      _ -> false
     end
   end
 
+  @doc ~s"""
+  How many seconds to wait before retrying after a rate limit was hit.
+
+  Looks at which windows are exhausted (0 remaining in `X-RateLimit-Remaining-All`),
+  takes the one with the longest period (the binding constraint) and returns that
+  window's reset time from `X-RateLimit-Reset-All`.
+
+  Note that this deliberately ignores the resets of non-exhausted windows: the
+  largest reset overall (e.g. the monthly window) can be many days away even
+  for a brief per-second burst limit.
+
+  Returns `nil` when the response is not rate limited, and falls back to
+  `#{@default_reset_seconds}` seconds when the reset header is missing or unparseable.
+  """
+  def rate_limit_reset_seconds(resp) do
+    case rate_limited?(resp) do
+      {:error_limited, %{time_period: time_period}} ->
+        reset_seconds_for_window(resp, time_period) || @default_reset_seconds
+
+      false ->
+        nil
+    end
+  end
+
+  defp reset_seconds_for_window(resp, time_period) do
+    with {_header, value} <- get_header(resp, "X-RateLimit-Reset-All"),
+         list when is_list(list) <- parse_value_list(value),
+         %{value: reset_after} <- Enum.find(list, &(&1.time_period == time_period)) do
+      reset_after
+    else
+      _ -> nil
+    end
+  end
+
+  @doc ~s"""
+  Find a response header by name, ignoring case.
+
+  Header names are lowercased before comparing: over HTTP/2 they always arrive
+  lowercase, while over HTTP/1.1 they keep whatever case the server sent.
+  """
   def get_header(%HTTPoison.Response{} = resp, header) do
-    Enum.find(resp.headers, &match?({^header, _}, &1))
+    header = String.downcase(header)
+    Enum.find(resp.headers, fn {name, _value} -> String.downcase(name) == header end)
   end
 end

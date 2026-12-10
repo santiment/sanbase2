@@ -1,18 +1,19 @@
 defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
-  require Logger
-
   import Absinthe.Resolution.Helpers, except: [async: 1]
 
   alias SanbaseWeb.Graphql.SanbaseDataloader
   alias Sanbase.Accounts.User
   alias Sanbase.Vote
-  alias Sanbase.Insight.Post
-  alias Sanbase.Chart
-  alias Sanbase.Alert.UserTrigger
-  alias Sanbase.Timeline.TimelineEvent
-  alias Sanbase.UserList
 
-  require Logger
+  # Vote column of the entity => {votes dataloader query, voted_at dataloader query}
+  @dataloader_queries %{
+    post_id: {:insight_vote_stats, :insight_voted_at},
+    watchlist_id: {:watchlist_vote_stats, :watchlist_voted_at},
+    chart_configuration_id: {:chart_configuration_vote_stats, :chart_configuration_voted_at},
+    dashboard_id: {:dashboard_vote_stats, :dashboard_voted_at},
+    query_id: {:query_vote_stats, :query_voted_at},
+    user_trigger_id: {:user_trigger_vote_stats, :user_trigger_voted_at}
+  }
 
   @doc ~s"""
   Returns a tuple `{total_votes, total_san_votes}` where:
@@ -20,177 +21,28 @@ defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
   - `total_san_votes` represents the number of votes where each vote's weight is
   equal to the san balance of the voter
   """
-  def votes(%Post{} = post, _args, %{context: %{loader: loader} = context}) do
+  def votes(parent, _args, %{context: %{loader: loader} = context}) do
     user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{post_id: post.id, user_id: user.id}
-    get_votes(loader, :insight_vote_stats, selector)
+
+    case Vote.entity_key(parent) do
+      {entity_id, selector_key} ->
+        {votes_query, _voted_at_query} = Map.fetch!(@dataloader_queries, selector_key)
+        get_votes(loader, votes_query, %{selector_key => entity_id, :user_id => user.id})
+
+      nil ->
+        {:ok, nil}
+    end
   end
 
-  def votes(%UserList{} = ul, _args, %{context: %{loader: loader} = context}) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{watchlist_id: ul.id, user_id: user.id}
-    get_votes(loader, :watchlist_vote_stats, selector)
-  end
+  def voted_at(parent, _args, %{context: %{loader: loader, auth: %{current_user: user}}}) do
+    case Vote.entity_key(parent) do
+      {entity_id, selector_key} ->
+        {_votes_query, voted_at_query} = Map.fetch!(@dataloader_queries, selector_key)
+        get_voted_at(loader, voted_at_query, %{selector_key => entity_id, :user_id => user.id})
 
-  def votes(%Chart.Configuration{} = config, _args, %{
-        context: %{loader: loader} = context
-      }) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{chart_configuration_id: config.id, user_id: user.id}
-
-    get_votes(loader, :chart_configuration_vote_stats, selector)
-  end
-
-  def votes(%Sanbase.Dashboards.Dashboard{} = dashboard, _args, %{
-        context: %{loader: loader} = context
-      }) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{dashboard_id: dashboard.id, user_id: user.id}
-
-    get_votes(loader, :dashboard_vote_stats, selector)
-  end
-
-  def votes(%Sanbase.Queries.Query{} = query, _args, %{
-        context: %{loader: loader} = context
-      }) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{query_id: query.id, user_id: user.id}
-
-    get_votes(loader, :query_vote_stats, selector)
-  end
-
-  def votes(%{trigger: %{id: user_trigger_id}}, _args, %{
-        context: %{loader: loader} = context
-      })
-      when is_integer(user_trigger_id) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{user_trigger_id: user_trigger_id, user_id: user.id}
-
-    get_votes(loader, :user_trigger_vote_stats, selector)
-  end
-
-  def votes(%UserTrigger{id: user_trigger_id}, _args, %{
-        context: %{loader: loader} = context
-      })
-      when is_integer(user_trigger_id) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{user_trigger_id: user_trigger_id, user_id: user.id}
-
-    get_votes(loader, :user_trigger_vote_stats, selector)
-  end
-
-  def votes(%TimelineEvent{} = event, _args, %{
-        context: %{loader: loader} = context
-      }) do
-    user = get_in(context, [:auth, :current_user]) || %User{id: nil}
-    selector = %{timeline_event_id: event.id, user_id: user.id}
-
-    get_votes(loader, :timeline_event_vote_stats, selector)
-  end
-
-  def votes(_root, args, %{source: %{post_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%Post{id: id}, args, resolution)
-  end
-
-  def votes(_root, args, %{source: %{watchlist_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%UserList{id: id}, args, resolution)
-  end
-
-  def votes(_root, args, %{source: %{chart_configuration_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%Chart.Configuration{id: id}, args, resolution)
-  end
-
-  def votes(_root, args, %{source: %{dashboard_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%Sanbase.Dashboards.Dashboard{id: id}, args, resolution)
-  end
-
-  def votes(_root, args, %{source: %{query_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%Sanbase.Queries.Query{id: id}, args, resolution)
-  end
-
-  def votes(_root, args, %{source: %{user_trigger_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%UserTrigger{id: id}, args, resolution)
-  end
-
-  def votes(_root, args, %{source: %{timeline_event_id: id}} = resolution) do
-    # Handles the case where the `votes` is called on top of the result
-    # from `vote`/`unvote`. They return the entity id as a result which
-    # can be used from the `source` map in the resolution
-    votes(%TimelineEvent{id: id}, args, resolution)
-  end
-
-  def voted_at(%Post{} = post, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{post_id: post.id, user_id: user.id}
-    get_voted_at(loader, :insight_voted_at, selector)
-  end
-
-  def voted_at(%UserList{} = ul, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{watchlist_id: ul.id, user_id: user.id}
-    get_voted_at(loader, :watchlist_voted_at, selector)
-  end
-
-  def voted_at(%TimelineEvent{} = event, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{timeline_event_id: event.id, user_id: user.id}
-    get_voted_at(loader, :timeline_event_voted_at, selector)
-  end
-
-  def voted_at(%Chart.Configuration{} = config, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{chart_configuration_id: config.id, user_id: user.id}
-    get_voted_at(loader, :chart_configuration_voted_at, selector)
-  end
-
-  def voted_at(%Sanbase.Dashboards.Dashboard{} = config, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{dashboard_id: config.id, user_id: user.id}
-    get_voted_at(loader, :dashboard_voted_at, selector)
-  end
-
-  def voted_at(%Sanbase.Queries.Query{} = config, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{query_id: config.id, user_id: user.id}
-    get_voted_at(loader, :query_voted_at, selector)
-  end
-
-  def voted_at(%{trigger: %{id: id}}, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{user_trigger_id: id, user_id: user.id}
-    get_voted_at(loader, :user_trigger_voted_at, selector)
-  end
-
-  def voted_at(%UserTrigger{id: id}, _args, %{
-        context: %{loader: loader, auth: %{current_user: user}}
-      }) do
-    selector = %{user_trigger_id: id, user_id: user.id}
-    get_voted_at(loader, :user_trigger_voted_at, selector)
+      nil ->
+        {:ok, nil}
+    end
   end
 
   def voted_at(_root, _args, _context), do: {:ok, nil}
@@ -252,6 +104,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
 
   def vote(_root, args, %{context: %{auth: %{current_user: user}}}) do
     with {:ok, entity, entity_id} <- only_one_entity_id?(args),
+         :ok <- can_vote_for_entity(entity, entity_id, user.id),
          vote_args <- args_to_vote_args(args, user) do
       case Vote.create(vote_args) do
         {:ok, vote} ->
@@ -266,6 +119,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
 
   def unvote(_root, args, %{context: %{auth: %{current_user: user}}}) do
     with {:ok, entity, entity_id} <- only_one_entity_id?(args),
+         :ok <- can_vote_for_entity(entity, entity_id, user.id),
          vote_args <- args_to_vote_args(args, user) do
       case Vote.downvote(vote_args) do
         {:ok, vote} ->
@@ -276,5 +130,34 @@ defmodule SanbaseWeb.Graphql.Resolvers.VoteResolver do
           {:error, "Cannot remove vote for #{entity} with id #{entity_id}"}
       end
     end
+  end
+
+  defp can_vote_for_entity(entity, entity_id, user_id) do
+    entity_type = Sanbase.Entity.vote_entity_to_entity_type(entity)
+
+    case Sanbase.Entity.get_visibility_data(entity_type, entity_id) do
+      # Hidden entities (even public ones, and even those owned by the caller)
+      # are treated as if they don't exist — voting on them would bring them
+      # back into trending/leaderboard surfaces.
+      {:ok, %{is_hidden: true}} ->
+        not_visible_error(entity, entity_id)
+
+      {:ok, %{user_id: ^user_id}} ->
+        :ok
+
+      {:ok, %{is_public: true}} ->
+        :ok
+
+      # Merge "private and not owned" and "does not exist" into one message
+      # so an attacker cannot probe private entity IDs.
+      _ ->
+        not_visible_error(entity, entity_id)
+    end
+  end
+
+  defp not_visible_error(entity, entity_id) do
+    {:error,
+     "The entity of type #{entity} with id #{entity_id} does not exist, " <>
+       "or is private and not owned by you."}
   end
 end

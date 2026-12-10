@@ -41,7 +41,8 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
     :update_api_call_limit_table,
     :send_discord_notification,
     :unfreeze_user_frozen_alerts,
-    :sanbase_pro_started
+    :sanbase_pro_started,
+    :api_business_onboarding_email
   ]
 
   @doc false
@@ -52,6 +53,18 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
       rescue
         e ->
           Logger.error("Raised #{Exception.message(e)} while handling #{event_type}")
+
+          # A raise here means the handler's work is lost: for example the API call
+          # limits no longer follow the subscription. Nothing retries it.
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            fingerprint: ["billing_event_handler_raised", to_string(type)],
+            tags: %{billing_event_type: to_string(event_type)},
+            extra: %{
+              user_id: Map.get(event.data, :user_id),
+              subscription_id: Map.get(event.data, :subscription_id)
+            }
+          )
       end
     end)
 
@@ -75,9 +88,15 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
        when event_type == :create_subscription do
     subscription = Sanbase.Billing.Subscription.by_id(event.data.subscription_id)
 
-    toggle_settings(subscription.user_id, %{
-      is_subscribed_metric_updates: true
-    })
+    # Auto-subscribe to metric updates only on the user's first subscription and
+    # only if the user has not explicitly opted out. Users who opted out before
+    # this was tracked are protected by the first subscription check.
+    if first_subscription?(subscription.user_id) and
+         not metric_updates_opted_out?(subscription.user_id) do
+      toggle_settings(subscription.user_id, %{
+        is_subscribed_metric_updates: true
+      })
+    end
 
     cond do
       Subscription.trialing_sanbase_pro?(subscription) ->
@@ -110,7 +129,7 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
 
   defp do_handle(:unfreeze_user_frozen_alerts, event_type, event)
        when event_type in [:create_subscription, :update_subscription, :renew_subscription] do
-    case Sanbase.Billing.Subscription.user_has_sanbase_pro?(event.data.user_id) do
+    case Sanbase.Billing.Subscription.user_has_sanbase_pro_access?(event.data.user_id) do
       true ->
         Logger.info(
           "[BillingEventSubscriber] Unfreezing alerts for user with id #{event.data.user_id}"
@@ -123,15 +142,57 @@ defmodule Sanbase.EventBus.BillingEventSubscriber do
     end
   end
 
+  defp do_handle(:api_business_onboarding_email, event_type, event)
+       when event_type in [:create_subscription, :update_subscription] do
+    changeset =
+      Sanbase.Email.ApiBusinessOnboardingWorker.new(%{
+        subscription_id: event.data.subscription_id
+      })
+
+    case Sanbase.Utils.ObanInstance.insert(changeset) do
+      {:ok, _job} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error(
+          "[BillingEventSubscriber] Failed to enqueue API business onboarding job " <>
+            "for subscription #{inspect(event.data.subscription_id)}: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
   defp do_handle(_type, _event_type, _event) do
     :ok
   end
 
+  defp first_subscription?(user_id) do
+    import Ecto.Query, only: [from: 2]
+
+    from(s in Subscription, where: s.user_id == ^user_id, select: count(s.id))
+    |> Sanbase.Repo.one()
+    |> Kernel.==(1)
+  end
+
+  defp metric_updates_opted_out?(user_id) do
+    case Sanbase.Accounts.get_user(user_id) do
+      {:ok, user} ->
+        settings = Sanbase.Accounts.UserSettings.settings_for(user, force: true)
+        not is_nil(settings.metric_updates_opted_out_at)
+
+      _ ->
+        false
+    end
+  end
+
+  # Billing changes are not explicit user choices, so they must not be recorded
+  # as a metric updates opt-out (or opt-in).
   defp toggle_settings(user_id, settings) do
     Sanbase.Accounts.get_user(user_id)
     |> case do
       {:ok, user} ->
-        Sanbase.Accounts.UserSettings.update_settings(user, settings)
+        Sanbase.Accounts.UserSettings.update_settings(user, settings, explicit: false)
 
       _ ->
         :ok

@@ -17,7 +17,8 @@ defmodule Sanbase.Mock do
     defp do_wrap_consecutives(list, unquote(arity), cycle?) do
       ets_table = Sanbase.TestSetupService.get_ets_table_name()
 
-      key = {:wrap_consecutive_key, :rand.uniform(1_000_000_000)}
+      # unique_integer cannot collide between concurrently running tests, rand can
+      key = {:wrap_consecutive_key, :erlang.unique_integer([:positive])}
       list_length = list |> length()
 
       fn unquote_splicing(Macro.generate_arguments(@arity, __MODULE__)) ->
@@ -82,9 +83,48 @@ defmodule Sanbase.Mock do
     end)
   end
 
+  @doc ~s"""
+  Run `assert_fun` with the prepared mocks.
+
+  Mocks of `Sanbase.ClickhouseRepo.query/3` go to `Sanbase.ClickhouseFake` when
+  the running test is registered with it (DataCase/ConnCase tests), which avoids
+  a ~165ms meck recompilation of `Sanbase.ClickhouseRepo` per call and does not
+  block async tests. Everything else goes to meck, as before.
+  """
   def run_with_mocks(state, assert_fun) do
-    state
-    |> Enum.to_list()
+    entries = Enum.to_list(state)
+    {clickhouse_entries, meck_entries} = Enum.split_with(entries, &clickhouse_query_mock?/1)
+
+    owner = if clickhouse_entries != [], do: Sanbase.ClickhouseFake.registration_owner()
+
+    if is_pid(owner) do
+      handlers = Enum.map(clickhouse_entries, fn {_, _, [{:query, body}]} -> body end)
+
+      Sanbase.ClickhouseFake.with_handlers(owner, handlers, fn ->
+        run_with_meck(meck_entries, assert_fun)
+      end)
+    else
+      run_with_meck(entries, assert_fun)
+    end
+  end
+
+  defp clickhouse_query_mock?({Sanbase.ClickhouseRepo, _opts, [{:query, body}]}),
+    do: is_function(body, 3)
+
+  defp clickhouse_query_mock?(_), do: false
+
+  defp run_with_meck([], assert_fun), do: assert_fun.()
+
+  defp run_with_meck(entries, assert_fun) do
+    for {module, _, _} <- entries, Sanbase.MimicHelpers.copied?(module) do
+      raise ArgumentError, """
+      #{inspect(module)} is stubbed with Mimic in tests (see Sanbase.MimicHelpers), so it must
+      not be mocked with meck: meck would silently undo Mimic's copy for the rest of
+      the run. Use Mimic.stub(#{inspect(module)}, :function, fn ... end) instead.
+      """
+    end
+
+    entries
     |> Enum.group_by(fn {module, opts, [{fun, _}]} -> {module, fun, opts} end)
     |> Enum.map(fn {{module, fun, opts}, list} ->
       fun_mocks =

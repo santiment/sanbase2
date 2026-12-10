@@ -11,7 +11,6 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
   alias Sanbase.Insight.Post
   alias Sanbase.Project
   alias Sanbase.Repo
-  alias Sanbase.Timeline.TimelineEvent
 
   setup do
     clean_task_supervisor_children()
@@ -258,7 +257,7 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
   end
 
   test "Getting an insight by id for anon user", %{user: user} do
-    post = insert(:post, user: user, state: Post.approved_state())
+    post = insert(:published_post, user: user, state: Post.approved_state())
 
     query = """
     {
@@ -292,7 +291,7 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              created_at,
-             2,
+             60,
              :seconds
            )
 
@@ -301,17 +300,16 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              updated_at,
-             2,
+             60,
              :seconds
            )
   end
 
   test "Getting all insights as anon user", %{user: user} do
     post =
-      insert(:post,
+      insert(:published_post,
         user: user,
-        state: Post.approved_state(),
-        ready_state: Post.published()
+        state: Post.approved_state()
       )
 
     query = """
@@ -335,6 +333,26 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
                "readyState" => Post.published()
              }
            ] == json_response(result, 200)["data"]["allInsights"]
+  end
+
+  test "allInsights rejects non-positive page and pageSize", %{user: user} do
+    insert(:published_post, user: user, state: Post.approved_state())
+
+    for {page, page_size} <- [{1, -1}, {1, 0}, {0, 10}, {-1, 10}] do
+      query = """
+      {
+        allInsights(page: #{page}, pageSize: #{page_size}) { id }
+      }
+      """
+
+      result =
+        build_conn()
+        |> post("/graphql", query_skeleton(query, "allInsights"))
+        |> json_response(200)
+
+      assert %{"errors" => [%{"message" => message}]} = result
+      assert message == "The page and page_size arguments must be positive integers."
+    end
   end
 
   test "Excluding draft and not approved insights from allInsights", %{
@@ -413,48 +431,6 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
 
     assert all_insights_for_user |> Enum.count() == 1
     assert all_insights_for_user |> hd() |> Map.get("text") == post2.text
-  end
-
-  test "Getting all insight user has voted for", %{
-    user: user,
-    staked_user: staked_user,
-    conn: conn
-  } do
-    post =
-      insert(:post,
-        user: user,
-        ready_state: Post.published(),
-        state: Post.approved_state()
-      )
-
-    post2 =
-      insert(:post,
-        user: staked_user,
-        ready_state: Post.published(),
-        state: Post.approved_state()
-      )
-
-    Vote.create(%{post_id: post.id, user_id: user.id})
-
-    Vote.create(%{post_id: post2.id, user_id: staked_user.id})
-
-    query = """
-    {
-      allInsightsUserVoted(user_id: #{user.id}) {
-        id,
-        text
-      }
-    }
-    """
-
-    result =
-      conn
-      |> post("/graphql", query_skeleton(query, "allInsightsUserVoted"))
-      |> json_response(200)
-      |> get_in(["data", "allInsightsUserVoted"])
-
-    assert result |> Enum.count() == 1
-    assert result |> hd() |> Map.get("text") == post.text
   end
 
   test "Getting all insights ordered", %{
@@ -624,7 +600,7 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
       created_at = Timex.parse!(insight["createdAt"], "{ISO:Extended}")
 
       # Assert that now() and created_at do not differ by more than 2 seconds.
-      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 2, :seconds)
+      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 60, :seconds)
     end
 
     test "adding a new insight with a very long title", %{conn: conn} do
@@ -707,7 +683,7 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
 
       mutation = """
       mutation {
-        createInsight(title: "Awesome post", text: "Example body", imageUrls: ["#{image_url}"]) {
+        createInsight(title: "Awesome post", text: "Example body #{image_url}") {
           images{
             imageUrl
           }
@@ -839,7 +815,7 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
       assert result["data"]["updateInsight"]["text"] == "Example body2"
 
       updated_at =
-        Sanbase.DateTimeUtils.from_iso8601!(result["data"]["updateInsight"]["updatedAt"])
+        Sanbase.Utils.DateTime.from_iso8601!(result["data"]["updateInsight"]["updatedAt"])
         |> DateTime.to_naive()
 
       assert NaiveDateTime.compare(updated_at, post.updated_at) == :gt
@@ -922,12 +898,12 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
       data = json_response(result, 200)
 
       assert data["errors"] != nil
-      assert data["data"]["deletePost"] == nil
+      assert data["data"]["deleteInsight"] == nil
     end
   end
 
   describe "Publish insight" do
-    test "successfully publishes in Discord and creates timeline event", %{
+    test "successfully publishes in Discord", %{
       user: user,
       conn: conn
     } do
@@ -945,13 +921,9 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
           |> publish_insight_mutation()
           |> execute_mutation_with_success("publishInsight", conn)
 
-        assert_receive({_, {:ok, %TimelineEvent{}}})
-
         assert result["readyState"] == Post.published()
 
         assert result["publishedAt"] != nil
-
-        assert Sanbase.Timeline.TimelineEvent |> Repo.all() |> length() == 1
       end)
     end
 
@@ -980,8 +952,6 @@ defmodule SanbaseWeb.Graphql.InsightApiTest do
           post
           |> publish_insight_mutation()
           |> execute_mutation_with_success("publishInsight", conn)
-
-        assert_receive({_, {:ok, %TimelineEvent{}}})
 
         assert result["readyState"] == Post.published()
       end

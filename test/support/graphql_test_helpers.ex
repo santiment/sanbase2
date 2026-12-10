@@ -188,7 +188,7 @@ defmodule SanbaseWeb.Graphql.TestHelpers do
   def map_to_args(%{} = map, opts \\ []) do
     map_as_input_object? = Keyword.get(opts, :map_as_input_object, false)
 
-    key = fn k -> Inflex.camelize(k, :lower) end
+    key = fn k -> Sanbase.Utils.Inflect.camelize(k, :lower) end
     map = Map.delete(map, :map_as_input_object)
     map = Map.new(map, fn {k, v} -> {key.(k), v} end)
 
@@ -225,7 +225,9 @@ defmodule SanbaseWeb.Graphql.TestHelpers do
         ~s/#{key.(k)}: [#{atom_list_str}]/
 
       {k, v} ->
-        ~s/#{key.(k)}: #{inspect(v)}/
+        # The inspect limit must be disabled, otherwise long lists are rendered
+        # with a trailing `...`, which produces an invalid GraphQL document
+        ~s/#{key.(k)}: #{inspect(v, limit: :infinity, printable_limit: :infinity)}/
     end)
     |> Enum.join(", ")
   end

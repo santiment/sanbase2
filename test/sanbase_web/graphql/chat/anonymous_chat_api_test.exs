@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Graphql.AnonymousChatApiTest do
   use SanbaseWeb.ConnCase, async: false
 
+  @moduletag :capture_log
+
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
   import Mox
@@ -12,127 +14,86 @@ defmodule SanbaseWeb.Graphql.AnonymousChatApiTest do
 
   describe "Anonymous Chat API" do
     test "creates new Academy QA chat for anonymous user", %{conn: conn} do
-      mock_academy_response()
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        mutation = """
-        mutation {
-          sendChatMessage(
-            content: "What is DeFi?"
-            type: ACADEMY_QA
-          ) {
+      stub_academy_answer()
+
+      mutation = """
+      mutation {
+        sendChatMessage(
+          content: "What is DeFi?"
+          type: ACADEMY_QA
+        ) {
+          id
+          title
+          type
+          chatMessages {
             id
-            title
-            type
-            chatMessages {
-              id
-              content
-              role
-              sources
-              insertedAt
-            }
+            content
+            role
+            sources
+            insertedAt
           }
         }
-        """
+      }
+      """
 
-        conn = post(conn, "/graphql", %{"query" => mutation})
+      conn = post(conn, "/graphql", %{"query" => mutation})
 
-        response = json_response(conn, 200)
+      response = json_response(conn, 200)
 
-        assert %{
-                 "data" => %{
-                   "sendChatMessage" => %{
-                     "id" => chat_id,
-                     "title" => "What is DeFi?",
-                     "type" => "ACADEMY_QA",
-                     "chatMessages" => messages
-                   }
+      assert %{
+               "data" => %{
+                 "sendChatMessage" => %{
+                   "id" => chat_id,
+                   "title" => "What is DeFi?",
+                   "type" => "ACADEMY_QA",
+                   "chatMessages" => messages
                  }
-               } = response
+               }
+             } = response
 
-        assert length(messages) == 2
+      assert length(messages) == 2
 
-        user_message = Enum.find(messages, &(&1["role"] == "USER"))
-        assert user_message["content"] == "What is DeFi?"
+      user_message = Enum.find(messages, &(&1["role"] == "USER"))
+      assert user_message["content"] == "What is DeFi?"
 
-        assistant_message = Enum.find(messages, &(&1["role"] == "ASSISTANT"))
-        content = assistant_message["content"]
-        sources = assistant_message["sources"]
+      assistant_message = Enum.find(messages, &(&1["role"] == "ASSISTANT"))
+      content = assistant_message["content"]
+      sources = assistant_message["sources"]
 
-        assert String.contains?(content, "DeFi stands for Decentralized Finance")
-        assert is_list(sources)
-        assert length(sources) == 1
+      assert String.contains?(content, "DeFi stands for Decentralized Finance")
+      assert is_list(sources)
+      assert length(sources) == 1
 
-        # Verify chat exists in database as anonymous
-        chat = Chat.get_chat(chat_id)
-        assert chat.user_id == nil
-        assert chat.type == "academy_qa"
-      end)
+      assert hd(sources) == %{
+               "number" => 1,
+               "title" => "DeFi Fundamentals",
+               "url" => "https://academy.santiment.net/defi",
+               "similarity" => 0.95
+             }
+
+      # Verify chat exists in database as anonymous
+      chat = Chat.get_chat(chat_id)
+      assert chat.user_id == nil
+      assert chat.type == "academy_qa"
     end
 
     test "continues Academy QA conversation for anonymous user", %{conn: conn} do
       # Create initial anonymous chat
       {:ok, chat} = Chat.create_chat_with_message(nil, "What is DeFi?", %{}, "academy_qa")
 
-      mock_academy_response()
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        mutation = """
-        mutation {
-          sendChatMessage(
-            chatId: "#{chat.id}"
-            content: "What are the risks?"
-            type: ACADEMY_QA
-          ) {
-            chatMessages {
-              content
-              role
-              sources
-            }
-          }
-        }
-        """
-
-        conn = post(conn, "/graphql", %{"query" => mutation})
-
-        assert %{
-                 "data" => %{
-                   "sendChatMessage" => %{
-                     "chatMessages" => messages
-                   }
-                 }
-               } = json_response(conn, 200)
-
-        # Original + new user message + AI response
-        assert length(messages) == 3
-
-        user_message = Enum.find(messages, &(&1["content"] == "What are the risks?"))
-        assert user_message["role"] == "USER"
-
-        # Last message
-        ai_message = Enum.at(messages, -1)
-        assert ai_message["role"] == "ASSISTANT"
-        assert String.contains?(ai_message["content"], "DeFi stands for Decentralized Finance")
-      end)
-    end
-
-    test "creates new DYOR dashboard chat for anonymous user", %{conn: conn} do
-      mock_dyor_response()
+      stub_academy_answer()
 
       mutation = """
       mutation {
         sendChatMessage(
-          content: "Analyze Bitcoin trends"
-          context: {
-            asset: "bitcoin"
-            metrics: ["price_usd"]
-          }
+          chatId: "#{chat.id}"
+          content: "What are the risks?"
+          type: ACADEMY_QA
         ) {
-          id
-          title
-          type
           chatMessages {
             content
             role
-            context
+            sources
           }
         }
       }
@@ -143,33 +104,64 @@ defmodule SanbaseWeb.Graphql.AnonymousChatApiTest do
       assert %{
                "data" => %{
                  "sendChatMessage" => %{
-                   "id" => chat_id,
-                   "title" => "Analyze Bitcoin trends",
-                   "type" => "DYOR_DASHBOARD",
-                   "chatMessages" => [
-                     %{
-                       "content" => "Analyze Bitcoin trends",
-                       "role" => "USER",
-                       "context" => %{
-                         "asset" => "bitcoin",
-                         "metrics" => ["price_usd"]
-                       }
-                     },
-                     %{
-                       "content" => content,
-                       "role" => "ASSISTANT"
-                     }
-                   ]
+                   "chatMessages" => messages
                  }
                }
              } = json_response(conn, 200)
 
-      assert String.contains?(content, "Bitcoin analysis shows strong fundamentals")
+      # Original + new user message + AI response
+      assert length(messages) == 3
 
-      # Verify chat exists in database as anonymous
-      chat = Chat.get_chat(chat_id)
-      assert chat.user_id == nil
-      assert chat.type == "dyor_dashboard"
+      user_message = Enum.find(messages, &(&1["content"] == "What are the risks?"))
+      assert user_message["role"] == "USER"
+
+      # Last message
+      ai_message = Enum.at(messages, -1)
+      assert ai_message["role"] == "ASSISTANT"
+      assert String.contains?(ai_message["content"], "DeFi stands for Decentralized Finance")
+    end
+
+    test "refuses a new DYOR dashboard chat for anonymous user", %{conn: conn} do
+      dashboard = insert(:dashboard, is_public: true)
+
+      for type_arg <- ["", "type: DYOR_DASHBOARD"] do
+        mutation = """
+        mutation {
+          sendChatMessage(
+            content: "Analyze Bitcoin trends"
+            context: { dashboardId: "#{dashboard.id}", asset: "bitcoin" }
+            #{type_arg}
+          ) {
+            id
+          }
+        }
+        """
+
+        assert %{"errors" => [%{"message" => message}]} =
+                 conn |> post("/graphql", %{"query" => mutation}) |> json_response(200)
+
+        assert message =~ "DYOR dashboard chat is no longer supported"
+      end
+
+      assert Sanbase.Repo.aggregate(Sanbase.Chat.Chat, :count) == 0
+    end
+
+    test "refuses a new message to an existing DYOR dashboard chat", %{conn: conn} do
+      {:ok, chat} = Chat.create_chat_with_message(nil, "Old question", %{}, "dyor_dashboard")
+
+      mutation = """
+      mutation {
+        sendChatMessage(chatId: "#{chat.id}", content: "New question") {
+          id
+        }
+      }
+      """
+
+      assert %{"errors" => [%{"message" => message}]} =
+               conn |> post("/graphql", %{"query" => mutation}) |> json_response(200)
+
+      assert message =~ "DYOR dashboard chat is no longer supported"
+      assert length(Chat.get_chat_messages(chat.id)) == 1
     end
 
     test "anonymous user can access anonymous chat", %{conn: conn} do
@@ -323,74 +315,99 @@ defmodule SanbaseWeb.Graphql.AnonymousChatApiTest do
 
     test "handles Academy AI API error for anonymous user", %{conn: conn} do
       # Mock Academy AI service error
-      http_response = %Req.Response{status: 500, body: ""}
+      Mimic.stub(Sanbase.AI.AcademyAIService, :generate_local_response, fn _, _, _, _ ->
+        {:error, "Failed to generate Academy response"}
+      end)
 
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        mutation = """
-        mutation {
-          sendChatMessage(
-            content: "What is DeFi?"
-            type: ACADEMY_QA
-          ) {
-            chatMessages {
-              content
-              role
-            }
+      mutation = """
+      mutation {
+        sendChatMessage(
+          content: "What is DeFi?"
+          type: ACADEMY_QA
+        ) {
+          chatMessages {
+            content
+            role
           }
         }
-        """
+      }
+      """
 
-        # Capture logs to suppress error messages during test
-        capture_log(fn ->
-          conn = post(conn, "/graphql", %{"query" => mutation})
+      # Capture logs to suppress error messages during test
+      capture_log(fn ->
+        conn = post(conn, "/graphql", %{"query" => mutation})
 
-          assert %{
-                   "data" => %{
-                     "sendChatMessage" => %{
-                       "chatMessages" => [
-                         %{
-                           "content" => "What is DeFi?",
-                           "role" => "USER"
-                         }
-                         # No AI response due to error
-                       ]
-                     }
+        assert %{
+                 "data" => %{
+                   "sendChatMessage" => %{
+                     "chatMessages" => [
+                       %{
+                         "content" => "What is DeFi?",
+                         "role" => "USER"
+                       }
+                       # No AI response due to error
+                     ]
                    }
-                 } = json_response(conn, 200)
-        end)
+                 }
+               } = json_response(conn, 200)
       end)
     end
   end
 
   # Helper functions
-  defp mock_academy_response do
-    mock_response = %{
-      "answer" =>
-        "DeFi stands for Decentralized Finance, which refers to financial services built on blockchain technology.",
-      "sources" => [
-        %{
-          "number" => 0,
-          "title" => "DeFi Fundamentals",
-          "url" => "https://academy.santiment.net/defi",
-          "similarity" => 0.95
-        }
-      ]
-    }
+  describe "sendChatMessage rate limit" do
+    setup do
+      original = Application.get_env(:sanbase, SanbaseWeb.Graphql.Middlewares.PublicRateLimit)
 
-    http_response = %Req.Response{status: 200, body: mock_response}
-    Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
+      Application.put_env(:sanbase, SanbaseWeb.Graphql.Middlewares.PublicRateLimit,
+        chat_message: [anonymous: [{1, :timer.minutes(1)}], authenticated: []]
+      )
+
+      on_exit(fn ->
+        Application.put_env(:sanbase, SanbaseWeb.Graphql.Middlewares.PublicRateLimit, original)
+      end)
+    end
+
+    test "limits anonymous callers per remote IP" do
+      mutation = """
+      mutation { sendChatMessage(content: "What is DeFi?", type: ACADEMY_QA) { id } }
+      """
+
+      ip = {10, 9, 8, System.unique_integer([:positive]) |> rem(250)}
+      conn = fn -> %{build_conn() | remote_ip: ip} end
+
+      stub_academy_answer()
+
+      assert %{"data" => %{"sendChatMessage" => %{"id" => _}}} =
+               conn.() |> post("/graphql", %{"query" => mutation}) |> json_response(200)
+
+      assert %{"errors" => [%{"message" => message}]} =
+               conn.() |> post("/graphql", %{"query" => mutation}) |> json_response(200)
+
+      assert message =~ "Rate limit exceeded"
+    end
   end
 
-  defp mock_dyor_response do
-    # Mock OpenAI for DYOR dashboard AI responses
-    expect(Sanbase.AI.MockOpenAIClient, :chat_completion, fn _system_prompt,
-                                                             _user_message,
-                                                             _opts ->
+  defp stub_academy_answer() do
+    mock_answer =
+      "DeFi stands for Decentralized Finance, which refers to financial services built on blockchain technology. [1]"
+
+    Mimic.stub(Sanbase.AI.AcademyAIService, :generate_local_response, fn _, _, _, _ ->
       {:ok,
-       "Bitcoin analysis shows strong fundamentals with current market trends indicating potential for growth."}
+       %{
+         answer: mock_answer,
+         sources: [
+           %{
+             "number" => 1,
+             "title" => "DeFi Fundamentals",
+             "url" => "https://academy.santiment.net/defi",
+             "similarity" => 0.95
+           }
+         ],
+         suggestions: []
+       }}
     end)
 
-    # No title generation for anonymous users
+    :ok
   end
 end

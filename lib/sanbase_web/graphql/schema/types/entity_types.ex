@@ -19,6 +19,7 @@ defmodule SanbaseWeb.Graphql.EntityTypes do
   input_object :insight_entity_filter do
     field(:tags, list_of(:string))
     field(:paywall, :insight_paywall_filter)
+    field(:categories, list_of(:string))
   end
 
   enum :insight_paywall_filter do
@@ -66,7 +67,7 @@ defmodule SanbaseWeb.Graphql.EntityTypes do
     field(:insight, :post)
     field(:project_watchlist, :user_list)
     field(:screener, :user_list)
-    field(:user_trigger, :user_trigger)
+    field(:user_trigger, :public_user_trigger)
   end
 
   object :most_voted_entity_result do
@@ -96,6 +97,16 @@ defmodule SanbaseWeb.Graphql.EntityTypes do
 
     field :stats, :entity_stats do
       resolve(&EntityResolver.get_most_used_stats/3)
+    end
+  end
+
+  object :most_similar_entity_result do
+    field :data, list_of(:single_entity_result) do
+      resolve(&EntityResolver.get_most_similar_data/3)
+    end
+
+    field :stats, :entity_stats do
+      resolve(&EntityResolver.get_most_similar_stats/3)
     end
   end
 end

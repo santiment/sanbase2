@@ -45,7 +45,27 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     The database tables are accessed through Santiment Queries when the
     user interacts with the data via SQL.
 
-    How to use Santiment Queries, check <.link href={"https://academy.santiment.net/santiment-queries"} class="underline text-blue-600">this link</.link>
+    How to use Santiment Queries, check <.link href={"https://academy.santiment.net/santiment-queries"} class="link link-primary">this link</.link>
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Category"} = assigns) do
+    ~H"""
+    <pre>
+    The top-level organizational category of the metric from the metric
+    registry categorization (for example Market, Social, On-chain).
+    A metric can belong to more than one category.
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Group"} = assigns) do
+    ~H"""
+    <pre>
+    The group within a category that the metric belongs to
+    (for example Pricing, Volume, Social dominance).
+    A metric can belong to more than one group.
     </pre>
     """
   end
@@ -74,7 +94,7 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     <pre>
     The minimum interval at which the metric is updated.
 
-    For more details check <.link href="https://academy.santiment.net/metrics/details/frequency" class="underline text-blue-600">this link</.link>
+    For more details check <.link href="https://academy.santiment.net/metrics/details/frequency" class="link link-primary">this link</.link>
     </pre>
     """
   end
@@ -92,6 +112,45 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     ~H"""
     <pre>
     The link to the documentation page for the metric.
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Stabilization Period"} = assigns) do
+    ~H"""
+    <pre>
+    The <b>Stabilization Period</b> is the time interval after which
+    the metric data is considered stable and unlikely to change.
+
+    Due to the specifics of our metrics calculation algorithms (especially for on-chain data),
+    metric values may be recalculated several times after they are first provided via the API.
+    This can happen, for example, while waiting for a required number of blockchain confirmations
+    or as new data becomes available.
+
+    The stabilization period defines how long after the initial calculation the data may still change.
+    Once this period has passed, the data is generally considered <b>immutable</b> and safe for
+    use in critical applications.
+
+    <b>Example:</b> If the stabilization period is 24 hours, the metric value for a given day
+    may be updated several times within those 24 hours, but after that, it is considered final.
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Can Mutate"} = assigns) do
+    ~H"""
+    <pre>
+    The <b>Can Mutate</b> field indicates whether the metric data can change even after the
+    stabilization period has passed.
+
+    In most cases, once the stabilization period is over, the metric data is considered final.
+    However, for some metrics, it is possible for the data to be recalculated or updated later
+    due to changes in the underlying calculation parameters (for example, if the set of addresses
+    included in the calculation is updated).
+
+    If <b>Can Mutate</b> is <b>true</b>, you should be aware that the metric value may change even
+    after it was previously considered stable. If <b>false</b>, the data is guaranteed to remain
+    unchanged after the stabilization period.
     </pre>
     """
   end
@@ -345,8 +404,8 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     restricted based on the subscription plan of the user.
 
     To see how much of the historical and realtime data is restricted, check the restrictions
-    at the <.link class="underline text-blue-600" href="https://app.santiment.net/pricing?plans=business">pricing page</.link>.
-    The documentation about the restriction is avaialble at <.link class="underline text-blue-600" href="https://academy.santiment.net/sanapi/historical-and-realtime-data-restrictions">this Academy page</.link>.
+    at the <.link class="link link-primary" href="https://app.santiment.net/pricing?plans=business">pricing page</.link>.
+    The documentation about the restriction is available at <.link class="link link-primary" href="https://academy.santiment.net/sanapi/historical-and-realtime-data-restrictions">this Academy page</.link>.
     </pre>
     """
   end
@@ -424,6 +483,19 @@ defmodule SanbaseWeb.AvailableMetricsDescription do
     <pre>
     One of: none, all, stage, prod.
     Controls on which deployment environment the metric is visible.
+    </pre>
+    """
+  end
+
+  def get_popover_text(%{key: "Version Scope"} = assigns) do
+    ~H"""
+    <pre>
+    One of: global, github, social.
+    Decides the names of the metric's versions and who can access them.
+    A scope has its own version names - "2.0" is modern:v1 in both the social and
+    the github scope, but a different computation. The global scope is for the rest
+    of the metrics, and every scope also sees the global versions.
+    Which plans can use each version is set on the Metric versions admin page.
     </pre>
     """
   end

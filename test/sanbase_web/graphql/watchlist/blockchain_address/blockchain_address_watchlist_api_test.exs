@@ -11,7 +11,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
   setup do
     clean_task_supervisor_children()
 
-    infr = insert(:infrastructure, code: "ETH")
+    infr = committed_infrastructure("ETH")
 
     user = insert(:user)
     user2 = insert(:user)
@@ -65,7 +65,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
       ]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: labels_rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: labels_rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       result =
         conn
@@ -105,7 +105,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
   end
 
   test "update blockchain address watchlist", %{user: user, conn: conn} do
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: []}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: []}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       {:ok, watchlist} =
         UserList.create_user_list(user, %{name: "My Test List", type: :blockchain_address})
@@ -206,7 +206,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
   end
 
   test "update blockchain address watchlist - remove list items", %{user: user, conn: conn} do
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: []}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: []}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       {:ok, watchlist} =
         UserList.create_user_list(user, %{name: "My Test List", type: :blockchain_address})
@@ -268,7 +268,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
   end
 
   test "update blockchain address watchlist - without list items", %{user: user, conn: conn} do
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: []}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: []}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       {:ok, watchlist} =
         UserList.create_user_list(user, %{name: "My Test List", type: :blockchain_address})
@@ -613,63 +613,61 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressWatchlistApiTest do
       }
     ]
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.HistoricalBalance.current_balance/2,
+    Mimic.stub(Sanbase.Clickhouse.HistoricalBalance, :current_balance, fn _, _ ->
       {:ok, current_balance_data}
-    )
-    |> Sanbase.Mock.prepare_mock2(
-      &Sanbase.Clickhouse.HistoricalBalance.balance_change/4,
-      {:ok, balance_change_data}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        conn
-        |> post("/graphql", query_skeleton(query))
-        |> json_response(200)
-        |> get_in(["data", "watchlist", "listItems"])
-
-      assert %{
-               "blockchainAddress" => %{
-                 "address" => addr1,
-                 "balance" => 100.0,
-                 "balanceDominance" => 16.67,
-                 "balanceChange" => %{
-                   "balanceChangeAmount" => 50.0,
-                   "balanceChangePercent" => 100.0,
-                   "balanceEnd" => 100.0,
-                   "balanceStart" => 50.0
-                 }
-               }
-             } in result
-
-      assert %{
-               "blockchainAddress" => %{
-                 "address" => addr2,
-                 "balance" => 200.0,
-                 "balanceDominance" => 33.33,
-                 "balanceChange" => %{
-                   "balanceChangeAmount" => 150.0,
-                   "balanceChangePercent" => 300.0,
-                   "balanceEnd" => 200.0,
-                   "balanceStart" => 50.0
-                 }
-               }
-             } in result
-
-      assert %{
-               "blockchainAddress" => %{
-                 "address" => addr3,
-                 "balance" => 300.0,
-                 "balanceDominance" => 50.0,
-                 "balanceChange" => %{
-                   "balanceChangeAmount" => 234.0,
-                   "balanceChangePercent" => 354.55,
-                   "balanceEnd" => 300.0,
-                   "balanceStart" => 66.0
-                 }
-               }
-             } in result
     end)
+
+    Mimic.stub(Sanbase.Clickhouse.HistoricalBalance, :balance_change, fn _, _, _, _ ->
+      {:ok, balance_change_data}
+    end)
+
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(200)
+      |> get_in(["data", "watchlist", "listItems"])
+
+    assert %{
+             "blockchainAddress" => %{
+               "address" => addr1,
+               "balance" => 100.0,
+               "balanceDominance" => 16.67,
+               "balanceChange" => %{
+                 "balanceChangeAmount" => 50.0,
+                 "balanceChangePercent" => 100.0,
+                 "balanceEnd" => 100.0,
+                 "balanceStart" => 50.0
+               }
+             }
+           } in result
+
+    assert %{
+             "blockchainAddress" => %{
+               "address" => addr2,
+               "balance" => 200.0,
+               "balanceDominance" => 33.33,
+               "balanceChange" => %{
+                 "balanceChangeAmount" => 150.0,
+                 "balanceChangePercent" => 300.0,
+                 "balanceEnd" => 200.0,
+                 "balanceStart" => 50.0
+               }
+             }
+           } in result
+
+    assert %{
+             "blockchainAddress" => %{
+               "address" => addr3,
+               "balance" => 300.0,
+               "balanceDominance" => 50.0,
+               "balanceChange" => %{
+                 "balanceChangeAmount" => 234.0,
+                 "balanceChangePercent" => 354.55,
+                 "balanceEnd" => 300.0,
+                 "balanceStart" => 66.0
+               }
+             }
+           } in result
   end
 
   defp query(query) do

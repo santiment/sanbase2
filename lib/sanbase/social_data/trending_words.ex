@@ -19,7 +19,7 @@ defmodule Sanbase.SocialData.TrendingWords do
   bitcointalk forums, etc.
   """
 
-  import Sanbase.DateTimeUtils, only: [str_to_sec: 1]
+  import Sanbase.Utils.DateTime, only: [str_to_sec: 1]
   import Sanbase.Utils.Transform, only: [maybe_apply_function: 2]
   import Sanbase.Metric.SqlQuery.Helper, only: [to_unix_timestamp: 3, dt_to_unix: 2]
 
@@ -91,8 +91,8 @@ defmodule Sanbase.SocialData.TrendingWords do
         # The percentage of the documents that mention the word that have
         # postive, negative or netural sentiment. The values are in the range [0, 1]
         # and add up to 1
-        [positive_sentiment, neutral_sentiment, negative_sentiment] = sentiment_ratios
-        [positive_bb_sentiment, neutral_bb_sentiment, negative_bb_sentiment] = bb_sentiment_ratios
+        {positive_sentiment, neutral_sentiment, negative_sentiment} = sentiment_ratios
+        {positive_bb_sentiment, neutral_bb_sentiment, negative_bb_sentiment} = bb_sentiment_ratios
 
         summaries = [%{source: source, datetime: datetime, summary: summary}]
         context = transform_context(context)
@@ -151,10 +151,10 @@ defmodule Sanbase.SocialData.TrendingWords do
     query_struct = get_trending_words_query(from, to, interval, size, source, :all)
 
     ClickhouseRepo.query_reduce(query_struct, %{}, fn
-      [_dt, _word, nil, _score], acc ->
+      [_dt, _word, nil, _score | _rest], acc ->
         acc
 
-      [dt, _word, project, score], acc ->
+      [dt, _word, project, score | _rest], acc ->
         datetime = DateTime.from_unix!(dt)
         [_ticker, slug] = String.split(project, "_")
         elem = %{slug: slug, score: score}
@@ -239,17 +239,25 @@ defmodule Sanbase.SocialData.TrendingWords do
         ) ::
           {:ok, list(word_stat)} | {:error, String.t()}
   def get_project_trending_history(slug, from, to, interval, size, source) do
-    source = if source == :all, do: default_source(), else: to_string(source)
-    query_struct = project_trending_history_query(slug, from, to, interval, size, source)
+    case Sanbase.Project.ticker_by_slug(slug) do
+      nil ->
+        {:error, "Project with slug '#{slug}' not found."}
 
-    ClickhouseRepo.query_transform(query_struct, fn [dt, position] ->
-      position = if position > 0, do: position
+      ticker ->
+        source = if source == :all, do: default_source(), else: to_string(source)
 
-      %{
-        datetime: DateTime.from_unix!(dt),
-        position: position
-      }
-    end)
+        query_struct =
+          project_trending_history_query(slug, ticker, from, to, interval, size, source)
+
+        ClickhouseRepo.query_transform(query_struct, fn [dt, position] ->
+          position = if position > 0, do: position
+
+          %{
+            datetime: DateTime.from_unix!(dt),
+            position: position
+          }
+        end)
+    end
     |> maybe_apply_function(fn result -> Enum.reject(result, &is_nil(&1.position)) end)
   end
 
@@ -344,7 +352,7 @@ defmodule Sanbase.SocialData.TrendingWords do
     |> Sanbase.Clickhouse.Query.add_parameter(:word, word)
   end
 
-  defp project_trending_history_query(slug, from, to, interval, size, source) do
+  defp project_trending_history_query(slug, ticker, from, to, interval, size, source) do
     query_struct = get_trending_words_query(from, to, interval, size, source, :all)
 
     sql = """
@@ -356,7 +364,7 @@ defmodule Sanbase.SocialData.TrendingWords do
     ORDER BY t
     """
 
-    ticker_slug = Sanbase.Project.ticker_by_slug(slug) <> "_" <> slug
+    ticker_slug = ticker <> "_" <> slug
 
     query_struct
     |> Sanbase.Clickhouse.Query.put_sql(sql)

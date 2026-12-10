@@ -12,36 +12,47 @@ defmodule Sanbase.ClickhouseRepo.ReadOnly do
   ClickhouseRepo functions, but the connection pool used is the one configured
   by this module
   """
+  alias Sanbase.Utils.Config
+
   env = Mix.env()
 
   default_dynamic_repo =
     if env == :test, do: Sanbase.ClickhouseRepo, else: Sanbase.ClickhouseRepo.ReadOnly
 
-  adapter = if env == :test, do: Ecto.Adapters.Postgres, else: ClickhouseEcto
+  @adapter if env == :test, do: Ecto.Adapters.Postgres, else: Ecto.Adapters.ClickHouse
 
   use Ecto.Repo,
     otp_app: :sanbase,
-    adapter: adapter,
+    adapter: @adapter,
     read_only: true,
     default_dynamic_repo: default_dynamic_repo
 
-  require Sanbase.Utils.Config, as: Config
-
   def init(_, opts) do
-    pool_size = Config.module_get(__MODULE__, :pool_size) |> Sanbase.Math.to_integer()
-
     opts =
       opts
       |> Keyword.put(:url, System.get_env("CLICKHOUSE_READONLY_DATABASE_URL"))
-      |> Keyword.put(:pool_size, pool_size)
+      |> Keyword.put(:pool_size, pool_size(opts))
       |> Keyword.put(:username, "sql_dashboard_user")
 
     {:ok, opts}
   end
+
+  # A pool_size passed in the child spec wins over the configured one.
+  defp pool_size(opts) do
+    case Keyword.get(opts, :pool_size) do
+      size when is_integer(size) and size > 0 ->
+        size
+
+      _ ->
+        Config.module_get(__MODULE__, :pool_size) |> Sanbase.Math.to_integer()
+    end
+  end
 end
 
 defmodule Sanbase.ClickhouseRepo.FreeUser do
-  use Ecto.Repo, otp_app: :sanbase, adapter: ClickhouseEcto, read_only: true
+  env = Mix.env()
+  @adapter if env == :test, do: Ecto.Adapters.Postgres, else: Ecto.Adapters.ClickHouse
+  use Ecto.Repo, otp_app: :sanbase, adapter: @adapter, read_only: true
 
   def init(do_init, opts) do
     {:ok, default_opts} = Sanbase.ClickhouseRepo.ReadOnly.init(do_init, opts)
@@ -51,7 +62,9 @@ defmodule Sanbase.ClickhouseRepo.FreeUser do
 end
 
 defmodule Sanbase.ClickhouseRepo.SanbaseProUser do
-  use Ecto.Repo, otp_app: :sanbase, adapter: ClickhouseEcto, read_only: true
+  env = Mix.env()
+  @adapter if env == :test, do: Ecto.Adapters.Postgres, else: Ecto.Adapters.ClickHouse
+  use Ecto.Repo, otp_app: :sanbase, adapter: @adapter, read_only: true
 
   def init(do_init, opts) do
     {:ok, default_opts} = Sanbase.ClickhouseRepo.ReadOnly.init(do_init, opts)
@@ -61,7 +74,9 @@ defmodule Sanbase.ClickhouseRepo.SanbaseProUser do
 end
 
 defmodule Sanbase.ClickhouseRepo.SanbaseMaxUser do
-  use Ecto.Repo, otp_app: :sanbase, adapter: ClickhouseEcto, read_only: true
+  env = Mix.env()
+  @adapter if env == :test, do: Ecto.Adapters.Postgres, else: Ecto.Adapters.ClickHouse
+  use Ecto.Repo, otp_app: :sanbase, adapter: @adapter, read_only: true
 
   def init(do_init, opts) do
     {:ok, default_opts} = Sanbase.ClickhouseRepo.ReadOnly.init(do_init, opts)
@@ -71,7 +86,9 @@ defmodule Sanbase.ClickhouseRepo.SanbaseMaxUser do
 end
 
 defmodule Sanbase.ClickhouseRepo.BusinessProUser do
-  use Ecto.Repo, otp_app: :sanbase, adapter: ClickhouseEcto, read_only: true
+  env = Mix.env()
+  @adapter if env == :test, do: Ecto.Adapters.Postgres, else: Ecto.Adapters.ClickHouse
+  use Ecto.Repo, otp_app: :sanbase, adapter: @adapter, read_only: true
 
   def init(do_init, opts) do
     {:ok, default_opts} = Sanbase.ClickhouseRepo.ReadOnly.init(do_init, opts)
@@ -81,7 +98,9 @@ defmodule Sanbase.ClickhouseRepo.BusinessProUser do
 end
 
 defmodule Sanbase.ClickhouseRepo.BusinessMaxUser do
-  use Ecto.Repo, otp_app: :sanbase, adapter: ClickhouseEcto, read_only: true
+  env = Mix.env()
+  @adapter if env == :test, do: Ecto.Adapters.Postgres, else: Ecto.Adapters.ClickHouse
+  use Ecto.Repo, otp_app: :sanbase, adapter: @adapter, read_only: true
 
   def init(do_init, opts) do
     {:ok, default_opts} = Sanbase.ClickhouseRepo.ReadOnly.init(do_init, opts)

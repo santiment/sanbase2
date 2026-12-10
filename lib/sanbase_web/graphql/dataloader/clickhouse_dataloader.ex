@@ -3,9 +3,7 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
   alias Sanbase.Project
   alias Sanbase.Metric
 
-  def data(), do: Dataloader.KV.new(&query/2)
-
-  def query(:project_info, args) do
+  def query(:project_info, args, _ctx) do
     args
     |> Enum.to_list()
     |> Clickhouse.Project.projects_info()
@@ -15,7 +13,7 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
     end
   end
 
-  def query(:aggregated_metric, args) do
+  def query(:aggregated_metric, args, ctx) do
     args_list = args |> Enum.to_list()
 
     args_list
@@ -33,13 +31,16 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
 
         {selector, data}
       end,
-      timeout: 60_000,
-      ordered: false
+      timeout: Sanbase.Parallel.dataloader_timeout(),
+      on_timeout: :drop,
+      label: "ClickhouseDataloader :aggregated_metric",
+      ordered: false,
+      request_context: ctx
     )
     |> Map.new()
   end
 
-  def query(:average_daily_active_addresses, args) do
+  def query(:average_daily_active_addresses, args, ctx) do
     args
     |> Enum.to_list()
     |> Enum.group_by(fn %{from: from, to: to} -> {from, to} end)
@@ -47,27 +48,20 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
       fn {{from, to}, group} ->
         {{from, to}, average_daily_active_addresses(group, from, to)}
       end,
-      timeout: 60_000,
-      ordered: false
+      timeout: Sanbase.Parallel.dataloader_timeout(),
+      on_timeout: :drop,
+      label: "ClickhouseDataloader :average_daily_active_addresses",
+      ordered: false,
+      request_context: ctx
     )
     |> Map.new()
   end
 
-  # Returns a map with the average dev activity for every project passed in `args`.
-  #
-  # The map key is the `days` argument passed. This is done so aliases are
-  # supported in the format:
-  #   ```
-  #   ...
-  #   dev_7d: averageDevActivity(days: 7)
-  #   dev_30d: averageDevActivity(days: 30)
-  #   ...
-  #   ```
-  #
-  # The `days` key points to a map of results or to an {:error, error} tuple.
-  # The map of results has github organizations as key and their average activity
-  # as value.
-  def query(:average_dev_activity, args) do
+  # Returns a map with the average dev activity for every project passed in `args`, keyed
+  # by the `days` argument so aliases like `dev_7d: averageDevActivity(days: 7)` and
+  # `dev_30d: averageDevActivity(days: 30)` are supported. Each `days` key points to an
+  # {:error, error} tuple or to a map of github organization => average activity.
+  def query(:average_dev_activity, args, ctx) do
     args = Enum.to_list(args)
 
     Enum.group_by(args, fn %{days: days} -> days end)
@@ -75,27 +69,39 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
       fn {days, group} ->
         {days, average_dev_activity(group, days)}
       end,
-      ordered: false
+      timeout: Sanbase.Parallel.dataloader_timeout(),
+      on_timeout: :drop,
+      label: "ClickhouseDataloader :average_dev_activity",
+      ordered: false,
+      request_context: ctx
     )
     |> Map.new()
   end
 
-  # Returns a map with the ethereum spent by each project passed in `args`.
-  # The map key is the project's id.
-  # The map value is either `{:ok, value}` or `{:nocache, {:ok, value}}`.
-  # The :nocache value is returned if some problems were encountered while calculating the
-  # ethereum spent and the value won't be put in the cache.
-  def query(:eth_spent, args) do
+  # Returns a map of project id => ethereum spent, the value being `{:ok, value}` or, when
+  # problems were encountered while calculating it, `{:nocache, {:ok, value}}` so it is not
+  # put in the cache.
+  def query(:eth_spent, args, ctx) do
     args = Enum.to_list(args)
 
     Enum.group_by(args, fn %{days: days} -> days end)
     |> Sanbase.Parallel.map(
       fn {days, group} ->
-        {days, eth_spent_for_days_group(group |> Enum.map(& &1.project), days)}
+        {days, eth_spent_for_days_group(group |> Enum.map(& &1.project), days, ctx)}
       end,
-      ordered: false
+      ordered: false,
+      request_context: ctx
     )
     |> Map.new()
+  end
+
+  def query(:available_metric_versions, _metrics, _ctx) do
+    {:ok, versions_map} =
+      Sanbase.Cache.get_or_store({{__MODULE__, :available_metric_versions}, 120}, fn ->
+        Metric.available_versions()
+      end)
+
+    versions_map
   end
 
   defp average_daily_active_addresses(args, from, to) do
@@ -149,7 +155,7 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
     end
   end
 
-  defp eth_spent_for_days_group(projects, days) do
+  defp eth_spent_for_days_group(projects, days, ctx) do
     from = Timex.shift(Timex.now(), days: -days)
     to = Timex.now()
 
@@ -159,7 +165,8 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
       |> Sanbase.Parallel.map(&eth_spent(&1, from, to),
         map_type: :flat_map,
         max_concurrency: 8,
-        ordered: false
+        ordered: false,
+        request_context: ctx
       )
       |> Map.new()
 
@@ -170,10 +177,8 @@ defmodule SanbaseWeb.Graphql.ClickhouseDataloader do
     |> Map.new()
   end
 
-  # Calculate the ethereum spent for a single project by summing the ethereum
-  # spent for each of its ethereum addresses. If an error is encountered while
-  # calculating, the value will be wrapped in a :nocache tuple that the cache
-  # knows how to handle
+  # Sum the ethereum spent by each of a project's ethereum addresses. On error the value is
+  # wrapped in a :nocache tuple that the cache knows how to handle.
   defp eth_spent_per_project(project, eth_spent_per_address) do
     {:ok, addresses} = Project.eth_addresses(project)
 

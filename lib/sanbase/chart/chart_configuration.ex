@@ -5,6 +5,7 @@ defmodule Sanbase.Chart.Configuration do
 
   import Ecto.{Query, Changeset}
   import Sanbase.Utils.Transform, only: [to_bang: 1]
+  import Sanbase.Utils.ErrorHandling, only: [maybe_transform_changeset_error: 2]
 
   alias Sanbase.Repo
 
@@ -15,6 +16,7 @@ defmodule Sanbase.Chart.Configuration do
     field(:is_deleted, :boolean, default: false)
     field(:is_hidden, :boolean, default: false)
 
+    field(:ai_description, :string)
     field(:metrics, {:array, :string}, default: [])
     field(:metrics_json, :map, default: %{})
     field(:anomalies, {:array, :string}, default: [])
@@ -90,22 +92,30 @@ defmodule Sanbase.Chart.Configuration do
 
   @impl Sanbase.Entity.Behaviour
   def by_ids(config_ids, opts) do
-    preload = Keyword.get(opts, :preload, [:chart_events, :featured_item])
+    opts = opts |> Keyword.put_new(:preload, [:chart_events, :featured_item])
+    query = base_query() |> maybe_apply_is_public_or_owned_by_user(opts)
 
-    result =
-      from(
-        conf in base_query(),
-        where: conf.id in ^config_ids,
-        preload: ^preload,
-        order_by: fragment("array_position(?, ?::int)", ^config_ids, conf.id)
-      )
-      |> maybe_apply_only_with_user_access(opts)
-      |> Repo.all()
+    with {:ok, result} <- Sanbase.Entity.Query.by_ids_with_order(query, config_ids, opts) do
+      {:ok, result}
+    end
+  end
 
-    {:ok, result}
+  def entity_ids_by_opts(opts) do
+    base_entity_ids_query(opts)
   end
 
   # The base of all the entity queries
+  #
+  defp maybe_apply_is_public_or_owned_by_user(query, opts) do
+    case Keyword.get(opts, :is_public_or_owned_by_user) do
+      user_id when is_integer(user_id) ->
+        query |> where([entity], entity.user_id == ^user_id or entity.is_public == true)
+
+      _ ->
+        query
+    end
+  end
+
   defp base_entity_ids_query(opts) do
     base_query()
     |> maybe_apply_projects_filter(opts)
@@ -115,6 +125,7 @@ defmodule Sanbase.Chart.Configuration do
     |> Sanbase.Entity.Query.maybe_filter_is_featured_query(opts, :chart_configuration_id)
     |> Sanbase.Entity.Query.maybe_filter_by_users(opts)
     |> Sanbase.Entity.Query.maybe_filter_by_cursor(:inserted_at, opts)
+    |> Sanbase.Entity.Query.maybe_apply_public_status_and_private_access(opts)
     |> select([config], config.id)
   end
 
@@ -158,6 +169,7 @@ defmodule Sanbase.Chart.Configuration do
     %__MODULE__{}
     |> changeset(attrs)
     |> Repo.insert()
+    |> maybe_transform_changeset_error("Cannot create chart configuration")
   end
 
   def update(config_id, user_id, attrs) do
@@ -166,6 +178,7 @@ defmodule Sanbase.Chart.Configuration do
         conf
         |> changeset(attrs)
         |> Repo.update()
+        |> maybe_transform_changeset_error("Cannot update chart configuration")
 
       {:error, error} ->
         {:error, "Cannot update chart configuration. Reason: #{inspect(error)}"}
@@ -262,16 +275,6 @@ defmodule Sanbase.Chart.Configuration do
       %{project_ids: project_ids} ->
         query
         |> where([config], config.project_id in ^project_ids)
-
-      _ ->
-        query
-    end
-  end
-
-  defp maybe_apply_only_with_user_access(query, opts) do
-    case Keyword.get(opts, :user_id_has_access) do
-      user_id when is_integer(user_id) ->
-        query |> where([config], config.user_id == ^user_id or config.is_public == true)
 
       _ ->
         query

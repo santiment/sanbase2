@@ -24,22 +24,9 @@ defmodule SanbaseWeb.Graphql.SocialDataTypes do
 
   enum :trending_words_source do
     value(:telegram)
-    value(:twitter)
+    value(:twitter_crypto)
     value(:reddit)
     value(:all)
-  end
-
-  enum :social_dominance_sources do
-    value(:telegram)
-    value(:twitter)
-    value(:reddit)
-    value(:all)
-  end
-
-  enum :social_volume_type do
-    value(:reddit_comments_overview)
-    value(:telegram_chats_overview)
-    value(:telegram_discussion_overview)
   end
 
   input_object :selector_slug_or_slug_input_object do
@@ -101,16 +88,6 @@ defmodule SanbaseWeb.Graphql.SocialDataTypes do
         {:ok, inserted_at}
       end)
     end
-  end
-
-  object :messages do
-    field(:text, :string)
-    field(:datetime, non_null(:datetime))
-  end
-
-  object :chart_data do
-    field(:mentions_count, :float)
-    field(:datetime, non_null(:datetime))
   end
 
   object :social_volume do
@@ -186,12 +163,6 @@ defmodule SanbaseWeb.Graphql.SocialDataTypes do
     field(:bullish_summary, non_null(:string))
     field(:bearish_summary, non_null(:string))
     field(:summaries, list_of(:trending_word_summary))
-  end
-
-  object :word_trend_score do
-    field(:datetime, non_null(:datetime))
-    field(:score, non_null(:float))
-    field(:source, :trending_words_source)
   end
 
   object :word_context do

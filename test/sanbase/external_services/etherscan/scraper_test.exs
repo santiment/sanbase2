@@ -1,5 +1,5 @@
 defmodule Sanbase.ExternalServices.Etherscan.ScraperTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 
@@ -22,7 +22,6 @@ defmodule Sanbase.ExternalServices.Etherscan.ScraperTest do
              btt_link: "should_not_be_changed_to_nil"
            }) == %ProjectInfo{
              total_supply: 6_804_870_175,
-             main_contract_address: "0x744d70fdbe2ba4cf95131626614a1763df805b9e",
              token_decimals: 18,
              website_link: "https://status.im/",
              email: nil,

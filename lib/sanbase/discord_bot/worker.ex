@@ -9,6 +9,10 @@ defmodule Sanbase.DiscordBot.Worker do
     GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
   end
 
+  def enabled?() do
+    Sanbase.Nostrum.enabled?()
+  end
+
   def init(:ok) do
     Process.send_after(self(), :work, 1000)
     {:ok, nil}
@@ -16,7 +20,7 @@ defmodule Sanbase.DiscordBot.Worker do
 
   def handle_info(:work, state) do
     Logger.info("Warming up...")
-    result = Nostrum.Api.get_current_user()
+    result = Nostrum.Api.Self.get()
     Logger.info("Warming up result: #{inspect(result)}")
 
     schedule_work()

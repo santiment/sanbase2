@@ -5,6 +5,12 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
 
   require Logger
 
+  # Captured at compile time. `Mix` is not available at runtime in releases, so
+  # this can never be :dev/:test in a production build. Prevents passwordless
+  # direct login from being enabled by a missing/incorrect DEPLOYMENT_ENVIRONMENT
+  # runtime variable in production.
+  @compile_env Mix.env()
+
   def mount(_params, _session, socket) do
     {:ok,
      socket
@@ -20,41 +26,40 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
     ~H"""
     <div class="min-h-screen flex flex-col items-center py-6 px-4">
       <div class="items-center gap-6 w-full">
-        <div class="border border-gray-300 rounded-lg p-6 max-w-md mx-auto">
-          <form class="space-y-4" phx-change="validate_email" phx-submit="login">
+        <div class="card bg-base-100 border border-base-300 shadow p-6 max-w-md mx-auto">
+          <form
+            id="admin-authenticate-validate-email-form"
+            class="space-y-4"
+            phx-change="validate_email"
+            phx-submit="login"
+          >
             <div class="mb-8">
-              <h3 class="text-gray-800 text-3xl font-bold">Sign in</h3>
-              <p class="text-gray-500 text-sm mt-4 leading-relaxed">
+              <h3 class="text-3xl font-bold">Sign in</h3>
+              <p class="text-base-content/60 text-sm mt-4 leading-relaxed">
                 Sign in to your Santiment account and gain access to the Metric Registry
               </p>
             </div>
 
-            <div>
-              <label class="text-gray-800 text-sm mb-2 block">Email</label>
-              <div class="relative flex items-center">
-                <input
-                  name="email"
-                  type="email"
-                  required
-                  class="w-full text-sm text-gray-800 border border-gray-300 pl-4 pr-10 py-3 rounded-lg outline-blue-600"
-                  placeholder="Enter email"
-                  phx-debounce="200"
-                  value={@email}
-                />
-              </div>
-
-              <span :if={@error} class="text-red-600 text-sm">
+            <fieldset class="fieldset">
+              <legend class="fieldset-legend">Email</legend>
+              <input
+                name="email"
+                type="email"
+                required
+                class="input w-full"
+                placeholder="Enter email"
+                phx-debounce="200"
+                value={@email}
+              />
+              <span :if={@error} class="text-error text-sm">
                 Email must be a valid @santiment.net email address
               </span>
-            </div>
+            </fieldset>
 
             <div class="!mt-8">
               <button
                 type="submit"
-                class={[
-                  if(@valid_email, do: "bg-blue-600 hover:bg-blue-700", else: "bg-gray-400"),
-                  "w-full shadow-xl py-2.5 px-4 text-sm tracking-wide rounded-lg text-white"
-                ]}
+                class={["btn w-full", if(@valid_email, do: "btn-primary", else: "btn-disabled")]}
                 disabled={not @valid_email}
                 phx-disable-with="Sending..."
               >
@@ -85,6 +90,11 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
   end
 
   def handle_event("login", %{"email" => email}, socket) do
+    # Clear any stale flash (e.g. the "You must log in to access this page"
+    # error set by the redirect that brought the user here) so only the
+    # login result is shown.
+    socket = clear_flash(socket)
+
     case login(email) do
       {:ok, :login_email_sent} ->
         {:noreply,
@@ -111,9 +121,16 @@ defmodule SanbaseWeb.AdminAuthenticateLive do
   end
 
   defp login(email) do
-    case Sanbase.Utils.Config.module_get(Sanbase, :deployment_env) do
-      "dev" -> direct_login(email)
-      _ -> send_email_login(email)
+    # The compile-time env alone decides. Deployed envs run releases compiled
+    # with MIX_ENV=prod, so they always use the email flow. Locally compiled
+    # code always uses direct login -- checking the runtime deployment_env
+    # here would only break local login when DEPLOYMENT_ENVIRONMENT is set to
+    # a non-dev value (e.g. when testing stage-only features), because the
+    # email flow can never work from localhost anyway.
+    if @compile_env in [:dev, :test] do
+      direct_login(email)
+    else
+      send_email_login(email)
     end
   end
 

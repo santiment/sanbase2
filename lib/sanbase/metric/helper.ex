@@ -21,6 +21,9 @@ defmodule Sanbase.Metric.Helper do
   # This way the default data shown is for the metrics from the Price module
   # This way the behavior is backward compatible
   @modules [
+    # First in the list means last to be picked when a metric is exposed by more
+    # than one module - this one is reached only via an explicit `source` selector.
+    Sanbase.Hyperliquid.Bbo.MetricAdapter,
     Sanbase.PricePair.MetricAdapter,
     Sanbase.Price.MetricAdapter,
     Sanbase.Clickhouse.Github.MetricAdapter,
@@ -44,6 +47,7 @@ defmodule Sanbase.Metric.Helper do
   def implemented_optional_functions(), do: get(:implemented_optional_functions)
   def incomplete_metrics(), do: get(:incomplete_metrics)
   def metric_modules(), do: @modules
+  def metric_to_data_types_map(), do: get(:metric_to_data_types_map)
   def metric_to_module_map(), do: get(:metric_to_module_map)
   def metric_to_modules_map(), do: get(:metric_to_modules_map)
   def metrics(), do: get(:metrics)
@@ -71,6 +75,7 @@ defmodule Sanbase.Metric.Helper do
     {:histogram_metrics_mapset, []},
     {:implemented_optional_functions, []},
     {:incomplete_metrics, []},
+    {:metric_to_data_types_map, []},
     {:metric_to_module_map, []},
     {:metric_to_modules_map, []},
     {:metrics, []},
@@ -168,8 +173,12 @@ defmodule Sanbase.Metric.Helper do
   defp compute(:implemented_optional_functions, []) do
     Enum.reduce(@modules, %{}, fn module, acc ->
       acc
+      |> put_if_implemented(module, :available_versions, 0)
+      |> put_if_implemented(module, :available_versions, 1)
+      |> put_if_implemented(module, :version_scope, 1)
       |> put_if_implemented(module, :available_label_fqns, 1)
       |> put_if_implemented(module, :available_label_fqns, 2)
+      |> put_if_implemented(module, :available_non_crypto_asset_slugs, 3)
       |> put_if_implemented(module, :deprecated_metrics_map, 0)
       |> put_if_implemented(module, :soft_deprecated_metrics_map, 0)
       |> put_if_implemented(module, :fixed_labels_parameters_metrics, 0)
@@ -188,23 +197,31 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(:free_metrics, []) do
-    Enum.map(@modules, & &1.free_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :free_metrics)
   end
 
   defp compute(:restricted_metrics, []) do
-    Enum.map(@modules, & &1.restricted_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :restricted_metrics)
   end
 
   defp compute(:metric_to_module_map, []) do
+    build_metric_to_module_map(@modules, :available_metrics)
+  end
+
+  # A metric name can be exposed by multiple modules, in theory with different
+  # data types, so the value is a list of types.
+  defp compute(:metric_to_data_types_map, []) do
+    type_getters = [
+      timeseries: :available_timeseries_metrics,
+      histogram: :available_histogram_metrics,
+      table: :available_table_metrics
+    ]
+
     for module <- @modules,
-        metric <- module.available_metrics(),
+        {data_type, getter_fun} <- type_getters,
+        metric <- apply(module, getter_fun, []),
         reduce: %{} do
-      acc ->
-        Map.put(acc, metric, module)
+      acc -> Map.update(acc, metric, [data_type], &Enum.uniq([data_type | &1]))
     end
   end
 
@@ -218,9 +235,7 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(:metrics, []) do
-    Enum.map(@modules, & &1.available_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :available_metrics)
   end
 
   defp compute(:metrics_mapset, []) do
@@ -228,18 +243,11 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(:timeseries_metric_to_module_map, []) do
-    for module <- @modules,
-        metric <- module.available_timeseries_metrics(),
-        reduce: %{} do
-      acc ->
-        Map.put(acc, metric, module)
-    end
+    build_metric_to_module_map(@modules, :available_timeseries_metrics)
   end
 
   defp compute(:timeseries_metrics, []) do
-    Enum.map(@modules, & &1.available_timeseries_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :available_timeseries_metrics)
   end
 
   defp compute(:timeseries_metrics_mapset, []) do
@@ -247,18 +255,11 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(:histogram_metric_to_module_map, []) do
-    for module <- @modules,
-        metric <- module.available_histogram_metrics(),
-        reduce: %{} do
-      acc ->
-        Map.put(acc, metric, module)
-    end
+    build_metric_to_module_map(@modules, :available_histogram_metrics)
   end
 
   defp compute(:histogram_metrics, []) do
-    Enum.map(@modules, & &1.available_histogram_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :available_histogram_metrics)
   end
 
   defp compute(:histogram_metrics_mapset, []) do
@@ -266,18 +267,11 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(:table_metric_to_module_map, []) do
-    for module <- @modules,
-        metric <- module.available_table_metrics(),
-        reduce: %{} do
-      acc ->
-        Map.put(acc, metric, module)
-    end
+    build_metric_to_module_map(@modules, :available_table_metrics)
   end
 
   defp compute(:table_metrics, []) do
-    Enum.map(@modules, & &1.available_table_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :available_table_metrics)
   end
 
   defp compute(:table_metrics_mapset, []) do
@@ -285,9 +279,7 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(:incomplete_metrics, []) do
-    Enum.map(@modules, & &1.incomplete_metrics())
-    |> List.flatten()
-    |> Enum.uniq()
+    collect_unique(@modules, :incomplete_metrics)
   end
 
   defp compute(:min_plan_map, []) do
@@ -323,6 +315,21 @@ defmodule Sanbase.Metric.Helper do
   end
 
   defp compute(_function, _arguments), do: :not_implemented
+
+  # Build a map from metric -> module (last module wins for duplicates)
+  defp build_metric_to_module_map(modules, getter_fun) do
+    for module <- modules,
+        metric <- apply(module, getter_fun, []),
+        reduce: %{} do
+      acc -> Map.put(acc, metric, module)
+    end
+  end
+
+  # Collect all values from calling getter_fun/0 on each module, flatten & deduplicate
+  defp collect_unique(modules, getter_fun) do
+    Enum.flat_map(modules, &apply(&1, getter_fun, []))
+    |> Enum.uniq()
+  end
 
   # Helper for :implemented_optional_functions
   defp put_if_implemented(acc, module, fun, arity) when is_integer(arity) do

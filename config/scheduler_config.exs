@@ -6,6 +6,10 @@ config :sanbase, Sanbase.Alerts.Scheduler,
   scheduler_enabled: {:system, "QUANTUM_SCHEDULER_ENABLED", false},
   timeout: 30_000,
   overlap: false,
+  # Run every job on the local node only. Without this, Quantum's default
+  # strategy distributes jobs randomly across all connected cluster nodes
+  # (web/admin pods), which do not have the scheduler modules available.
+  run_strategy: {Quantum.RunStrategy.Local, []},
   jobs: [
     monitor_excessive_sanbase_usage: [
       schedule: "0 * * * *",
@@ -65,6 +69,7 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
   scheduler_enabled: {:system, "QUANTUM_SCHEDULER_ENABLED", false},
   timeout: 30_000,
   overlap: false,
+  run_strategy: {Quantum.RunStrategy.Local, []},
   jobs: [
     update_api_call_limit_plans: [
       schedule: "@daily",
@@ -81,6 +86,14 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
     remove_duplicate_subscriptions: [
       schedule: "*/20 * * * *",
       task: {Sanbase.Billing, :remove_duplicate_subscriptions, []}
+    ],
+    expire_bundle_subscription_items: [
+      schedule: "7 * * * *",
+      task: {Sanbase.Billing, :expire_bundle_subscription_items, []}
+    ],
+    cancel_stale_replaced_subscriptions: [
+      schedule: "17 * * * *",
+      task: {Sanbase.Billing, :cancel_stale_replaced_subscriptions, []}
     ],
     create_free_basic_api: [
       schedule: "*/5 * * * *",
@@ -102,6 +115,10 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "20 * * * *",
       task: {Sanbase.Accounts.User, :sync_subscribed_users_with_changed_email, []}
     ],
+    reconcile_api_business_onboarding_list: [
+      schedule: "15 4 * * *",
+      task: {Sanbase.Email.ApiBusinessOnboardingList, :reconcile, []}
+    ],
     update_all_uniswap_san_staked_users: [
       schedule: "4-59/30 * * * *",
       task: {Sanbase.Accounts.User.UniswapStaking, :update_all_uniswap_san_staked_users, []}
@@ -110,13 +127,23 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "7-59/30 * * * *",
       task: {Sanbase.Billing, :sync_liquidity_subscriptions_staked_users, []}
     ],
-    sync_stripe_transactions: [
-      schedule: "30 00 * * *",
-      task: {Sanbase.Billing.StripeSync, :run, []}
+    # Mirrors the invoices settled from a Stripe credit balance - crypto and wire
+    # payments - which produce no card charge.
+    sync_stripe_credit_payments: [
+      schedule: "45 00 * * *",
+      task: {Sanbase.Billing.CreditPayments.Sync, :run, []}
     ],
-    intercom_to_kafka: [
-      schedule: "30 01 * * *",
-      task: {Sanbase.Intercom, :intercom_to_kafka, []}
+    # Mirrors every Stripe invoice and its lines, card paid or not, for the Business
+    # Clients page: revenue, churn and renewal are all derived from the lines.
+    sync_stripe_invoices: [
+      schedule: "00 01 * * *",
+      task: {Sanbase.Billing.InvoiceMirror.Sync, :run, []}
+    ],
+    # Freezes each business client's numbers and the month's churn and renewal on the
+    # 1st, after the invoice sync above has picked up the renewals of the last day.
+    business_clients_monthly_snapshot: [
+      schedule: "30 03 1 * *",
+      task: {Sanbase.Billing.BusinessClients.Snapshots, :run, []}
     ],
     sync_newly_registered_to_intercom: [
       schedule: "30 03 * * *",
@@ -149,12 +176,6 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "@hourly",
       task: {Sanbase.Project.Jobs, :fill_coinmarketcap_id, []}
     ],
-    move_finished_oban_jobs: [
-      timeout: :infinity,
-      # run once every 6 hours
-      schedule: "0 */6 * * *",
-      task: {Sanbase.Cryptocompare.Jobs, :move_finished_jobs, []}
-    ],
     comments_notification: [
       schedule: "0 18 * * *",
       task: {Sanbase.Comments.Notification, :notify_users, []}
@@ -174,8 +195,26 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
     renew_available_metrics_slugs: [
       schedule: "@daily",
       task: {Sanbase.AvailableMetrics, :update_all, []}
+    ],
+    sync_academy_chunks: [
+      schedule: "0 17 * * *",
+      task: {Sanbase.Knowledge.Academy, :reindex_academy, []}
+    ],
+    fetch_major_topics: [
+      schedule: "0 5 * * *",
+      task: {Sanbase.MajorTopics.CronJob, :run, []}
     ]
-
+    # Temporarily disabled jobs for CMC metadata fetching and contract decimals updating
+    # until they are fully tested
+    # fetch_contract_addresses: [
+    #   schedule: "0 6 * * *",
+    #   task: {Sanbase.ExternalServices.Coinmarketcap.MetadataExporter, :work, []}
+    # ],
+    # fetch_allium_contract_decimals: [
+    #   # Run it 30 minutes after fetching the contract addresses
+    #   schedule: "30 6 * * *",
+    #   task: {Sanbase.ExternalServices.Coinmarketcap.ContractDecimalsUpdater, :work, []}
+    # ]
     # ,
     # TODO: uncomment this when notifications are thoroughly tested
     # send_daily_digest_metric_created: [

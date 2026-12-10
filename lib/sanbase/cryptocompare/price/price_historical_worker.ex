@@ -17,9 +17,10 @@ defmodule Sanbase.Cryptocompare.Price.HistoricalWorker do
   use Oban.Worker,
     queue: :cryptocompare_historical_jobs_queue,
     max_attempts: 20,
-    unique: [period: 60 * 86_400]
+    unique: [period: 7 * 86_400]
 
-  import Sanbase.Cryptocompare.HTTPHeaderUtils, only: [parse_value_list: 1]
+  alias Sanbase.Cryptocompare.Handler
+  alias Sanbase.Cryptocompare.HTTPHeaderUtils
 
   require Logger
   alias Sanbase.Utils.Config
@@ -29,6 +30,22 @@ defmodule Sanbase.Cryptocompare.Price.HistoricalWorker do
 
   def queue(), do: :cryptocompare_historical_jobs_queue
   def conf_name(), do: @oban_conf_name
+
+  @doc ~s"""
+  The Oban worker that pauses/resumes this worker's queue after rate limits.
+  Part of the callbacks `Sanbase.Cryptocompare.Handler` uses via `module:`.
+  """
+  @spec pause_resume_worker() :: module()
+  def pause_resume_worker(),
+    do: Sanbase.Cryptocompare.Price.PauseResumeWorker
+
+  @doc ~s"""
+  The GenServer that owns pause/resume/enabled? for this worker's queue.
+  Part of the callbacks `Sanbase.Cryptocompare.Handler` uses via `module:`.
+  """
+  @spec historical_scheduler() :: module()
+  def historical_scheduler(),
+    do: Sanbase.Cryptocompare.Price.HistoricalScheduler
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args, attempt: attempt}) do
@@ -57,6 +74,14 @@ defmodule Sanbase.Cryptocompare.Price.HistoricalWorker do
             t3 = System.monotonic_time(:millisecond)
             log_time_spent(t1, t2, t3)
             result
+
+          {:snooze, seconds} ->
+            Logger.info(
+              "[Cryptocompare Historical] Rate limited for #{base_asset}/#{quote_asset} date #{date}. " <>
+                "Snoozing job for #{seconds}s."
+            )
+
+            {:snooze, seconds}
 
           :snooze ->
             if attempt > 30 do
@@ -108,7 +133,24 @@ defmodule Sanbase.Cryptocompare.Price.HistoricalWorker do
     assets
   end
 
-  @spec get_data(String.t(), String.t(), String.t()) :: {:error, HTTPoison.Error.t()} | {:ok, any}
+  @doc ~s"""
+  Fetch one day of minute OHLCV data for the pair from the Cryptocompare
+  min-api.
+
+  Returns:
+  - `{:ok, ohlcv_list}` on success
+  - `{:snooze, seconds}` when rate limited — the queue is paused and a resume
+    job is scheduled via `Sanbase.Cryptocompare.Handler.handle_rate_limit/2`
+  - `:snooze` when the API returns a JSON error payload instead of CSV
+  - `{:error, reason}` on HTTP errors or unexpected status codes
+
+  ## Example
+
+      get_data("BTC", "USD", "2024-01-01")
+      #=> {:ok, [%{time: 1704067200, open: ..., high: ..., ...} | _]}
+  """
+  @spec get_data(String.t(), String.t(), String.t()) ::
+          {:ok, any} | {:snooze, non_neg_integer()} | :snooze | {:error, any}
   def get_data(base_asset, quote_asset, date) do
     query_params = [
       fsym: base_asset,
@@ -123,57 +165,20 @@ defmodule Sanbase.Cryptocompare.Price.HistoricalWorker do
 
     case HTTPoison.get(url, headers, recv_timeout: 15_000) do
       {:ok, %HTTPoison.Response{status_code: 200, body: body} = resp} ->
-        case rate_limited?(resp) do
+        case HTTPHeaderUtils.rate_limited?(resp) do
           false -> csv_to_ohlcv_list(body)
-          biggest_rate_limited_window -> handle_rate_limit(resp, biggest_rate_limited_window)
+          {:error_limited, _} -> Handler.handle_rate_limit(resp, module: __MODULE__)
         end
+
+      {:ok, %HTTPoison.Response{status_code: 429} = resp} ->
+        Handler.handle_rate_limit(resp, module: __MODULE__)
+
+      {:ok, %HTTPoison.Response{status_code: status_code}} ->
+        {:error, "Unexpected status code #{status_code} from the Cryptocompare API"}
 
       {:error, error} ->
         {:error, error}
     end
-  end
-
-  defp rate_limited?(resp) do
-    zero_remainings =
-      get_header(resp, "X-RateLimit-Remaining-All")
-      |> elem(1)
-      |> parse_value_list()
-      |> Enum.filter(&(&1.value == 0))
-
-    case zero_remainings do
-      [] -> false
-      list -> Enum.max_by(list, & &1.time_period).time_period
-    end
-  end
-
-  defp handle_rate_limit(resp, biggest_rate_limited_window) do
-    Sanbase.Cryptocompare.Price.HistoricalScheduler.pause()
-
-    header_value =
-      get_header(resp, "X-RateLimit-Reset-All")
-      |> elem(1)
-
-    Logger.info(
-      "[Cryptocompare Historical] Rate limited. X-RateLimit-Reset-All header: #{header_value}"
-    )
-
-    reset_after_seconds =
-      header_value
-      |> parse_value_list()
-      |> Enum.find(&(&1.time_period == biggest_rate_limited_window))
-      |> Map.get(:value)
-
-    data =
-      %{"type" => "resume"}
-      |> Sanbase.Cryptocompare.Price.PauseResumeWorker.new(schedule_in: reset_after_seconds)
-
-    Oban.insert(@oban_conf_name, data)
-
-    {:error, :rate_limit}
-  end
-
-  defp get_header(%HTTPoison.Response{} = resp, header) do
-    Enum.find(resp.headers, &match?({^header, _}, &1))
   end
 
   defp csv_to_ohlcv_list(data) do

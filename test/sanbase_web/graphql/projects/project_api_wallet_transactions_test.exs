@@ -7,7 +7,6 @@ defmodule SanbaseWeb.Graphql.ProjectApiWalletTransactionsTest do
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
   import ExUnit.CaptureLog
-  import Sanbase.TestHelpers
 
   @datetime1 ~U[2017-05-13 15:00:00Z]
   @datetime2 ~U[2017-05-14 16:00:00Z]
@@ -17,15 +16,10 @@ defmodule SanbaseWeb.Graphql.ProjectApiWalletTransactionsTest do
   @datetime6 ~U[2017-05-18 20:00:00Z]
   @exchange_wallet "0xe1e1e1e1e1e1e1"
 
-  setup_all_with_mocks([
-    {Sanbase.ClickhouseRepo, [:passthrough],
-     [
-       query: fn _, _ ->
-         {:ok, %{rows: [[@exchange_wallet, "CEX", "{\"owner\": \"binance\"}"]]}}
-       end
-     ]}
-  ]) do
-    []
+  setup do
+    Sanbase.ClickhouseFake.stub(fn _, _, _ ->
+      {:ok, %{rows: [[@exchange_wallet, "CEX", "{\"owner\": \"binance\"}"]]}}
+    end)
   end
 
   setup do

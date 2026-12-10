@@ -1,5 +1,5 @@
 defmodule Sanbase.SocialData.TrendingWordsTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 
@@ -20,7 +20,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
       %{dt1: dt1, dt2: dt2, dt3: dt3} = context
       rows = trending_words_rows(dt1, dt2, dt3)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = TrendingWords.get_trending_words(dt1, dt3, "1d", 2, :all)
 
@@ -180,7 +180,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
     test "clickhouse returns error", context do
       %{dt1: dt1, dt3: dt3} = context
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, "error"})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, "error"})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:error, error} = TrendingWords.get_trending_words(dt1, dt3, "1d", 2, :all)
 
@@ -194,7 +194,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
       %{dt1: dt1, dt2: dt2, dt3: dt3} = context
       rows = trending_words_rows(dt1, dt2, dt3)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = TrendingWords.get_currently_trending_words(10, :all)
 
@@ -254,7 +254,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
     end
 
     test "clickhouse returns error", _context do
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, "error"})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, "error"})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:error, error} = TrendingWords.get_currently_trending_words(10, :all)
 
@@ -268,7 +268,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
       %{dt1: dt1, dt2: dt2, dt3: dt3} = context
       rows = word_trending_history_rows(dt1, dt2, dt3)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = TrendingWords.get_word_trending_history("word", dt1, dt3, "1d", 10, :all)
 
@@ -284,7 +284,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
     test "clickhouse returns error", context do
       %{dt1: dt1, dt2: dt2} = context
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, "error"})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, "error"})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:error, error} =
           TrendingWords.get_word_trending_history("word", dt1, dt2, "1h", 10, :all)
@@ -301,7 +301,7 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
       project = insert(:random_project)
       rows = project_trending_history_rows(dt1, dt2, dt3)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
       |> Sanbase.Mock.run_with_mocks(fn ->
         result =
           TrendingWords.get_project_trending_history(project.slug, dt1, dt3, "1d", 10, :all)
@@ -315,11 +315,27 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
       end)
     end
 
+    test "returns an error for a slug that does not exist", context do
+      %{dt1: dt1, dt2: dt2} = context
+
+      assert {:error, error} =
+               TrendingWords.get_project_trending_history(
+                 "no-such-slug",
+                 dt1,
+                 dt2,
+                 "1d",
+                 10,
+                 :all
+               )
+
+      assert error =~ "not found"
+    end
+
     test "clickhouse returns error", context do
       %{dt1: dt1, dt2: dt2} = context
       project = insert(:random_project)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, "error"})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, "error"})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:error, error} =
           TrendingWords.get_project_trending_history(project.slug, dt1, dt2, "1h", 10, :all)
@@ -366,8 +382,8 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
         "summary1",
         "bullish_summary1",
         "bearish_summary1",
-        [0.2, 0.3, 0.5],
-        [0.2, 0.3, 0.5]
+        {0.2, 0.3, 0.5},
+        {0.2, 0.3, 0.5}
       ],
       [
         dt1_unix,
@@ -379,8 +395,8 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
         "summary2",
         "bullish_summary2",
         "bearish_summary2",
-        [0.2, 0.3, 0.5],
-        [0.2, 0.3, 0.5]
+        {0.2, 0.3, 0.5},
+        {0.2, 0.3, 0.5}
       ],
       [
         dt2_unix,
@@ -392,8 +408,8 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
         "summary3",
         "bullish_summary3",
         "bearish_summary3",
-        [0.4, 0.1, 0.5],
-        [0.4, 0.1, 0.5]
+        {0.4, 0.1, 0.5},
+        {0.4, 0.1, 0.5}
       ],
       [
         dt2_unix,
@@ -405,8 +421,8 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
         "summary4",
         "bullish_summary4",
         "bearish_summary4",
-        [0.2, 0.1, 0.7],
-        [0.2, 0.1, 0.7]
+        {0.2, 0.1, 0.7},
+        {0.2, 0.1, 0.7}
       ],
       [
         dt3_unix,
@@ -418,8 +434,8 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
         "summary5",
         "bullish_summary5",
         "bearish_summary5",
-        [0.2, 0.3, 0.5],
-        [0.2, 0.3, 0.5]
+        {0.2, 0.3, 0.5},
+        {0.2, 0.3, 0.5}
       ],
       [
         dt3_unix,
@@ -431,8 +447,8 @@ defmodule Sanbase.SocialData.TrendingWordsTest do
         "summary6",
         "bullish_summary6",
         "bearish_summary6",
-        [0.2, 0.3, 0.5],
-        [0.2, 0.3, 0.5]
+        {0.2, 0.3, 0.5},
+        {0.2, 0.3, 0.5}
       ]
     ]
   end

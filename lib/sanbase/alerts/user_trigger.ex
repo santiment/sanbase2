@@ -21,7 +21,6 @@ defmodule Sanbase.Alert.UserTrigger do
   alias Sanbase.Alert.{Trigger, HistoricalActivity}
   alias Sanbase.Repo
   alias Sanbase.Tag
-  alias Sanbase.Timeline.TimelineEvent
 
   require Logger
 
@@ -46,7 +45,6 @@ defmodule Sanbase.Alert.UserTrigger do
 
     has_one(:featured_item, Sanbase.FeaturedItem, on_delete: :delete_all)
     has_many(:alerts_historical_activity, HistoricalActivity, on_delete: :delete_all)
-    has_many(:timeline_events, TimelineEvent, on_delete: :delete_all)
 
     # Virtual fields
     field(:views, :integer, virtual: true, default: 0)
@@ -89,10 +87,91 @@ defmodule Sanbase.Alert.UserTrigger do
     })
   end
 
-  @impl Sanbase.Entity.Behaviour
-  def get_visibility_data(id) do
-    Sanbase.Entity.Query.default_get_visibility_data(__MODULE__, :user_trigger, id)
+  @doc ~s"""
+  Persist the `last_triggered` datetime of the given identifier(s) right
+  after a successful send, so an already-received alert is not sent again
+  if the process is killed before the end-of-round write.
+  """
+  def stamp_last_triggered(user_trigger_id, identifier_or_list, %DateTime{} = datetime) do
+    iso = DateTime.to_iso8601(datetime)
+
+    for identifier <- List.wrap(identifier_or_list) do
+      # Stamp keys as strings, like the end-of-round JSON write does
+      identifier = to_string(identifier)
+
+      # The inner jsonb_set initializes a missing/null 'last_triggered' parent
+      # (possible on legacy rows) - without it the outer jsonb_set would
+      # silently leave the row unchanged.
+      from(ut in __MODULE__,
+        where: ut.id == ^user_trigger_id,
+        update: [
+          set: [
+            trigger:
+              fragment(
+                """
+                jsonb_set(
+                  jsonb_set(?, '{last_triggered}', COALESCE(NULLIF(? -> 'last_triggered', 'null'::jsonb), '{}'::jsonb)),
+                  ARRAY['last_triggered', ?],
+                  to_jsonb(?::text)
+                )
+                """,
+                ut.trigger,
+                ut.trigger,
+                ^identifier,
+                ^iso
+              )
+          ]
+        ]
+      )
+      |> Repo.update_all([])
+    end
+
+    :ok
   end
+
+  @doc ~s"""
+  Persist the result of an alert send round in a single write. Internal API
+  for the scheduler: unlike `update_user_trigger/2` it keeps nil values (so
+  the failing state can be cleared) and does not re-validate the settings.
+  """
+  def record_send_result(%__MODULE__{} = user_trigger, %{
+        last_triggered: last_triggered,
+        failing_state: %{} = failing_state,
+        deactivate?: deactivate?
+      }) do
+    attrs =
+      %{last_triggered: last_triggered, settings: user_trigger.trigger.settings}
+      |> Map.merge(failing_state)
+
+    attrs = if deactivate?, do: Map.put(attrs, :is_active, false), else: attrs
+
+    user_trigger
+    |> update_changeset(%{trigger: attrs})
+    |> Repo.update()
+  end
+
+  @impl Sanbase.Entity.Behaviour
+  # is_public is virtual (computed from the embedded trigger), so the default
+  # helper that selects it directly doesn't work here.
+  def get_visibility_data(id) when is_integer(id) do
+    query =
+      from(ut in base_query(),
+        where: ut.id == ^id,
+        select: %{
+          user_id: ut.user_id,
+          is_hidden: ut.is_hidden,
+          is_public: fragment("?.trigger->>'is_public' = 'true'", ut)
+        }
+      )
+
+    case Repo.one(query) do
+      %{} = map -> {:ok, map}
+      nil -> {:error, "UserTrigger with id #{id} does not exist."}
+    end
+  end
+
+  def get_visibility_data(id),
+    do: {:error, "Invalid UserTrigger id: #{inspect(id)}. Expected an integer."}
 
   @impl Sanbase.Entity.Behaviour
   def by_id!(id, opts) when is_integer(id), do: by_id(id, opts) |> to_bang()
@@ -112,18 +191,15 @@ defmodule Sanbase.Alert.UserTrigger do
 
   @impl Sanbase.Entity.Behaviour
   def by_ids(ids, opts) when is_list(ids) do
-    preload = Keyword.get(opts, :preload, [:featured_item, :tags])
+    opts = Keyword.put_new(opts, :preload, [:featured_item, :tags])
 
-    result =
-      from(ul in base_query(),
-        where: ul.id in ^ids,
-        preload: ^preload,
-        order_by: fragment("array_position(?, ?::int)", ^ids, ul.id)
-      )
-      |> Repo.all()
-      |> Enum.map(&trigger_in_struct/1)
+    with {:ok, result} <- Sanbase.Entity.Query.by_ids_with_order(base_query(), ids, opts) do
+      {:ok, result |> Enum.map(&trigger_in_struct/1)}
+    end
+  end
 
-    {:ok, result}
+  def entity_ids_by_opts(opts) do
+    base_entity_ids_query(opts)
   end
 
   # The base of all the entity queries
@@ -134,6 +210,7 @@ defmodule Sanbase.Alert.UserTrigger do
     |> Sanbase.Entity.Query.maybe_filter_is_featured_query(opts, :user_trigger_id)
     |> Sanbase.Entity.Query.maybe_filter_by_users(opts)
     |> Sanbase.Entity.Query.maybe_filter_by_cursor(:inserted_at, opts)
+    |> Sanbase.Entity.Query.maybe_apply_public_status_and_private_access(opts)
     |> select([ul], ul.id)
   end
 
@@ -289,13 +366,11 @@ defmodule Sanbase.Alert.UserTrigger do
           {:ok, %__MODULE__{}} | {:error, String.t()} | {:error, %Ecto.Changeset{}}
   def create_user_trigger(%User{id: user_id} = _user, %{settings: settings} = params) do
     with {_, false} <- {:nil?, is_nil(settings)},
-         :ok <- validate_settings(settings) do
+         :ok <- validate_settings(settings, user_id) do
       changeset = %UserTrigger{} |> create_changeset(%{user_id: user_id, trigger: params})
 
       case Repo.insert(changeset) do
         {:ok, ut} ->
-          {:ok, _} = create_event(ut, changeset, TimelineEvent.create_public_trigger_type())
-
           post_create_process(ut)
           |> emit_event(:create_alert, %{})
 
@@ -325,7 +400,7 @@ defmodule Sanbase.Alert.UserTrigger do
       when is_integer(user_id) and user_id > 0 do
     settings = Map.get(params, :settings)
 
-    with {_, :ok} <- {:validate_settings, validate_settings_or_nil(settings)},
+    with {_, :ok} <- {:validate_settings, validate_settings_or_nil(settings, user_id)},
          {_, {:ok, %__MODULE__{} = struct}} <-
            {:get_trigger, get_trigger_if_owner(user_id, trigger_id)} do
       update_result =
@@ -390,6 +465,8 @@ defmodule Sanbase.Alert.UserTrigger do
     %{trigger: trigger} = user_trigger
 
     with {:ok, %settings_module{} = settings} <- load_in_struct_if_valid(trigger.settings) do
+      settings = put_owner_user_id(settings, user_trigger.user_id)
+
       case settings_module.post_create_process(%{trigger | settings: settings}) do
         :nochange ->
           {:ok, user_trigger}
@@ -410,6 +487,8 @@ defmodule Sanbase.Alert.UserTrigger do
     %{trigger: trigger} = user_trigger
 
     with {:ok, %settings_module{} = settings} <- load_in_struct_if_valid(trigger.settings) do
+      settings = put_owner_user_id(settings, user_trigger.user_id)
+
       case settings_module.post_update_process(%{trigger | settings: settings}) do
         :nochange ->
           {:ok, user_trigger}
@@ -425,6 +504,16 @@ defmodule Sanbase.Alert.UserTrigger do
       end
     end
   end
+
+  @doc ~s"""
+  Put the id of the alert owner in the settings, if they need it. It is not stored
+  in the DB and is used, for example, to resolve only watchlists that are public or
+  owned by the alert owner.
+  """
+  def put_owner_user_id(%{owner_user_id: _} = settings, user_id),
+    do: %{settings | owner_user_id: user_id}
+
+  def put_owner_user_id(settings, _user_id), do: settings
 
   defp by_user_and_id_query(nil, trigger_id) do
     from(
@@ -457,9 +546,17 @@ defmodule Sanbase.Alert.UserTrigger do
     |> Enum.map(&trigger_in_struct/1)
   end
 
-  defp validate_settings(settings) do
+  defp validate_settings(settings, user_id) do
     with {_, {:ok, trigger_struct}} <- {:load_in_struct?, load_in_struct_if_valid(settings)},
          {_, true} <- {:validate_settings, Vex.valid?(trigger_struct)},
+         {_, :ok} <-
+           {:watchlists_access,
+            Sanbase.Alert.Validation.Target.valid_watchlists_access?(trigger_struct, user_id)},
+         {_, :ok} <-
+           {:webhook_urls,
+            Sanbase.Alert.Validation.NotificationChannel.validate_webhook_urls(
+              Map.get(trigger_struct, :channel)
+            )},
          {_, {:ok, _trigger_map}} <- {:map_from_struct, map_from_struct(trigger_struct)} do
       :ok
     else
@@ -479,21 +576,21 @@ defmodule Sanbase.Alert.UserTrigger do
 
         {:error, errors_text}
 
+      {:watchlists_access, {:error, error}} ->
+        {:error, error}
+
+      {:webhook_urls, {:error, error}} ->
+        Logger.warning("UserTrigger struct is not valid. Reason: #{inspect(error)}")
+        {:error, error}
+
       {:map_from_struct, {:error, error}} ->
         Logger.warning("UserTrigger struct is not valid. Reason: #{inspect(error)}")
-
-      {:error, error} ->
         {:error, error}
     end
   end
 
-  defp validate_settings_or_nil(nil), do: :ok
-  defp validate_settings_or_nil(settings), do: validate_settings(settings)
-
-  defp create_event(user_trigger, changeset, event_type) do
-    TimelineEvent.maybe_create_event_async(event_type, user_trigger, changeset)
-    {:ok, user_trigger}
-  end
+  defp validate_settings_or_nil(nil, _user_id), do: :ok
+  defp validate_settings_or_nil(settings, user_id), do: validate_settings(settings, user_id)
 
   defp clean_params(params) do
     params

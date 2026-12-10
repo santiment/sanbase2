@@ -2,34 +2,6 @@ defmodule Sanbase.DiscordBot.AiServer do
   require Logger
 
   alias Sanbase.DiscordBot.AiContext
-  alias Sanbase.DiscordBot.AiGenCode
-
-  def summarize_channel(channel, args) do
-    args = Map.merge(%{channel: channel, thread: nil}, args)
-    do_summarize(args)
-  end
-
-  def summarize_thread(thread, args) do
-    args = Map.merge(%{thread: thread, channel: nil}, args)
-    do_summarize(args)
-  end
-
-  def do_summarize(params) do
-    url = "#{ai_server_url()}/summarize"
-
-    do_request_ai_server(url, params)
-    |> case do
-      {:ok, result} ->
-        if result["error"] do
-          {:error, result["error"]}
-        else
-          {:ok, result["summary"]}
-        end
-
-      {:error, error} ->
-        {:error, error}
-    end
-  end
 
   # current version of bot
   def answer(question, discord_metadata) when is_map(discord_metadata) do
@@ -51,6 +23,8 @@ defmodule Sanbase.DiscordBot.AiServer do
       metadata: discord_metadata
     }
 
+    start_time = System.monotonic_time(:second)
+
     do_request_ai_server(url, ai_server_params)
     |> case do
       {:ok, result} ->
@@ -58,146 +32,51 @@ defmodule Sanbase.DiscordBot.AiServer do
         {:ok, ai_context, result}
 
       {:error, :elimit} ->
+        # The AI server rejected the call on its own limits. Nothing was spent
+        # and the user gets a limit message, so no row is written.
         AiContext.check_limits(discord_metadata)
 
       {:error, reason} ->
+        # Previously this returned without touching the database, so a failed
+        # question left no row at all and could only be found in the logs.
+        record_failed_question(
+          question,
+          discord_metadata,
+          reason,
+          System.monotonic_time(:second) - start_time
+        )
+
         {:error, reason}
     end
   end
 
-  # code generator bot
-  def generate_program(query, discord_metadata) do
-    url = "#{ai_server_url()}/generate"
+  defp record_failed_question(question, discord_metadata, reason, elapsed_time) do
+    params =
+      discord_metadata
+      |> Map.put(:question, question)
+      |> Map.put(:status, AiContext.error_status())
+      |> Map.put(:error_message, failure_reason(reason))
+      |> Map.put(:elapsed_time, elapsed_time / 1)
 
-    do_request_ai_server(url, %{query: query})
-    |> case do
-      {:ok, result} ->
-        params = %{
-          parent_id: nil,
-          question: query,
-          answer: result["gpt_answer"],
-          program: result["program"],
-          program_result: result["program_result"],
-          elapsed_time: result["elapsed_time"],
-          is_from_vs: false
-        }
+    case AiContext.create(params) do
+      {:ok, ai_context} ->
+        {:ok, ai_context}
 
-        params = Map.merge(params, discord_metadata)
-
-        {:ok, ai_gen_code} = AiGenCode.create(params)
-
-        {:ok, ai_gen_code}
-
-      {:error, error} ->
-        {:error, error}
+      {:error, changeset} ->
+        Logger.error("Could not record failed AI question: #{inspect(changeset.errors)}")
+        :error
     end
   end
 
-  def find_or_generate_program(query, discord_metadata) do
-    url = "#{ai_server_url()}/find_or_generate"
+  # `inspect/1` on an HTTPoison error is verbose and unstable; keep it short
+  # enough to read in a query result but specific enough to group by.
+  defp failure_reason({:ok, %HTTPoison.Response{status_code: status_code}}),
+    do: "ai_server_http_#{status_code}"
 
-    do_request_ai_server(url, %{query: query})
-    |> case do
-      {:ok, result} ->
-        params = %{
-          parent_id: nil,
-          question: query,
-          answer: result["gpt_answer"],
-          program: result["program"],
-          program_result: result["program_result"],
-          elapsed_time: result["elapsed_time"],
-          is_from_vs: result["is_from_vs"]
-        }
+  defp failure_reason({:error, %HTTPoison.Error{reason: reason}}),
+    do: "ai_server_transport_#{inspect(reason)}"
 
-        params = Map.merge(params, discord_metadata)
-
-        {:ok, ai_gen_code} = AiGenCode.create(params)
-
-        {:ok, ai_gen_code}
-
-      {:error, _error} ->
-        generate_program(query, discord_metadata)
-    end
-  end
-
-  def change_program(ai_gen_code, changes, discord_metadata, chat_history \\ []) do
-    url = "#{ai_server_url()}/change"
-
-    do_request_ai_server(url, %{
-      query: ai_gen_code.question,
-      program: ai_gen_code.program,
-      changes: changes,
-      chat_history: chat_history
-    })
-    |> case do
-      {:ok, result} ->
-        params = %{
-          parent_id: ai_gen_code.id,
-          question: ai_gen_code.question,
-          changes: changes,
-          answer: result["gpt_answer"],
-          program: result["program"],
-          program_result: result["program_result"],
-          elapsed_time: result["elapsed_time"]
-        }
-
-        params = Map.merge(params, discord_metadata)
-
-        {:ok, ai_gen_code} = AiGenCode.create(params)
-
-        {:ok, ai_gen_code}
-
-      {:error, error} ->
-        {:error, error}
-    end
-  end
-
-  def save_program(ai_gen_code) do
-    url = "#{ai_server_url()}/save"
-
-    do_request_ai_server(url, %{query: ai_gen_code.question, program: ai_gen_code.program})
-    |> case do
-      {:ok, _} ->
-        {:ok, ai_gen_code} = AiGenCode.change(ai_gen_code, %{is_saved_vs: true})
-        {:ok, ai_gen_code}
-
-      {:error, error} ->
-        {:error, error}
-    end
-  end
-
-  # postgres indexing
-  def manage_postgres_index() do
-    if prod?() do
-      url = "#{ai_server_url()}/postgres/index"
-      HTTPoison.put(url, Jason.encode!(%{hours: 1}), [{"Content-Type", "application/json"}])
-    end
-
-    :ok
-  end
-
-  def manage_postgres_index2() do
-    if prod?() do
-      url = "#{ai_server_url()}/postgres/index2"
-      HTTPoison.put(url, Jason.encode!(%{hours: 1}), [{"Content-Type", "application/json"}])
-    end
-
-    :ok
-  end
-
-  # testing
-  def search_insights(query) do
-    url = "#{ai_server_url()}/question/insights"
-
-    HTTPoison.post(url, Jason.encode!(%{query: query}), [{"Content-Type", "application/json"}])
-    |> case do
-      {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
-        body |> Jason.decode!()
-
-      _ ->
-        []
-    end
-  end
+  defp failure_reason(reason), do: String.slice(inspect(reason), 0, 500)
 
   # helpers
   defp do_request_ai_server(url, params) do
@@ -247,6 +126,16 @@ defmodule Sanbase.DiscordBot.AiServer do
       |> Map.put(:route, result["route"])
       |> Map.put(:function_called, result["function_called"])
       |> Map.put(:command, add_command(result["route"]["route"]))
+      # Diagnostics the AI server reports about how the answer was produced.
+      # A "degraded" row means the user got an answer, but from a fallback.
+      |> Map.put(:status, result["status"] || AiContext.ok_status())
+      |> Map.put(:qa_engine, result["qa_engine"])
+      |> Map.put(:v2_fallback, result["v2_fallback"] || false)
+      |> Map.put(:rephrased_question, result["rephrased_question"])
+      |> Map.put(:tools_used, result["tools_used"] || [])
+      |> Map.put(:tool_issues, result["tool_issues"] || [])
+      |> Map.put(:langfuse_trace_id, result["trace_id"])
+      |> Map.put(:error_message, result["error_message"])
 
     params = maybe_add_prompt(params, answer["prompt"])
 
@@ -256,8 +145,6 @@ defmodule Sanbase.DiscordBot.AiServer do
   defp ai_server_url() do
     System.get_env("AI_SERVER_URL")
   end
-
-  defp prod?(), do: Sanbase.Utils.Config.module_get(Sanbase, :deployment_env) == "prod"
 
   @cryptos %{
     "eth" => ["eth", "ethereum"],

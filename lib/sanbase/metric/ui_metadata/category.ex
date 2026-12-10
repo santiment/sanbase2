@@ -32,6 +32,8 @@ defmodule Sanbase.Metric.UIMetadata.Category do
 
   @doc """
   Create a new category.
+
+  DEPRECATED: Use Sanbase.Metric.Category.create_category/1 instead.
   """
   def create(attrs) do
     %__MODULE__{}

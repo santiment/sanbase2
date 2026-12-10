@@ -1,17 +1,40 @@
-FROM hexpm/elixir:1.18.1-erlang-27.2-debian-bullseye-20241223-slim
+FROM hexpm/elixir:1.20.5-erlang-29.1.3-debian-trixie-20261123-slim
 
-RUN apk add --no-cache make \
+RUN apt-get update -y && apt-get install -y \
+    build-essential \
+    cmake \
+    make \
     g++ \
     git \
     postgresql-client \
     nodejs \
-    nodejs-npm \
+    npm \
     inotify-tools \
-    imagemagick \
     openssl \
     wget \
-    rust \
-    cargo
+    ca-certificates \
+    curl \
+    && apt-get clean && rm -f /var/lib/apt/lists/*_*
+
+# Same ImageMagick policy as the prod image
+# Same ImageMagick package set as the prod runner (no recommends), plus
+# libsctp1 for OTP's socket NIF
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+  imagemagick libsctp1 \
+  && apt-get clean && rm -f /var/lib/apt/lists/*_*
+
+COPY rel/imagemagick-policy.xml /tmp/imagemagick-policy.xml
+COPY rel/install-imagemagick-policy.sh /tmp/install-imagemagick-policy.sh
+RUN sh /tmp/install-imagemagick-policy.sh /tmp/imagemagick-policy.xml \
+  && rm /tmp/imagemagick-policy.xml /tmp/install-imagemagick-policy.sh
+
+# Debian's packaged rustc lags behind the `edition = "2024"` NIFs
+# some deps build from source when no precompiled artifact matches.
+RUN curl https://sh.rustup.rs -sSf | \
+    sh -s -- --default-toolchain stable -y
+
+ENV RUSTFLAGS="-C target-feature=-crt-static"
+ENV PATH=/root/.cargo/bin:$PATH
 
 RUN mix local.hex --force
 RUN mix local.rebar --force

@@ -82,26 +82,42 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     |> exec_timeseries_data_query()
   end
 
+  def timeseries_data(_metric, selector, _from, _to, _interval, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
   @impl Sanbase.Metric.Behaviour
   def timeseries_data_per_slug(metric, %{slug: slug}, from, to, interval, opts) do
     aggregation =
       Keyword.get(opts, :aggregation, nil) || Map.get(Registry.aggregation_map(), metric)
 
+    opts = resolve_fixed_parameters(opts, metric)
     filters = get_filters(metric, opts)
 
     timeseries_data_per_slug_query(metric, slug, from, to, interval, aggregation, filters, opts)
     |> ClickhouseRepo.query_reduce(
       %{},
-      fn [timestamp, slug, value], acc ->
-        datetime = DateTime.from_unix!(timestamp)
-        elem = %{slug: slug, value: value}
-        Map.update(acc, datetime, [elem], &[elem | &1])
+      fn
+        [timestamp, slug, value], acc ->
+          datetime = DateTime.from_unix!(timestamp)
+          elem = %{slug: slug, value: value}
+          Map.update(acc, datetime, [elem], &[elem | &1])
+
+        [timestamp, slug, value, computed_at], acc ->
+          datetime = DateTime.from_unix!(timestamp)
+          elem = %{slug: slug, value: value, computed_at: DateTime.from_unix!(computed_at)}
+          Map.update(acc, datetime, [elem], &[elem | &1])
       end
     )
     |> maybe_apply_function(fn list ->
       list
       |> Enum.map(fn {datetime, data} -> %{datetime: datetime, data: data} end)
     end)
+  end
+
+  def timeseries_data_per_slug(_metric, selector, _from, _to, _interval, _opts)
+      when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -121,9 +137,15 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     aggregation =
       Keyword.get(opts, :aggregation, nil) || Map.get(Registry.aggregation_map(), metric)
 
+    opts = resolve_fixed_parameters(opts, metric)
     filters = Keyword.get(opts, :additional_filters, [])
     slugs = List.wrap(slug_or_slugs)
     get_aggregated_timeseries_data(metric, slugs, from, to, aggregation, filters, opts)
+  end
+
+  def aggregated_timeseries_data(_metric, selector, _from, _to, _opts)
+      when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -133,7 +155,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
 
     filters = Keyword.get(opts, :additional_filters, [])
 
-    slugs_by_filter_query(metric, from, to, operator, threshold, aggregation, filters)
+    slugs_by_filter_query(metric, from, to, operator, threshold, aggregation, filters, opts)
     |> ClickhouseRepo.query_transform(fn [slug, _value] -> slug end)
   end
 
@@ -144,7 +166,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
 
     filters = Keyword.get(opts, :additional_filters, [])
 
-    slugs_order_query(metric, from, to, direction, aggregation, filters)
+    slugs_order_query(metric, from, to, direction, aggregation, filters, opts)
     |> ClickhouseRepo.query_transform(fn [slug, _value] -> slug end)
   end
 
@@ -160,6 +182,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     {:ok,
      %{
        metric: metric,
+       status: Map.get(Registry.name_to_status_map(), metric, "released"),
        internal_metric: Map.get(Registry.name_to_metric_map(), metric, metric),
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: min_interval,
@@ -169,6 +192,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
        required_selectors: Map.get(Registry.required_selectors_map(), metric, []),
        data_type: Map.get(Registry.metrics_data_type_map(), metric),
        is_timebound: Map.get(Registry.timebound_flag_map(), metric),
+       can_mutate: Map.get(Registry.can_mutate_map(), metric),
+       stabilization_period: Map.get(Registry.stabilization_period_map(), metric),
        complexity_weight: @default_complexity_weight,
        docs: Map.get(Registry.docs_links_map(), metric),
        is_deprecated: false,
@@ -198,8 +223,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
   def available_metrics(), do: Registry.metrics_list()
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(selector) do
-    available_metrics_for_selector_query(selector)
+  def available_metrics(selector, opts) do
+    available_metrics_for_selector_query(selector, opts)
     |> ClickhouseRepo.query_transform(fn [metric] ->
       Map.get(Registry.metric_to_names_map(), metric)
     end)
@@ -252,20 +277,111 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     end
   end
 
+  def available_label_fqns(_metric, selector) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
+  # Set per metric in the registry, so the dev metrics can be in the "github"
+  # scope while the rest stay in the "global" one.
+  @impl Sanbase.Metric.Behaviour
+  def version_scope(metric), do: Map.get(Registry.version_scope_map(), metric, "global")
+
+  @impl Sanbase.Metric.Behaviour
+  def available_versions(metric) do
+    available_versions_query(metric)
+    |> ClickhouseRepo.query_transform(fn [version] -> version end)
+    |> maybe_apply_function(fn versions ->
+      versions
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+      # "1.2" < "1.15". Lists are compared element by element, so 15 > 2
+      |> Enum.sort_by(
+        fn ver ->
+          String.split(ver, ".")
+          |> Enum.map(fn segment ->
+            # Handle things like 1.0-beta, etc.
+            case Integer.parse(segment) do
+              {int, _} -> int
+              :error -> 0
+            end
+          end)
+        end,
+        :asc
+      )
+      |> Kernel.++(
+        if(metric in has_weighted_age_implementation_mapset(),
+          do: ["Experimental (Weighted Age)"],
+          else: []
+        )
+      )
+    end)
+  end
+
+  def available_versions() do
+    names_map = Sanbase.Clickhouse.MetricAdapter.Registry.metric_to_names_map()
+
+    available_versions_all_metrics_query()
+    |> ClickhouseRepo.query_transform(fn [name, version] -> {name, version} end)
+    |> maybe_apply_function(fn results ->
+      # Handle metrics with aliases. Use all known public names for each internal metric here,
+      # so the caller of this function can get the versions for whichever public name they use.
+      Enum.flat_map(
+        results,
+        fn {internal_metric, version} ->
+          metric_public_names = Map.get(names_map, internal_metric, [])
+
+          metric_public_names
+          |> Enum.map(fn public_name -> {public_name, version} end)
+        end
+      )
+      |> Enum.group_by(fn {name, _version} -> name end, fn {_name, version} -> version end)
+      |> Enum.map(fn {name, versions} ->
+        versions =
+          Sanbase.Metric.Utils.sort_versions(versions)
+          |> Kernel.++(
+            if(name in has_weighted_age_implementation_mapset(),
+              do: ["Experimental (Weighted Age)"],
+              else: []
+            )
+          )
+
+        {name, versions}
+      end)
+      |> Map.new()
+    end)
+  end
+
   @impl Sanbase.Metric.Behaviour
   def available_slugs(), do: get_available_slugs()
+
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) do
+  def available_slugs(metric, opts) do
     cond do
       metric == "age_distribution" ->
         # avoid infinite loop if it goes into HistogramMetric
-        get_available_slugs(metric)
+        get_available_slugs(metric, opts)
 
       metric in Registry.metrics_mapset_with_data_type(:histogram) ->
-        HistogramMetric.available_slugs(metric)
+        HistogramMetric.available_slugs(metric, opts)
 
       true ->
-        get_available_slugs(metric)
+        get_available_slugs(metric, opts)
+    end
+  end
+
+  @impl Sanbase.Metric.Behaviour
+  def available_non_crypto_asset_slugs(_metric, [], _opts), do: {:ok, []}
+
+  def available_non_crypto_asset_slugs(metric, slugs, opts) do
+    # ClickHouse metrics are keyed by their internal metric name in
+    # `available_metrics`, so translate the public name through the registry.
+    case Map.get(Registry.name_to_metric_map(), metric) do
+      nil ->
+        {:ok, []}
+
+      internal_metric ->
+        available_slugs_for_metric_and_slugs_query(internal_metric, slugs, opts)
+        |> ClickhouseRepo.query_transform(fn [slug] -> slug end)
     end
   end
 
@@ -273,28 +389,24 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
   def available_aggregations(), do: Registry.aggregations_with_nil()
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(metric, selector) do
-    cond do
-      metric in Registry.metrics_mapset_with_data_type(:histogram) ->
-        HistogramMetric.first_datetime(metric, selector)
-
-      true ->
-        first_datetime_query(metric, selector)
-        |> ClickhouseRepo.query_transform(fn [datetime] -> DateTime.from_unix!(datetime) end)
-        |> maybe_unwrap_ok_value()
+  def first_datetime(metric, selector, opts) do
+    if metric in Registry.metrics_mapset_with_data_type(:histogram) do
+      HistogramMetric.first_datetime(metric, selector, opts)
+    else
+      first_datetime_query(metric, selector, opts)
+      |> ClickhouseRepo.query_transform(fn [datetime] -> DateTime.from_unix!(datetime) end)
+      |> maybe_unwrap_ok_value()
     end
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(metric, selector) do
-    cond do
-      metric in Registry.metrics_mapset_with_data_type(:histogram) ->
-        HistogramMetric.last_datetime_computed_at(metric, selector)
-
-      true ->
-        last_datetime_computed_at_query(metric, selector)
-        |> ClickhouseRepo.query_transform(fn [datetime] -> DateTime.from_unix!(datetime) end)
-        |> maybe_unwrap_ok_value()
+  def last_datetime_computed_at(metric, selector, opts) do
+    if metric in Registry.metrics_mapset_with_data_type(:histogram) do
+      HistogramMetric.last_datetime_computed_at(metric, selector, opts)
+    else
+      last_datetime_computed_at_query(metric, selector, opts)
+      |> ClickhouseRepo.query_transform(fn [datetime] -> DateTime.from_unix!(datetime) end)
+      |> maybe_unwrap_ok_value()
     end
   end
 
@@ -307,13 +419,15 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     |> ClickhouseRepo.query_transform(fn [slug] -> slug end)
   end
 
-  defp get_available_slugs(metric) do
-    available_slugs_for_metric_query(metric)
+  defp get_available_slugs(metric, opts) do
+    available_slugs_for_metric_query(metric, opts)
     |> ClickhouseRepo.query_transform(fn [slug] -> slug end)
   end
 
   defp get_aggregated_timeseries_data(metric, slugs, from, to, aggregation, filters, opts)
        when is_list(slugs) and length(slugs) > 1000 do
+    ctx = Sanbase.RequestContext.current()
+
     result =
       Enum.chunk_every(slugs, 1000)
       |> Sanbase.Parallel.map(
@@ -321,7 +435,8 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
         timeout: 55_000,
         max_concurrency: 8,
         ordered: false,
-        on_timeout: :kill_task
+        on_timeout: :kill_task,
+        request_context: ctx
       )
       |> Enum.filter(&match?({:ok, _}, &1))
       |> Enum.map(&elem(&1, 1))
@@ -341,6 +456,13 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     end)
   end
 
+  defp unsupported_selector_error(selector) do
+    Sanbase.Metric.Utils.unsupported_selector_error(
+      selector,
+      "The selector must have at least one of the following fields: slug, address, contractAddress"
+    )
+  end
+
   defp get_filters(metric, opts) do
     # FIXME: Some of the `nft` metrics need additional filter for `owner=opensea`
     # to show correct values. Remove after fixed by bigdata.
@@ -357,5 +479,63 @@ defmodule Sanbase.Clickhouse.MetricAdapter do
     else
       opts
     end
+  end
+
+  # TODO: Remove after introducing a better way to handle metrics with queue implementation
+  defp has_weighted_age_implementation_mapset() do
+    key = :metrics_mapset_with_weighted_age_implementation
+
+    case term_get(key, nil) do
+      nil ->
+        case metrics_mapset_with_weighted_age_implementation() do
+          {:ok, data} ->
+            term_put(key, {data, DateTime.utc_now()})
+
+            data
+
+          _ ->
+            # In case of error, return empty set to avoid breaking the callers
+            # but also don't store anything in persistent term, so it can be attempted to be
+            # be computed again
+            MapSet.new()
+        end
+
+      {data, added_at} ->
+        if DateTime.diff(DateTime.utc_now(), added_at, :minute) > 60 do
+          {:ok, data} = metrics_mapset_with_weighted_age_implementation()
+
+          term_put(
+            key,
+            {data, DateTime.utc_now()}
+          )
+
+          data
+        else
+          data
+        end
+    end
+  end
+
+  # In the test build each async test computes its own set, so a stubbed
+  # ClickHouse answer in one test cannot leak into the others for 60 minutes.
+  # See Sanbase.TestCacheScope (test/support). Other builds use :persistent_term.
+  if Application.compile_env(:sanbase, :env) == :test do
+    defp term_get(key, default), do: Sanbase.TestCacheScope.term_get(key, default)
+    defp term_put(key, value), do: Sanbase.TestCacheScope.term_put(key, value)
+  else
+    @compile {:inline, term_get: 2, term_put: 2}
+    defp term_get(key, default), do: :persistent_term.get(key, default)
+    defp term_put(key, value), do: :persistent_term.put(key, value)
+  end
+
+  defp metrics_mapset_with_weighted_age_implementation() do
+    query_struct = metrics_with_weighted_age_implementation_query()
+
+    ClickhouseRepo.query_transform(query_struct, fn [metric] -> metric end)
+    |> maybe_apply_function(fn list ->
+      list
+      |> Enum.flat_map(&Map.get(Registry.metric_to_names_map(), &1, []))
+      |> MapSet.new()
+    end)
   end
 end

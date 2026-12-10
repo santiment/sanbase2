@@ -73,7 +73,7 @@ defmodule Sanbase.ExternalServices.Etherscan.Scraper do
     %{
       project_info
       | total_supply: total_supply(html) || project_info.total_supply,
-        main_contract_address: project_info.main_contract_address || main_contract_address(html),
+        # Temporarily disable the contract address scraping
         token_decimals: project_info.token_decimals || token_decimals(html),
         website_link: project_info.website_link || website_link(html),
         email: project_info.email || official_link(html, "Email") |> email(),
@@ -129,17 +129,7 @@ defmodule Sanbase.ExternalServices.Etherscan.Scraper do
       match ->
         Floki.text(match)
         |> parse_total_supply()
-        |> Decimal.round()
-        |> Decimal.to_integer()
-    end
-  end
-
-  defp main_contract_address(html) do
-    Floki.find(html, ~s/div:fl-contains('Contract') + div/)
-    |> List.first()
-    |> case do
-      nil -> nil
-      match -> Floki.text(match)
+        |> Sanbase.Math.to_integer()
     end
   end
 
@@ -169,6 +159,7 @@ defmodule Sanbase.ExternalServices.Etherscan.Scraper do
     |> String.split()
     |> Enum.find(fn x -> String.starts_with?(x, "Supply") end)
     |> (fn supply -> String.trim(supply, "Supply:") end).()
-    |> Decimal.new()
+    # Supplies with 18 decimals easily exceed decimal's default 34-digit limit
+    |> Decimal.new(max_digits: :infinity)
   end
 end

@@ -2,7 +2,6 @@ defmodule Sanbase.MetricTest do
   use Sanbase.DataCase
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
 
   alias Sanbase.Metric
@@ -15,27 +14,24 @@ defmodule Sanbase.MetricTest do
     %{datetime: @to, value: 20}
   ]
 
-  setup_all_with_mocks([
-    {Sanbase.Clickhouse.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Clickhouse.Github.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Twitter.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.SocialData.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Price.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.PricePair.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Clickhouse.TopHolders.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.BlockchainAddress.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end},
-    {Sanbase.Contract.MetricAdapter, [:passthrough],
-     timeseries_data: fn _, _, _, _, _, _ -> {:ok, @resp} end}
-  ]) do
-    []
+  # The metric adapters are copied by Mimic (see Sanbase.MimicHelpers), so they
+  # are stubbed per test
+  setup do
+    for module <- [
+          Sanbase.Clickhouse.MetricAdapter,
+          Sanbase.Clickhouse.Github.MetricAdapter,
+          Sanbase.Twitter.MetricAdapter,
+          Sanbase.SocialData.MetricAdapter,
+          Sanbase.Price.MetricAdapter,
+          Sanbase.PricePair.MetricAdapter,
+          Sanbase.Clickhouse.TopHolders.MetricAdapter,
+          Sanbase.BlockchainAddress.MetricAdapter,
+          Sanbase.Contract.MetricAdapter
+        ] do
+      Mimic.stub(module, :timeseries_data, fn _, _, _, _, _, _ -> {:ok, @resp} end)
+    end
+
+    :ok
   end
 
   setup do
@@ -108,6 +104,66 @@ defmodule Sanbase.MetricTest do
       result = Metric.timeseries_data(metric, selector, @from, @to, "1d")
 
       assert result == {:ok, @resp}
+    end
+  end
+
+  describe "data type mismatch" do
+    test "cannot fetch a histogram metric as timeseries", %{project: project} do
+      assert {:error, error} =
+               Metric.timeseries_data("age_distribution", %{slug: project.slug}, @from, @to, "1d")
+
+      assert error =~
+               "The metric 'age_distribution' is a histogram metric, not a timeseries metric. " <>
+                 "Use the histogramData field to fetch it."
+    end
+
+    test "cannot fetch a histogram metric as timeseries per slug", %{project: project} do
+      assert {:error, error} =
+               Metric.timeseries_data_per_slug(
+                 "price_histogram",
+                 %{slug: project.slug},
+                 @from,
+                 @to,
+                 "1d"
+               )
+
+      assert error =~
+               "The metric 'price_histogram' is a histogram metric, not a timeseries metric."
+    end
+
+    test "cannot fetch a histogram metric as aggregated timeseries", %{project: project} do
+      assert {:error, error} =
+               Metric.aggregated_timeseries_data(
+                 "spent_coins_cost",
+                 %{slug: project.slug},
+                 @from,
+                 @to
+               )
+
+      assert error =~
+               "The metric 'spent_coins_cost' is a histogram metric, not a timeseries metric."
+    end
+
+    test "cannot fetch a timeseries metric as histogram", %{project: project} do
+      assert {:error, error} =
+               Metric.histogram_data(
+                 "daily_active_addresses",
+                 %{slug: project.slug},
+                 @from,
+                 @to,
+                 "1d"
+               )
+
+      assert error =~
+               "The metric 'daily_active_addresses' is a timeseries metric, not a histogram metric. " <>
+                 "Use the timeseriesData field to fetch it."
+    end
+  end
+
+  describe "available_non_crypto_asset_slugs/2" do
+    test "unknown metric returns an error even when no non-crypto assets exist" do
+      assert {:error, error} = Metric.available_non_crypto_asset_slugs("unknown_metric_xyz")
+      assert error =~ "The metric 'unknown_metric_xyz' is not supported"
     end
   end
 end

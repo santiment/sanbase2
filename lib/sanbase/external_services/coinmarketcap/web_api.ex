@@ -16,10 +16,11 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
   plug(Sanbase.ExternalServices.RateLimiting.Middleware, name: @rate_limiting_server)
   plug(Sanbase.ExternalServices.ErrorCatcher.Middleware)
   plug(Tesla.Middleware.BaseUrl, "https://web-api.coinmarketcap.com")
-  plug(Tesla.Middleware.Compression)
+  plug(Tesla.Middleware.Compression, max_body_size: 32 * 1024 * 1024)
 
   @source "coinmarketcap"
   @prices_exporter :prices_exporter
+  @max_rate_limit_retries 5
 
   @doc ~s"""
   Return the first datetime for which a given asset (a projct or the whole market)
@@ -39,15 +40,33 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
 
   def first_datetime("TOTAL_MARKET"), do: {:ok, ~U[2013-04-28T18:47:21.000Z]}
 
-  defp get_first_datetime(nil), do: {:error, "Project does not have coinmarketcap integer id"}
+  defp get_first_datetime(id, retries \\ 0)
 
-  defp get_first_datetime(id) do
+  defp get_first_datetime(id, retries) when retries >= @max_rate_limit_retries do
+    error_msg =
+      "[CMC] Max rate limit retries (#{@max_rate_limit_retries}) exceeded " <>
+        "for get_first_datetime, CMC id #{id}"
+
+    Logger.error(error_msg)
+
+    # This should not really happen because we have wait_rate_limit/2.
+    # If we reach here (retries exceeded) then probably there's some issue
+    # with out rate limit waits
+    Sentry.capture_message("CMC scraper max rate limit retries exceeded",
+      level: :error,
+      extra: %{identifier: id, operation: "get_first_datetime", retries: retries}
+    )
+
+    {:error, error_msg}
+  end
+
+  defp get_first_datetime(id, retries) do
     "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail/chart?id=#{id}&range=ALL"
     |> get()
     |> case do
       {:ok, %Tesla.Env{status: 429} = resp} ->
         wait_rate_limit(resp, @rate_limiting_server)
-        get_first_datetime(id)
+        get_first_datetime(id, retries + 1)
 
       {:ok, %Tesla.Env{status: 200, body: body}} ->
         json_decoded_body = body |> Jason.decode!()
@@ -70,9 +89,20 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
             {:error, "Cannot parse the response from coinmarketcap for #{id}"}
         end
 
-      error ->
-        Logger.warning("[CMC] Error fetching first datetime for #{id}. Reason: #{inspect(error)}")
-        {:error, "[CMC] Error fetching first datetime for #{id}"}
+      {:ok, %Tesla.Env{status: status, body: body}} ->
+        error_msg =
+          "[CMC] Error fetching first datetime for id #{id}. " <>
+            "Status: #{status}. Body: #{inspect(body, limit: 500)}"
+
+        Logger.warning(error_msg)
+        {:error, error_msg}
+
+      {:error, error} ->
+        error_msg =
+          "[CMC] Error fetching first datetime for id #{id}. Reason: #{inspect(error)}"
+
+        Logger.warning(error_msg)
+        {:error, error_msg}
     end
   end
 
@@ -125,18 +155,30 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
   # In case there is gap in the data store the end of the interval. This is done
   # because in case of gaps the scraper can get stuck and rescrape the same
   # interval over and over again.
-  defp store_price_points(%Project{slug: slug}, [], {_, to}) do
+  defp store_price_points(%Project{slug: slug}, [], {from, to}) do
+    Logger.warning(
+      "[CMC] No price points returned for #{slug}, " <>
+        "interval [#{DateTime.from_unix!(from)} - #{DateTime.from_unix!(to)}]. " <>
+        "Advancing progress to avoid getting stuck."
+    )
+
     to = max_dt_or_now(to)
     PriceScrapingProgress.store_progress(slug, @source, DateTime.from_unix!(to))
   end
 
-  defp store_price_points("TOTAL_MARKET", [], {_, to}) do
+  defp store_price_points("TOTAL_MARKET", [], {from, to}) do
+    Logger.warning(
+      "[CMC] No price points returned for TOTAL_MARKET, " <>
+        "interval [#{DateTime.from_unix!(from)} - #{DateTime.from_unix!(to)}]. " <>
+        "Advancing progress to avoid getting stuck."
+    )
+
     to = max_dt_or_now(to)
     PriceScrapingProgress.store_progress("TOTAL_MARKET", @source, DateTime.from_unix!(to))
   end
 
   defp store_price_points(%Project{slug: slug} = project, price_points, _) do
-    price_points = PricePoint.sanity_filters(price_points)
+    price_points = PricePoint.sanity_filters(price_points, slug)
     %{datetime: latest_datetime} = Enum.max_by(price_points, &DateTime.to_unix(&1.datetime))
 
     export_prices_to_kafka(project, price_points)
@@ -145,7 +187,7 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
   end
 
   defp store_price_points("TOTAL_MARKET", price_points, _) do
-    price_points = PricePoint.sanity_filters(price_points)
+    price_points = PricePoint.sanity_filters(price_points, "TOTAL_MARKET")
 
     %{datetime: latest_datetime} = Enum.max_by(price_points, &DateTime.to_unix(&1.datetime))
 
@@ -164,9 +206,20 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
     |> Sanbase.KafkaExporter.persist_sync(@prices_exporter)
   end
 
-  def price_stream(identifier, from_datetime, to_datetime) do
-    intervals_stream(from_datetime, to_datetime, days_step: 1)
-    |> Stream.map(&extract_price_points_for_interval(identifier, &1))
+  def price_stream(identifier, %DateTime{} = from_datetime, %DateTime{} = to_datetime) do
+    diff_seconds = DateTime.diff(to_datetime, from_datetime, :second)
+
+    if diff_seconds < 3600 do
+      Logger.info(
+        "[CMC] Skipping price stream for #{identify(identifier)}, " <>
+          "time range too short (#{diff_seconds}s)"
+      )
+
+      []
+    else
+      intervals_stream(from_datetime, to_datetime, days_step: 1)
+      |> Stream.map(&extract_price_points_for_interval(identifier, &1))
+    end
   end
 
   defp json_to_price_points(json, "TOTAL_MARKET", interval) do
@@ -190,14 +243,14 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
             %PricePoint{
               marketcap_usd: marketcap_usd |> Sanbase.Math.to_integer(),
               volume_usd: volume_usd |> Sanbase.Math.to_integer(),
-              datetime: Sanbase.DateTimeUtils.from_iso8601!(datetime_iso8601)
+              datetime: Sanbase.Utils.DateTime.from_iso8601!(datetime_iso8601)
             }
           end
         )
 
       {:ok, result, interval}
     else
-      _ -> {:error, "Error converting JSON for TOTAL_MARKET to price points"}
+      error -> handle_json_conversion_error("TOTAL_MARKET", error)
     end
   end
 
@@ -223,10 +276,10 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
               }
 
             data ->
-              Logger.info("""
-              [#{__MODULE__}] No price points found when getting prices for #{identifier} and interval #{inspect(interval)}.
-              Instead got: #{inspect(data)}
-              """)
+              Logger.warning(
+                "[CMC] No price points found for #{identify(identifier)}, " <>
+                  "interval #{inspect(interval)}. Got: #{inspect(data, limit: 200)}"
+              )
 
               nil
           end
@@ -235,74 +288,145 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
 
       {:ok, result, interval}
     else
-      _ -> {:error, "Error converting JSON for #{identifier} to price points"}
+      error -> handle_json_conversion_error(identifier, error)
     end
   end
 
-  defp extract_price_points_for_interval(
+  defp handle_json_conversion_error(identifier, error) do
+    case error do
+      {:error, %Jason.DecodeError{} = decode_error} ->
+        error_msg =
+          "[CMC] Failed to decode JSON for #{identify(identifier)}: #{Exception.message(decode_error)}"
+
+        Logger.error(error_msg)
+        {:error, error_msg}
+
+      %{"status" => %{"error_code" => code, "error_message" => msg}} ->
+        error_msg =
+          "[CMC] API error for #{identify(identifier)}: code=#{code}, message=#{msg}"
+
+        Logger.error(error_msg)
+        {:error, error_msg}
+
+      other ->
+        error_msg =
+          "[CMC] Unexpected response for #{identify(identifier)}: #{inspect(other, limit: 500)}"
+
+        Logger.error(error_msg)
+        {:error, error_msg}
+    end
+  end
+
+  defp extract_price_points_for_interval(identifier, interval) do
+    do_extract_price_points(identifier, interval, _retries = 0)
+  end
+
+  defp do_extract_price_points(identifier, interval, retries)
+       when retries >= @max_rate_limit_retries do
+    error_msg =
+      "[CMC] Max rate limit retries (#{@max_rate_limit_retries}) exceeded " <>
+        "for #{identify(identifier)}, interval #{inspect(interval)}"
+
+    Logger.error(error_msg)
+
+    Sentry.capture_message("CMC scraper max rate limit retries exceeded",
+      level: :error,
+      extra: %{identifier: identifier, interval: interval, retries: retries}
+    )
+
+    {:error, error_msg}
+  end
+
+  defp do_extract_price_points("TOTAL_MARKET", {from_unix, to_unix}, _retries)
+       when to_unix - from_unix < 3600 do
+    Logger.info(
+      "[CMC] Skipping price points extraction for TOTAL_MARKET, " <>
+        "interval too short (#{to_unix - from_unix}s): " <>
+        "[#{DateTime.from_unix!(from_unix)} - #{DateTime.from_unix!(to_unix)}]"
+    )
+
+    {:ok, [], {from_unix, to_unix}}
+  end
+
+  defp do_extract_price_points(
          "TOTAL_MARKET" = total_market,
-         {from_unix, to_unix} = interval
+         {from_unix, to_unix} = interval,
+         retries
        ) do
     "https://api.coinmarketcap.com/data-api/v3/global-metrics/quotes/historical?format=chart&interval=5m&timeEnd=#{to_unix}&timeStart=#{from_unix}"
     |> get()
     |> case do
       {:ok, %Tesla.Env{status: 429} = resp} ->
         wait_rate_limit(resp, @rate_limiting_server)
-        extract_price_points_for_interval(total_market, interval)
+        do_extract_price_points(total_market, interval, retries + 1)
 
       {:ok, %Tesla.Env{status: 200, body: body}} ->
         json_to_price_points(body, total_market, interval)
 
-      {:ok, %Tesla.Env{status: status}} ->
-        error_msg = "[CMC] Error fetching data for #{total_market}. Status code: #{status}"
+      {:ok, %Tesla.Env{status: status, body: body}} ->
+        error_msg =
+          "[CMC] Error fetching data for TOTAL_MARKET. " <>
+            "Status: #{status}. Body: #{inspect(body, limit: 500)}"
+
         Logger.error(error_msg)
         {:error, error_msg}
 
       {:error, error} ->
-        error_msg = "[CMC] Error fetching data for #{total_market}. Reason: #{inspect(error)}"
+        error_msg =
+          "[CMC] Error fetching data for TOTAL_MARKET. Reason: #{inspect(error)}"
+
         Logger.error(error_msg)
         {:error, error_msg}
     end
   end
 
-  # 26 July 2023: CMC API v1 doesn't work anymore. We need to use v3
-  # Check format here: https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail/chart?id=1807&range=1689724800~1689984000
+  defp do_extract_price_points(id, {from_unix, to_unix}, _retries)
+       when is_integer(id) and to_unix - from_unix < 3600 do
+    Logger.info(
+      "[CMC] Skipping price points extraction for CMC id #{id}, " <>
+        "interval too short (#{to_unix - from_unix}s): " <>
+        "[#{DateTime.from_unix!(from_unix)} - #{DateTime.from_unix!(to_unix)}]"
+    )
 
-  defp extract_price_points_for_interval(id, {from_unix, to_unix} = interval)
+    {:ok, [], {from_unix, to_unix}}
+  end
+
+  defp do_extract_price_points(id, {from_unix, to_unix} = interval, retries)
        when is_integer(id) do
-    Logger.info("""
-      [CMC] Extracting price points for coinmarketcap integer id #{id} and interval [#{DateTime.from_unix!(from_unix)} - #{DateTime.from_unix!(to_unix)}]
-    """)
+    Logger.info(
+      "[CMC] Extracting price points for CMC id #{id}, " <>
+        "interval [#{DateTime.from_unix!(from_unix)} - #{DateTime.from_unix!(to_unix)}]"
+    )
 
     "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail/chart?id=#{id}&range=#{from_unix}~#{to_unix}"
     |> get()
     |> case do
       {:ok, %Tesla.Env{status: 429} = resp} ->
         wait_rate_limit(resp, @rate_limiting_server)
-        extract_price_points_for_interval(id, interval)
+        do_extract_price_points(id, interval, retries + 1)
 
       {:ok, %Tesla.Env{status: 200, body: body}} ->
         json_to_price_points(body, id, interval)
 
-      {:ok, %Tesla.Env{status: status}} ->
-        error_msg = """
-        [CMC] Error fetching data for project with coinmarketcap integer id #{id}. Status code: #{status}
-        """
+      {:ok, %Tesla.Env{status: status, body: body}} ->
+        error_msg =
+          "[CMC] Error fetching data for CMC id #{id}. " <>
+            "Status: #{status}. Body: #{inspect(body, limit: 500)}"
 
         Logger.error(error_msg)
-
         {:error, error_msg}
 
       {:error, error} ->
-        error_msg = """
-        [CMC] Error fetching data for coinmarketcap integer id #{id}. Reason: #{inspect(error)}
-        """
+        error_msg =
+          "[CMC] Error fetching data for CMC id #{id}. Reason: #{inspect(error)}"
 
         Logger.error(error_msg)
-
         {:error, error_msg}
     end
   end
+
+  defp identify(id) when is_integer(id), do: "CMC id #{id}"
+  defp identify(str) when is_binary(str), do: str
 
   # Return a stream of intervals in the from {from_unix, to_unix} for the
   # time between from and two with opts[:days_step] intervals
@@ -315,10 +439,15 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.WebApi do
     to_unix = Enum.min([to_unix, now_unix])
 
     Stream.unfold(from_unix, fn start_unix ->
-      if start_unix <= to_unix do
+      if start_unix < to_unix do
         end_unix = start_unix + 86_400 * days_step
         end_unix = Enum.min([end_unix, now_unix])
-        {{start_unix, end_unix}, end_unix}
+
+        if end_unix - start_unix < 60 do
+          nil
+        else
+          {{start_unix, end_unix}, end_unix}
+        end
       else
         nil
       end

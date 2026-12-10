@@ -17,66 +17,60 @@ defmodule Sanbase.SocialDominanceTest do
       from = ~U[2018-04-16 11:00:00Z]
       to = ~U[2018-04-16 12:00:00Z]
 
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok,
          %HTTPoison.Response{
            body: "{\"data\": {\"2018-04-16T11:00:00Z\": 0.5, \"2018-04-16T12:00:00Z\": 1}}",
            status_code: 200
          }}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result = SocialDominance.social_dominance(%{slug: "santiment"}, from, to, "1h", :telegram)
-
-        assert result ==
-                 {:ok,
-                  [
-                    %{dominance: 0.5, datetime: from},
-                    %{dominance: 1, datetime: to}
-                  ]}
       end)
+
+      result = SocialDominance.social_dominance(%{slug: "santiment"}, from, to, "1h", :telegram)
+
+      assert result ==
+               {:ok,
+                [
+                  %{dominance: 0.5, datetime: from},
+                  %{dominance: 1, datetime: to}
+                ]}
     end
 
     test "response with slug: 404" do
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:ok, %HTTPoison.Response{body: "Some message", status_code: 404}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result = fn ->
-          SocialDominance.social_dominance(
-            %{slug: "santiment"},
-            ~U[2018-04-16 11:00:00Z],
-            ~U[2018-04-16 12:00:00Z],
-            "1h",
-            :telegram
-          )
-        end
-
-        assert capture_log(result) =~
-                 "Error status 404 fetching social dominance for project with slug \"santiment\"}\n"
       end)
+
+      result = fn ->
+        SocialDominance.social_dominance(
+          %{slug: "santiment"},
+          ~U[2018-04-16 11:00:00Z],
+          ~U[2018-04-16 12:00:00Z],
+          "1h",
+          :telegram
+        )
+      end
+
+      assert capture_log(result) =~
+               "Error status 404 fetching social dominance for project with slug \"santiment\"}"
     end
 
     test "response with slug: error" do
-      Sanbase.Mock.prepare_mock2(
-        &HTTPoison.get/3,
+      Mimic.stub(HTTPoison, :get, fn _, _, _ ->
         {:error, %HTTPoison.Error{reason: :econnrefused}}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result = fn ->
-          SocialDominance.social_dominance(
-            %{slug: "santiment"},
-            ~U[2018-04-16 10:00:00Z],
-            ~U[2018-04-16 22:00:00Z],
-            "1h",
-            :telegram
-          )
-        end
-
-        assert capture_log(result) =~
-                 "Cannot fetch social dominance data for project with slug \"santiment\"}: :econnrefused\n"
       end)
+
+      result = fn ->
+        SocialDominance.social_dominance(
+          %{slug: "santiment"},
+          ~U[2018-04-16 10:00:00Z],
+          ~U[2018-04-16 22:00:00Z],
+          "1h",
+          :telegram
+        )
+      end
+
+      assert capture_log(result) =~
+               "Cannot fetch social dominance data for project with slug \"santiment\"}: :econnrefused"
     end
   end
 end

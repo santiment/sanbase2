@@ -35,6 +35,7 @@ defmodule SanbaseWeb.Graphql.Schema do
   # End of custom types
   import_types(Graphql.AggregationTypes)
   import_types(Graphql.AlertsHistoricalActivityTypes)
+  import_types(Graphql.AppNotificationTypes)
   import_types(Graphql.AuthTypes)
   import_types(Graphql.BillingTypes)
   import_types(Graphql.BlockchainAddressType)
@@ -46,23 +47,23 @@ defmodule SanbaseWeb.Graphql.Schema do
   import_types(Graphql.EntityTypes)
   import_types(Graphql.EcosystemTypes)
   import_types(Graphql.ExchangeTypes)
-  import_types(Graphql.FreeFormJsonStorageTypes)
   import_types(Graphql.FileTypes)
   import_types(Graphql.GithubTypes)
   import_types(Graphql.HistoricalBalanceTypes)
+  import_types(Graphql.HyperliquidTypes)
   import_types(Graphql.InsightTypes)
   import_types(Graphql.IntercomTypes)
+  import_types(Graphql.MajorTopicsTypes)
   import_types(Graphql.MarketSegmentTypes)
   import_types(Graphql.MarketTypes)
-  import_types(Graphql.MenuTypes)
+  import_types(Graphql.MetricCatalogTypes)
   import_types(Graphql.MetricTypes)
-  import_types(Graphql.MonitoredTwitterHandleTypes)
   import_types(Graphql.NftTypes)
+  import_types(Graphql.NonCryptoAssetTypes)
   import_types(Graphql.PaginationTypes)
   import_types(Graphql.PriceTypes)
   import_types(Graphql.ProjectTypes)
   import_types(Graphql.QueriesTypes)
-  import_types(Graphql.QuestionnaireTypes)
   import_types(Graphql.ReportTypes)
   import_types(Graphql.Schema.PromoterTypes)
   import_types(Graphql.SheetsTemplateTypes)
@@ -71,11 +72,12 @@ defmodule SanbaseWeb.Graphql.Schema do
   import_types(Graphql.SocialDataTypes)
   import_types(Graphql.TableConfigurationTypes)
   import_types(Graphql.TagTypes)
-  import_types(Graphql.TimelineEventTypes)
+  import_types(Graphql.TelegramTypes)
   import_types(Graphql.TransactionTypes)
   import_types(Graphql.TransferTypes)
   import_types(Graphql.TwitterTypes)
   import_types(Graphql.UserListTypes)
+  import_types(Graphql.UserOnboardingTypes)
   import_types(Graphql.UserSettingsTypes)
   import_types(Graphql.UserTriggerTypes)
   import_types(Graphql.UserTypes)
@@ -83,8 +85,10 @@ defmodule SanbaseWeb.Graphql.Schema do
   import_types(Graphql.WebinarTypes)
   import_types(Graphql.WidgetTypes)
   import_types(Graphql.MetricDisplayOrderTypes)
+  import_types(Graphql.ChangelogTypes)
 
   # Queries and mutations
+  import_types(Graphql.Schema.AppNotificationQueries)
   import_types(Graphql.Schema.AuthQueries)
   import_types(Graphql.Schema.BillingQueries)
   import_types(Graphql.Schema.BlockchainAddressQueries)
@@ -98,22 +102,22 @@ defmodule SanbaseWeb.Graphql.Schema do
   import_types(Graphql.Schema.EntityQueries)
   import_types(Graphql.Schema.ExchangeQueries)
   import_types(Graphql.Schema.FeaturedQueries)
-  import_types(Graphql.Schema.FreeFormJsonStorageQueries)
   import_types(Graphql.Schema.GithubQueries)
   import_types(Graphql.Schema.HistoricalBalanceQueries)
+  import_types(Graphql.Schema.HyperliquidQueries)
   import_types(Graphql.Schema.InsightQueries)
   import_types(Graphql.Schema.IntercomQueries)
   import_types(Graphql.Schema.LandingEmailsQueries)
-  import_types(Graphql.Schema.LinkedUserQueries)
+  import_types(Graphql.Schema.MajorTopicsQueries)
   import_types(Graphql.Schema.MarketQueries)
-  import_types(Graphql.Schema.MenuQueries)
+  import_types(Graphql.Schema.MetricCatalogQueries)
   import_types(Graphql.Schema.MetricQueries)
   import_types(Graphql.Schema.NftQueries)
+  import_types(Graphql.Schema.NonCryptoAssetQueries)
   import_types(Graphql.Schema.PresignedS3UrlQueries)
   import_types(Graphql.Schema.PriceQueries)
   import_types(Graphql.Schema.ProjectQueries)
   import_types(Graphql.Schema.PromoterQueries)
-  import_types(Graphql.Schema.QuestionnaireQueries)
   import_types(Graphql.Schema.ReportQueries)
   import_types(Graphql.Schema.SheetsTemplateQueries)
   import_types(Graphql.Schema.ModerationQueries)
@@ -123,7 +127,6 @@ defmodule SanbaseWeb.Graphql.Schema do
   import_types(Graphql.Schema.SignalQueries)
   import_types(Graphql.Schema.SocialDataQueries)
   import_types(Graphql.Schema.TableConfigurationQueries)
-  import_types(Graphql.Schema.TimelineQueries)
   import_types(Graphql.Schema.UserAffiliateDetailsQueries)
   import_types(Graphql.Schema.UserListQueries)
   import_types(Graphql.Schema.UserQueries)
@@ -131,16 +134,33 @@ defmodule SanbaseWeb.Graphql.Schema do
   import_types(Graphql.Schema.VoteQueries)
   import_types(Graphql.Schema.WebinarQueries)
   import_types(Graphql.Schema.WidgetQueries)
+  import_types(Graphql.Schema.ChangelogQueries)
 
-  def dataloader() do
-    Dataloader.new(timeout: :timer.seconds(20), get_policy: :return_nil_on_error)
+  def dataloader(request_context \\ nil) do
+    # No `timeout:` — Dataloader ignores it and derives the run timeout as
+    # max(source timeouts) + 1s. Set on the sources. See docs/timeouts.md.
+    Dataloader.new(get_policy: :return_nil_on_error)
     |> Dataloader.add_source(SanbaseRepo, SanbaseRepo.data())
-    |> Dataloader.add_source(SanbaseDataloader, SanbaseDataloader.data())
+    |> Dataloader.add_source(SanbaseDataloader, SanbaseDataloader.data(request_context))
   end
 
   def context(ctx) do
-    ctx
-    |> Map.put(:loader, dataloader())
+    request_context =
+      case ctx do
+        %{request_context: %Sanbase.RequestContext{} = rc} -> rc
+        _ -> nil
+      end
+
+    Map.put(ctx, :loader, dataloader(request_context))
+  end
+
+  # Invalid arguments are rejected before they reach a resolver. Basic auth is read-only
+  # and public-data-only: no mutations, no fields scoped to the current user, no internal
+  # basic-auth-only fields. It is prepended last so it runs first.
+  def middleware(middleware, field, object) do
+    middleware
+    |> SanbaseWeb.Graphql.Middlewares.ArgsValidation.maybe_prepend(field, object)
+    |> SanbaseWeb.Graphql.Middlewares.BasicAuthReadOnly.maybe_prepend(field, object)
   end
 
   def plugins do
@@ -151,6 +171,7 @@ defmodule SanbaseWeb.Graphql.Schema do
 
   query do
     import_fields(:alert_queries)
+    import_fields(:app_notification_queries)
     import_fields(:auth_queries)
     import_fields(:billing_queries)
     import_fields(:blockchain_address_queries)
@@ -162,18 +183,19 @@ defmodule SanbaseWeb.Graphql.Schema do
     import_fields(:ecosystem_queries)
     import_fields(:entity_queries)
     import_fields(:exchange_queries)
-    import_fields(:free_form_json_storage_queries)
     import_fields(:featured_item_queries)
     import_fields(:github_queries)
     import_fields(:historical_balance_queries)
+    import_fields(:hyperliquid_queries)
     import_fields(:insight_queries)
     import_fields(:intercom_queries)
-    import_fields(:linked_user_queries)
+    import_fields(:major_topics_queries)
     import_fields(:market_queries)
+    import_fields(:metric_catalog_queries)
     import_fields(:metric_queries)
-    import_fields(:menu_queries)
     import_fields(:monitored_twitter_handle_queries)
     import_fields(:nft_queries)
+    import_fields(:non_crypto_asset_queries)
     import_fields(:presigned_s3_url_queries)
     import_fields(:price_queries)
     import_fields(:project_chart_queries)
@@ -181,48 +203,42 @@ defmodule SanbaseWeb.Graphql.Schema do
     import_fields(:project_queries)
     import_fields(:promoter_queries)
     import_fields(:queries_queries)
-    import_fields(:questionnaire_queries)
     import_fields(:report_queries)
     import_fields(:sheets_template_queries)
     import_fields(:short_url_queries)
     import_fields(:signal_queries)
     import_fields(:social_data_queries)
     import_fields(:table_configuration_queries)
-    import_fields(:timeline_queries)
     import_fields(:user_list_queries)
     import_fields(:user_queries)
     import_fields(:webinar_queries)
     import_fields(:widget_queries)
     import_fields(:metric_display_order_queries)
+    import_fields(:changelog_queries)
   end
 
   mutation do
     import_fields(:alert_mutations)
+    import_fields(:app_notification_mutations)
     import_fields(:auth_mutations)
     import_fields(:billing_mutations)
-    import_fields(:blockchain_address_mutations)
     import_fields(:chat_mutations)
     import_fields(:dashboard_mutations)
     import_fields(:dashboard_queries_interaction_mutations)
     import_fields(:comment_mutations)
     import_fields(:email_mutations)
     import_fields(:entity_mutations)
-    import_fields(:free_form_json_storage_mutations)
     import_fields(:insight_mutations)
     import_fields(:intercom_mutations)
     import_fields(:landing_emails_mutations)
-    import_fields(:linked_user_mutations)
-    import_fields(:menu_mutations)
     import_fields(:moderation_mutations)
     import_fields(:monitored_twitter_handle_mutations)
     import_fields(:project_chart_mutations)
     import_fields(:promoter_mutations)
     import_fields(:queries_mutations)
-    import_fields(:questionnaire_mutations)
     import_fields(:report_mutations)
     import_fields(:short_url_mutations)
     import_fields(:table_configuration_mutations)
-    import_fields(:timeline_mutations)
     import_fields(:user_affiliate_details_mutations)
     import_fields(:user_list_mutations)
     import_fields(:user_mutations)

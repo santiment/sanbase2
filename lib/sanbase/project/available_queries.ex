@@ -4,7 +4,6 @@ defmodule Sanbase.Project.AvailableQueries do
   """
 
   alias Sanbase.Project
-  require SanbaseWeb.Graphql.Schema
 
   @doc ~s"""
   Return a list of all GraphQL query names that have an argument `slug`
@@ -91,7 +90,7 @@ defmodule Sanbase.Project.AvailableQueries do
     end
   end
 
-  @mineable_specific_queries ["exchangeWallets", "allExchanges"]
+  @mineable_specific_queries ["allExchanges"]
   @ethereum_specific_queries ["gasUsed"]
   @bitcoin_specific_queries []
 

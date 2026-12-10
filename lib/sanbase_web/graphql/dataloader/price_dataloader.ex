@@ -5,11 +5,15 @@ defmodule SanbaseWeb.Graphql.PriceDataloader do
 
   @max_concurrency 30
 
-  def data() do
-    Dataloader.KV.new(&query/2)
-  end
-
-  def query(:volume_change_24h, args) do
+  @doc """
+  `Dataloader.KV` batch callback for price-related fields
+  (`:volume_change_24h`, `{:price, slug}`, `:last_price_usd`). The
+  request `ctx` is threaded into the parallel fan-outs so
+  `activity_traces_hidden` masking applies in the spawned workers.
+  Returns a map keyed by the batch's entries.
+  """
+  @spec query(atom() | {:price, String.t()}, term(), Sanbase.RequestContext.t() | nil) :: map()
+  def query(:volume_change_24h, args, ctx) do
     slugs = args |> Enum.map(& &1.slug)
 
     now = Timex.now()
@@ -18,18 +22,23 @@ defmodule SanbaseWeb.Graphql.PriceDataloader do
 
     slugs
     |> Enum.chunk_every(100)
-    |> Sanbase.Parallel.flat_map(
-      fn
-        [_ | _] = chunk -> do_volume_change(chunk, now, day_ago, two_days_ago)
-        [] -> []
-      end,
+    |> Sanbase.Parallel.map_or_error(&do_volume_change(&1, now, day_ago, two_days_ago),
       max_concurrency: 8,
-      ordered: false
+      timeout: Sanbase.Parallel.dataloader_timeout(),
+      ordered: false,
+      request_context: ctx
     )
-    |> Map.new()
+    |> case do
+      {:ok, lists} ->
+        lists |> Enum.concat() |> Map.new()
+
+      {:error, error} ->
+        Logger.warning("PriceDataloader :volume_change_24h failed. Reason: #{inspect(error)}")
+        Map.new(slugs, &{&1, {:error, error}})
+    end
   end
 
-  def query({:price, slug}, ids) do
+  def query({:price, slug}, ids, ctx) do
     ids
     |> Enum.uniq()
     |> Sanbase.Parallel.map(
@@ -37,27 +46,32 @@ defmodule SanbaseWeb.Graphql.PriceDataloader do
         {id, fetch_price(slug, id)}
       end,
       max_concurrency: @max_concurrency,
-      ordered: false
+      ordered: false,
+      request_context: ctx
     )
     |> Map.new()
   end
 
-  def query(:last_price_usd, slugs) do
+  def query(:last_price_usd, slugs, _ctx) do
     now = Timex.now()
     yesterday = Timex.shift(Timex.now(), days: -1)
     slugs = Enum.to_list(slugs)
 
     # Returns result like: {:ok, %{"bitcoin" => 31886.7990282547, "santiment" => 0.07190104}}
-    {:ok, result} =
-      Sanbase.Metric.aggregated_timeseries_data(
-        "price_usd",
-        %{slug: slugs},
-        yesterday,
-        now,
-        aggregation: :last
-      )
+    case Sanbase.Metric.aggregated_timeseries_data(
+           "price_usd",
+           %{slug: slugs},
+           yesterday,
+           now,
+           aggregation: :last
+         ) do
+      {:ok, result} ->
+        result
 
-    result
+      # Per-key error; Dataloader.get turns it into nil
+      {:error, error} ->
+        Map.new(slugs, &{&1, {:error, error}})
+    end
   end
 
   # Helper functions
@@ -77,10 +91,7 @@ defmodule SanbaseWeb.Graphql.PriceDataloader do
              earliest_dt,
              middle_dt
            ) do
-      calculate_volume_percent_change(volumes_previous_24h_map, volumes_last_24h_map)
-    else
-      _ ->
-        []
+      {:ok, calculate_volume_percent_change(volumes_previous_24h_map, volumes_last_24h_map)}
     end
   end
 

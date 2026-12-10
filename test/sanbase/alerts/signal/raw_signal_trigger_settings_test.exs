@@ -8,16 +8,6 @@ defmodule Sanbase.Alert.RawSignalTriggerSettingsTest do
   alias Sanbase.Alert.Evaluator
   alias Sanbase.Alert.Trigger.RawSignalTriggerSettings
 
-  setup_all_with_mocks([
-    {
-      Sanbase.Timeline.TimelineEvent,
-      [:passthrough],
-      maybe_create_event_async: fn user_trigger_tuple, _, _ -> user_trigger_tuple end
-    }
-  ]) do
-    []
-  end
-
   describe "signal trigger settings" do
     setup do
       # Clean children on exit, otherwise DB calls from async tasks can be attempted
@@ -47,15 +37,14 @@ defmodule Sanbase.Alert.RawSignalTriggerSettingsTest do
 
       {:ok, trigger} = create_user_trigger(user, settings)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Signal.raw_data/4, raw_data_result)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        [triggered] =
-          RawSignalTriggerSettings.type()
-          |> UserTrigger.get_active_triggers_by_type()
-          |> Evaluator.run()
+      Mimic.stub(Sanbase.Signal, :raw_data, fn _, _, _, _ -> raw_data_result end)
 
-        assert triggered.id == trigger.id
-      end)
+      [triggered] =
+        RawSignalTriggerSettings.type()
+        |> UserTrigger.get_active_triggers_by_type()
+        |> Evaluator.run()
+
+      assert triggered.id == trigger.id
     end
 
     test "when there is no signal for target, don't fire an alert", context do
@@ -73,15 +62,14 @@ defmodule Sanbase.Alert.RawSignalTriggerSettingsTest do
 
       {:ok, _trigger} = create_user_trigger(user, settings)
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.Signal.raw_data/4, raw_data_result)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        triggered =
-          RawSignalTriggerSettings.type()
-          |> UserTrigger.get_active_triggers_by_type()
-          |> Evaluator.run()
+      Mimic.stub(Sanbase.Signal, :raw_data, fn _, _, _, _ -> raw_data_result end)
 
-        assert triggered == []
-      end)
+      triggered =
+        RawSignalTriggerSettings.type()
+        |> UserTrigger.get_active_triggers_by_type()
+        |> Evaluator.run()
+
+      assert triggered == []
     end
   end
 

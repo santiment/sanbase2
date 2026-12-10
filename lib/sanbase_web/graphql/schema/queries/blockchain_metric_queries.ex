@@ -10,20 +10,6 @@ defmodule SanbaseWeb.Graphql.Schema.BlockchainMetricQueries do
   alias SanbaseWeb.Graphql.Middlewares.AccessControl
 
   object :blockchain_metric_queries do
-    @desc "Returns what percent of token supply is on exchanges"
-    field :percent_of_token_supply_on_exchanges, list_of(:percent_of_token_supply_on_exchanges) do
-      meta(access: :restricted)
-
-      arg(:slug, non_null(:string))
-      arg(:from, non_null(:datetime))
-      arg(:to, non_null(:datetime))
-      arg(:interval, :interval, default_value: "1d")
-
-      complexity(&Complexity.from_to_interval/3)
-      middleware(AccessControl)
-      cache_resolve(&ClickhouseResolver.percent_of_token_supply_on_exchanges/3)
-    end
-
     @desc """
     Returns used Gas by a blockchain.
     When you send tokens, interact with a contract or do anything else on the blockchain,
@@ -73,25 +59,6 @@ defmodule SanbaseWeb.Graphql.Schema.BlockchainMetricQueries do
     end
 
     @desc """
-    Returns the first `number_of_holders` current top holders for ETH or ERC20 token.
-
-    Arguments description:
-    * slug - a string uniquely identifying a project
-    * page and page_size - choose what top holders to return, sorted in descending order by value
-    """
-    field :realtime_top_holders, list_of(:top_holders) do
-      meta(access: :restricted)
-
-      arg(:slug, non_null(:string))
-
-      arg(:page, non_null(:integer), default_value: 1)
-      arg(:page_size, non_null(:integer), default_value: 20)
-
-      middleware(AccessControl)
-      cache_resolve(&ClickhouseResolver.realtime_top_holders/3)
-    end
-
-    @desc """
     Returns the top holders' percent of total supply - in exchanges, outside exchanges and combined.
 
     Arguments description:
@@ -124,6 +91,20 @@ defmodule SanbaseWeb.Graphql.Schema.BlockchainMetricQueries do
       arg(:slug, :string)
 
       cache_resolve(&ExchangeResolver.get_label_based_metric_owners/3)
+    end
+
+    @desc ~s"""
+    Returns available labels for a given label-based metric.
+    Optionally filter by slug and/or owner. If owner is omitted, all possible labels are returned.
+    """
+    field :get_label_based_metric_labels, list_of(:string) do
+      meta(access: :free)
+
+      arg(:metric, non_null(:string))
+      arg(:slug, :string)
+      arg(:owner, :string)
+
+      cache_resolve(&ExchangeResolver.get_label_based_metric_labels/3)
     end
 
     @desc "List all exchanges"

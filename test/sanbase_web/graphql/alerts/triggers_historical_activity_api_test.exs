@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.TriggersHistoricalActivityApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -13,7 +13,7 @@ defmodule SanbaseWeb.Graphql.TriggersHistoricalActivityApiTest do
 
   test "alerts historical activity from sanclan user", %{conn: conn} do
     san_clan_user = insert(:user)
-    role_san_family = insert(:role_san_family)
+    role_san_family = role(:san_family)
     insert(:user_role, user: san_clan_user, role: role_san_family)
 
     trigger_settings = default_trigger_settings_string_keys()

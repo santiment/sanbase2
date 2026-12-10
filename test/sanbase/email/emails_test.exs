@@ -2,13 +2,12 @@ defmodule Sanbase.EmailsTest do
   use SanbaseWeb.ConnCase
   use Oban.Testing, repo: Sanbase.Repo
 
-  import Mock
   import Mox
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
   import Sanbase.Email.Template
 
-  import Sanbase.DateTimeUtils, only: [days_after: 1]
+  import Sanbase.Utils.DateTime, only: [days_after: 1]
 
   alias Sanbase.Billing.Subscription
   alias Sanbase.StripeApi
@@ -17,23 +16,35 @@ defmodule Sanbase.EmailsTest do
   setup :set_mox_from_context
   setup :verify_on_exit!
 
-  setup_with_mocks([
-    {StripeApi, [:passthrough],
-     [
-       create_customer_with_card: fn _, _ ->
-         StripeApiTestResponse.create_or_update_customer_resp()
-       end
-     ]},
-    {StripeApi, [:passthrough],
-     [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]},
-    {StripeApi, [:passthrough],
-     [
-       fetch_stripe_customer: fn _ ->
-         {:ok, %{default_source: nil, invoice_settings: %{default_payment_method: "123"}}}
-       end
-     ]},
-    {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
-  ]) do
+  setup_all do
+    subscriber = Sanbase.EventBus.BillingEventSubscriber
+    Sanbase.EventBus.subscribe_subscriber(subscriber)
+
+    on_exit(fn ->
+      Sanbase.EventBus.drain_topics(subscriber.topics(), 10_000)
+      Sanbase.EventBus.unsubscribe_subscriber(subscriber)
+    end)
+  end
+
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough],
+       [
+         create_customer_with_card: fn _, _ ->
+           StripeApiTestResponse.create_or_update_customer_resp()
+         end
+       ]},
+      {StripeApi, [:passthrough],
+       [create_subscription: fn _ -> StripeApiTestResponse.create_subscription_resp() end]},
+      {StripeApi, [:passthrough],
+       [
+         fetch_stripe_customer: fn _ ->
+           {:ok, %{default_source: nil, invoice_settings: %{default_payment_method: "123"}}}
+         end
+       ]},
+      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, :email_sent} end]}
+    ])
+
     not_registered_user = insert(:user_registration_not_finished, email: "example@santiment.net")
 
     user = insert(:user)
@@ -45,8 +56,6 @@ defmodule Sanbase.EmailsTest do
 
   describe "schedule emails" do
     test "on Sanbase PRO trial started", context do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
-
       Subscription.create(%{
         stripe_id: "123",
         user_id: context.user.id,
@@ -82,7 +91,6 @@ defmodule Sanbase.EmailsTest do
     end
 
     test "on Sanbase PRO subscription started", context do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
       query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
 
       execute_mutation(context.conn, query)
@@ -102,7 +110,6 @@ defmodule Sanbase.EmailsTest do
     end
 
     test "on API PRO subscription started", context do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
       query = subscribe_mutation(context.plans.plan_pro.id)
 
       execute_mutation(context.conn, query)
@@ -121,7 +128,11 @@ defmodule Sanbase.EmailsTest do
                  "template" => trial_started_template()
                })
 
-      assert_called(Sanbase.TemplateMailer.send(context.user.email, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.TemplateMailer, :send, [
+               context.user.email,
+               :_,
+               :_
+             ])
     end
 
     test "send trial end", context do
@@ -133,7 +144,11 @@ defmodule Sanbase.EmailsTest do
                  "template" => end_of_trial_template()
                })
 
-      assert_called(Sanbase.TemplateMailer.send(context.user.email, :_, :_))
+      assert Sanbase.MimicHelpers.called?(Sanbase.TemplateMailer, :send, [
+               context.user.email,
+               :_,
+               :_
+             ])
     end
 
     test "do not send trial started", context do
@@ -143,7 +158,11 @@ defmodule Sanbase.EmailsTest do
                  "template" => trial_started_template()
                })
 
-      refute called(Sanbase.TemplateMailer.send(context.user.email, :_, :_))
+      refute Sanbase.MimicHelpers.called?(Sanbase.TemplateMailer, :send, [
+               context.user.email,
+               :_,
+               :_
+             ])
     end
 
     test "do not send trial end when scheduled for cancellation", context do
@@ -159,7 +178,11 @@ defmodule Sanbase.EmailsTest do
                  "template" => end_of_trial_template()
                })
 
-      refute called(Sanbase.TemplateMailer.send(context.user.email, :_, :_))
+      refute Sanbase.MimicHelpers.called?(Sanbase.TemplateMailer, :send, [
+               context.user.email,
+               :_,
+               :_
+             ])
     end
   end
 

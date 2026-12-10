@@ -1,4 +1,8 @@
 defmodule Sanbase.Accounts.User.UniswapStaking do
+  defmodule UpdateError do
+    defexception [:message]
+  end
+
   use Ecto.Schema
   import Ecto.Changeset
 
@@ -7,6 +11,7 @@ defmodule Sanbase.Accounts.User.UniswapStaking do
   alias Sanbase.Repo
   alias Sanbase.Accounts.{User, EthAccount}
   alias Sanbase.SmartContracts.UniswapPair
+  alias Sanbase.Utils.Config
 
   schema "user_uniswap_staking" do
     field(:san_staked, :float)
@@ -32,6 +37,18 @@ defmodule Sanbase.Accounts.User.UniswapStaking do
   @doc """
   Fetch all users with conncted wallets, fetch their total staked
   SAN tokens and update.
+
+  Transient RPC failures are retried a couple of times. If fetching the
+  staked tokens still fails, the update is aborted and the currently
+  stored records are left untouched.
+
+  ## Examples
+
+      iex> UniswapStaking.update_all_uniswap_san_staked_users()
+      {:ok, {2, nil}}
+
+      iex> UniswapStaking.update_all_uniswap_san_staked_users()
+      {:error, %Finch.TransportError{reason: :nxdomain}}
   """
   @spec update_all_uniswap_san_staked_users() ::
           {:ok, {integer(), nil | [term()]}} | {:error, any()}
@@ -40,22 +57,52 @@ defmodule Sanbase.Accounts.User.UniswapStaking do
     naive_now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
     users = User.fetch_all_users_with_eth_account()
-    users_staked_map = fetch_uniswap_san_staked(users)
 
-    users_san_staked =
-      users
-      |> Enum.map(fn user ->
-        san_staked = user_san_staked_amount(user, users_staked_map)
+    case fetch_uniswap_san_staked_with_retries(users, retry_delays_ms()) do
+      {:ok, users_staked_map} ->
+        users_san_staked =
+          users
+          |> Enum.map(fn user ->
+            san_staked = user_san_staked_amount(user, users_staked_map)
 
-        %{
-          user_id: user.id,
-          san_staked: san_staked,
-          inserted_at: naive_now,
-          updated_at: naive_now
-        }
-      end)
-      |> Enum.filter(&(&1.san_staked > 0.0))
+            %{
+              user_id: user.id,
+              san_staked: san_staked,
+              inserted_at: naive_now,
+              updated_at: naive_now
+            }
+          end)
+          |> Enum.filter(&(&1.san_staked > 0.0))
 
+        store_uniswap_san_staked_users(users_san_staked)
+
+      {:error, reason} ->
+        Logger.error(
+          "Finished update_all_uniswap_san_staked_users error, could not fetch staked balances: #{inspect(reason)}"
+        )
+
+        report_update_error(reason)
+
+        {:error, reason}
+    end
+  end
+
+  # The Logger.error alone does not reach Sentry, as capturing of log
+  # messages is not enabled. Raise and rescue a dedicated exception so
+  # Sentry gets a real exception event with a stacktrace and a broken
+  # RPC node does not degrade the staking updates silently.
+  defp report_update_error(reason) do
+    raise UpdateError,
+      message: "Failed to fetch Uniswap SAN staked balances, update aborted: #{inspect(reason)}"
+  rescue
+    e ->
+      Sentry.capture_exception(e,
+        stacktrace: __STACKTRACE__,
+        extra: %{reason: inspect(reason)}
+      )
+  end
+
+  defp store_uniswap_san_staked_users(users_san_staked) do
     Repo.transaction(fn ->
       Repo.delete_all(__MODULE__)
 
@@ -95,13 +142,52 @@ defmodule Sanbase.Accounts.User.UniswapStaking do
   end
 
   # Helpers
+
+  # The Cloudflare-fronted RPC node occasionally returns a 502 HTML page
+  defp retry_delays_ms(), do: Config.module_get(__MODULE__, :retry_delays_ms, [1_000, 5_000])
+
+  defp fetch_uniswap_san_staked_with_retries(users, []), do: fetch_uniswap_san_staked(users)
+
+  defp fetch_uniswap_san_staked_with_retries(users, [delay_ms | rest]) do
+    with {:error, reason} = error <- fetch_uniswap_san_staked(users) do
+      if transient_error?(reason) do
+        Logger.warning(
+          "Transient error fetching Uniswap SAN staked balances, retrying in #{delay_ms}ms: " <>
+            inspect(reason)
+        )
+
+        Process.sleep(delay_ms)
+        fetch_uniswap_san_staked_with_retries(users, rest)
+      else
+        error
+      end
+    end
+  end
+
+  # Transport errors and non-JSON bodies (e.g. a 5xx HTML error page) are transient
+  defp transient_error?(%Mint.TransportError{}), do: true
+  defp transient_error?(%Mint.HTTPError{}), do: true
+  defp transient_error?(%Finch.Error{}), do: true
+  defp transient_error?(%Finch.TransportError{}), do: true
+  defp transient_error?({:invalid_json, _}), do: true
+  defp transient_error?(_), do: false
+
   defp fetch_uniswap_san_staked(users) when is_list(users) do
+    # An invalid stored address would crash the batch call for every user
     addresses =
       Enum.flat_map(users, fn user -> Enum.map(user.eth_accounts, fn acc -> acc.address end) end)
+      |> Enum.filter(&Sanbase.SmartContracts.Utils.valid_address?/1)
 
     UniswapPair.all_pair_contracts()
-    |> Enum.map(&EthAccount.san_staked_addresses(addresses, &1))
-    |> Enum.reduce(%{}, &Map.merge(&1, &2, fn _k, v1, v2 -> v1 + v2 end))
+    |> Enum.reduce_while({:ok, %{}}, fn contract, {:ok, acc} ->
+      case EthAccount.san_staked_addresses(addresses, contract) do
+        {:ok, staked_map} ->
+          {:cont, {:ok, Map.merge(acc, staked_map, fn _k, v1, v2 -> v1 + v2 end)}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
   end
 
   defp calc_uniswap_san_staked_user(user) do

@@ -1,25 +1,22 @@
 defmodule Sanbase.Cryptocompare.Price.HistoricalScheduler do
   @moduledoc ~s"""
-  Scrape the prices from Cryptocompare websocket API
-  https://min-api.cryptocompare.com/documentation/websockets
+  Schedule historical OHLCV price data scraping jobs from Cryptocompare.
 
-  Use the cryptocompare API to fetch prices aggregated across many exchanges
-  in near-realtime. For every base/quote asset pairs fetch:
-    - price
-    - volume 24h (sliding window) - in number of tokens and in the quote asset currency
-    - top tier exchanges volume 24h (sliding window) - in number of tokens and
-      in the quote asset currency
+  Manages scheduling of Oban jobs that fetch minute-level OHLCV price data
+  for base/quote asset pairs via the Cryptocompare CCCAGG API.
+  Jobs are deduplicated using a combination of Oban uniqueness constraints
+  and querying existing job dates.
   """
 
   use GenServer
 
-  import Sanbase.DateTimeUtils, only: [generate_dates_inclusive: 2]
+  import Sanbase.Utils.DateTime, only: [generate_dates_inclusive: 2]
 
   require Logger
   alias Sanbase.Utils.Config
 
   @oban_conf_name :oban_scrapers
-  @unique_peroid 60 * 86_400
+  @unique_peroid 7 * 86_400
   @oban_queue :cryptocompare_historical_jobs_queue
 
   def start_link(opts \\ []) do
@@ -70,11 +67,6 @@ defmodule Sanbase.Cryptocompare.Price.HistoricalScheduler do
   def get_pair_dates(base_asset, quote_asset, from, to) do
     query = """
     SELECT args->>'date', inserted_at FROM oban_jobs
-    WHERE args->>'base_asset' = $1 AND args->>'quote_asset' = $2 AND queue = $3
-
-    UNION ALL
-
-    SELECT args->>'date', inserted_at FROM finished_oban_jobs
     WHERE args->>'base_asset' = $1 AND args->>'quote_asset' = $2 AND queue = $3
     """
 

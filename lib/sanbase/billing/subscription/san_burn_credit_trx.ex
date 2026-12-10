@@ -87,7 +87,8 @@ defmodule Sanbase.Billing.Subscription.SanBurnCreditTransaction do
     credit_amount = round(burn_trx.san_amount * san_price * @san_burn_coeff)
 
     with {:ok, user} <- fetch_user_by_address(burn_trx.address),
-         {:ok, _} <- add_credit_to_stripe(user, credit_amount, burn_trx) do
+         {:stripe, _user, {:ok, _}} <-
+           {:stripe, user, add_credit_to_stripe(user, credit_amount, burn_trx)} do
       params =
         %{
           user_id: user.id,
@@ -96,10 +97,50 @@ defmodule Sanbase.Billing.Subscription.SanBurnCreditTransaction do
         }
         |> Map.merge(burn_trx)
 
-      create(params)
+      case create_after_credit(params, burn_trx, user) do
+        {:ok, _} = result ->
+          result
+
+        {:error, changeset} = error ->
+          # The credit is already in Stripe. Without the row the next run sees the
+          # transaction as new and credits it again.
+          Logger.error("Save burn transaction error: #{inspect(error)}")
+
+          report_failure("db_insert_failed", burn_trx, user,
+            errors: inspect(Sanbase.Utils.ErrorHandling.changeset_errors(changeset))
+          )
+
+          error
+      end
     else
-      error -> Logger.error("Save burn transaction error: #{inspect(error)}")
+      {:stripe, user, error} ->
+        Logger.error("Save burn transaction error: #{inspect(error)}")
+        report_failure("stripe_credit_failed", burn_trx, user, error: inspect(error))
+
+      # Burns from addresses with no Sanbase user are expected
+      error ->
+        Logger.error("Save burn transaction error: #{inspect(error)}")
     end
+  end
+
+  # The credit is already in Stripe here, so a raise is reported like a returned error
+  defp create_after_credit(params, burn_trx, user) do
+    create(params)
+  rescue
+    e ->
+      report_failure("db_insert_failed", burn_trx, user, error: Exception.message(e))
+      reraise e, __STACKTRACE__
+  end
+
+  defp report_failure(stage, burn_trx, user, extra) do
+    Sentry.capture_message("SAN burn credit not saved: #{stage}",
+      level: :error,
+      fingerprint: ["san_burn_credit_failed", stage],
+      tags: %{trx_hash: burn_trx.trx_hash},
+      extra: Map.new(extra) |> Map.put(:user_id, user && user.id)
+    )
+
+    :ok
   end
 
   def fetch_san_pice(datetime) do

@@ -1,11 +1,9 @@
 defmodule SanbaseWeb.MetricRegistryFormLive do
   use SanbaseWeb, :live_view
 
-  import SanbaseWeb.CoreComponents
-
   alias Sanbase.Metric.Registry
   alias Sanbase.Metric.Registry.Permissions
-  alias SanbaseWeb.AvailableMetricsComponents
+  alias SanbaseWeb.AdminSharedComponents
 
   @impl true
   def mount(params, _session, socket) do
@@ -79,21 +77,21 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
   def render(assigns) do
     ~H"""
     <div class="flex flex-col justify-center w-7/8">
-      <div class="text-gray-800 text-2xl">
+      <div class="text-2xl">
         <div :if={@live_action == :edit and not @is_updating_change_request}>
-          Edit <span class="text-blue-700">{@metric_registry.metric}</span>
+          Edit <span class="text-primary">{@metric_registry.metric}</span>
         </div>
 
         <div :if={@live_action == :edit and @is_updating_change_request}>
           Edit Change Request #{@update_change_request_id} for metric
-          <span class="text-blue-700">{@metric_registry.metric}</span>
+          <span class="text-primary">{@metric_registry.metric}</span>
         </div>
         <div
           :if={
             @live_action == :new and @is_duplicate_creation == false and
               not @is_updating_change_request
           }
-          class="text-blue-700"
+          class="text-primary"
         >
           Creating a new metric
         </div>
@@ -102,7 +100,7 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
           :if={
             @live_action == :new and @is_duplicate_creation == true and @is_updating_change_request
           }
-          class="text-blue-700"
+          class="text-primary"
         >
           Duplicating the metric {@metric_registry.metric}
         </div>
@@ -112,25 +110,26 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
         </div>
       </div>
 
-      <SanbaseWeb.MetricRegistryComponents.user_details
+      <AdminSharedComponents.user_details
         current_user={@current_user}
         current_user_role_names={@current_user_role_names}
+        trim_role_prefix="Metric Registry "
       />
       <div class="my-4">
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           text="Back to Metric Registry"
           href={~p"/admin/metric_registry"}
           icon="hero-home"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={@live_action == :edit}
           text="See Metric"
           href={~p"/admin/metric_registry/show/#{@metric_registry}"}
           icon="hero-arrow-right-circle"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={Permissions.can?(:edit, roles: @current_user_role_names) and @live_action == :edit}
           text="Duplicate Metric"
           href={
@@ -138,103 +137,171 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
           }
           icon="hero-document-duplicate"
         />
+
+        <AdminSharedComponents.nav_button
+          :if={Permissions.can?(:edit, roles: @current_user_role_names) and @live_action == :edit}
+          text="Assign to Category/Group"
+          href={
+            ~p"/admin/metric_registry/categorization/mappings/new?#{%{metric_registry_id: @metric_registry.id}}"
+          }
+          icon="hero-tag"
+        />
       </div>
       <div>
-        <span :if={@email}>Submit channges as: <span class="font-bold">{@email}</span></span>
+        <span :if={@email}>Submit changes as: <span class="font-bold">{@email}</span></span>
       </div>
       <.simple_form id="metric_registry_form" for={@form} phx-change="validate" phx-submit="save">
-        <.input type="text" id="input-metric" field={@form[:metric]} label="Metric" />
-        <.input
-          type="text"
-          id="input-internal-metric"
-          field={@form[:internal_metric]}
-          label="Internal Metric"
-        />
-        <.input
-          type="text"
-          id="input-human-readable-name"
-          field={@form[:human_readable_name]}
-          label="Human Readable Name"
-        />
-        <.aliases_input form={@form} />
-        <.tables_input form={@form} />
-        <.min_plan_input form={@form} />
-        <.input
-          type="select"
-          id="input-access"
-          field={@form[:access]}
-          label="Access"
-          options={["free", "restricted"]}
-        />
-        <.input type="text" id="input-min-interval" field={@form[:min_interval]} label="Min Interval" />
-        <.input
-          type="select"
-          id="input-default-aggregation"
-          field={@form[:default_aggregation]}
-          label="Default Aggregation"
-          options={Registry.aggregations()}
-        />
+        <div class="bg-base-100 rounded-lg shadow-sm border border-base-300 p-6 mb-6">
+          <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+            <.icon name="hero-identification" class="w-5 h-5 mr-2 text-primary" /> Basic Information
+          </h3>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <.input type="text" id="input-metric" field={@form[:metric]} label="Metric" />
+            <.input
+              type="text"
+              id="input-internal-metric"
+              field={@form[:internal_metric]}
+              label="Internal Metric"
+            />
+          </div>
+          <.input
+            type="text"
+            id="input-human-readable-name"
+            field={@form[:human_readable_name]}
+            label="Human Readable Name"
+          />
+        </div>
 
-        <.input
-          type="select"
-          id="input-has-incomplete-data"
-          field={@form[:has_incomplete_data]}
-          label="Has Incomplete Data"
-          options={[true, false]}
-        />
-        <.input
-          type="select"
-          id="input-exposed-environments"
-          field={@form[:exposed_environments]}
-          label="Exposed on Environments"
-          options={["all", "none", "stage", "prod"]}
-        />
+        <div class="bg-base-100 rounded-lg shadow-sm border border-base-300 p-6 mb-6">
+          <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+            <.icon name="hero-tag" class="w-5 h-5 mr-2 text-primary" /> References
+          </h3>
+          <.aliases_input form={@form} />
+          <.tables_input form={@form} />
+          <.docs_input form={@form} />
+        </div>
 
-        <.input
-          type="select"
-          id="input-data-type"
-          field={@form[:data_type]}
-          label="Data Type"
-          options={["timeseries", "histogram", "table"]}
-        />
-        <.docs_input form={@form} />
-        <.selectors_input form={@form} />
-        <.required_selectors_input form={@form} />
+        <div class="bg-base-100 rounded-lg shadow-sm border border-base-300 p-6 mb-6">
+          <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+            <.icon name="hero-cog-6-tooth" class="w-5 h-5 mr-2 text-primary" /> Configuration
+          </h3>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <.input
+              type="select"
+              id="input-access"
+              field={@form[:access]}
+              label="Access"
+              options={["free", "restricted"]}
+            />
+            <.input
+              type="select"
+              id="input-data-type"
+              field={@form[:data_type]}
+              label="Data Type"
+              options={["timeseries", "histogram", "table"]}
+            />
+            <.input
+              type="text"
+              id="input-min-interval"
+              field={@form[:min_interval]}
+              label="Min Interval"
+            />
+            <.input
+              type="select"
+              id="input-default-aggregation"
+              field={@form[:default_aggregation]}
+              label="Default Aggregation"
+              options={Registry.aggregations()}
+            />
+            <.input
+              type="select"
+              id="input-status"
+              field={@form[:status]}
+              label="Status"
+              options={Registry.allowed_statuses()}
+            />
+            <.input
+              type="select"
+              id="input-exposed-environments"
+              field={@form[:exposed_environments]}
+              label="Exposed on Environments"
+              options={["all", "none", "stage", "prod"]}
+            />
+            <.input
+              type="select"
+              id="input-version-scope"
+              field={@form[:version_scope]}
+              label="Version Scope"
+              options={Sanbase.Metric.VersionAlias.scopes()}
+            />
+          </div>
+        </div>
 
-        <.input
-          type="select"
-          id="input-is-hidden"
-          field={@form[:is_hidden]}
-          label="Is Hidden"
-          options={[true, false]}
-        />
-        <.input
-          type="select"
-          id="input-is-timebound"
-          field={@form[:is_timebound]}
-          label="Is Timebound"
-          options={[true, false]}
-        />
-        <.input
-          type="select"
-          id="input-status"
-          field={@form[:status]}
-          label="Status"
-          options={Registry.allowed_statuses()}
-        />
-        <.input
-          type="textarea"
-          id="input-parameters"
-          field={@form[:parameters]}
-          value={Jason.encode!(@metric_registry.parameters)}
-          label="Parameters"
-        />
+        <div class="bg-base-100 rounded-lg shadow-sm border border-base-300 p-6 mb-6">
+          <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+            <.icon name="hero-currency-dollar" class="w-5 h-5 mr-2 text-primary" /> Access Plans
+          </h3>
+          <.min_plan_input form={@form} />
+        </div>
+
+        <div class="bg-base-100 rounded-lg shadow-sm border border-base-300 p-6 mb-6">
+          <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+            <.icon name="hero-adjustments-horizontal" class="w-5 h-5 mr-2 text-primary" />
+            Advanced Settings
+          </h3>
+          <.selectors_input form={@form} />
+          <.required_selectors_input form={@form} />
+          <.input
+            type="textarea"
+            id="input-parameters"
+            field={@form[:parameters]}
+            value={Jason.encode!(@metric_registry.parameters)}
+            label="Parameters"
+          />
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+            <.input
+              type="select"
+              id="input-has-incomplete-data"
+              field={@form[:has_incomplete_data]}
+              label="Has Incomplete Data"
+              options={[true, false]}
+            />
+            <.input
+              type="select"
+              id="input-is-timebound"
+              field={@form[:is_timebound]}
+              label="Is Timebound"
+              options={[true, false]}
+            />
+            <.input
+              type="select"
+              id="input-can-mutate"
+              field={@form[:can_mutate]}
+              label="Can Mutate"
+              options={[true, false]}
+            />
+            <.input
+              type="select"
+              id="input-is-hidden"
+              field={@form[:is_hidden]}
+              label="Is Hidden"
+              options={[true, false]}
+            />
+            <.input
+              type="text"
+              id="input-stabilization-period"
+              field={@form[:stabilization_period]}
+              label="Stabilization Period"
+            />
+          </div>
+        </div>
 
         <.deprecation_input form={@form} />
-        <div class="border border-gray-200 rounded-lg px-3 py-6 flex-row space-y-5">
-          <span class="text-sm font-semibold leading-6 text-zinc-800">
-            Extra Change Request details
-          </span>
+        <div class="bg-info/10 rounded-lg shadow-sm border-2 border-info/30 p-6">
+          <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+            <.icon name="hero-document-text" class="w-5 h-5 mr-2 text-primary" />
+            Change Request Details
+          </h3>
 
           <.input
             type="textarea"
@@ -243,7 +310,9 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
             label="Notes"
             placeholder="Explanation why the changes are submitted"
           />
-          <.button phx-disable-with="Submitting...">Submit Change Request</.button>
+          <.button class="mt-4 w-full md:w-auto" phx-disable-with="Submitting...">
+            <.icon name="hero-paper-airplane" class="w-4 h-4 mr-2 inline" /> Submit Change Request
+          </.button>
         </div>
         <.error :for={{field, [reason]} <- @save_errors}>
           {to_string(field) <> ": " <> inspect(reason)}
@@ -257,7 +326,10 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
     assigns = assign(assigns, disabled: assigns.form[:is_deprecated].value in [false, "false"])
 
     ~H"""
-    <div class="border border-gray-200 rounded-lg px-3 py-6">
+    <div class="bg-base-100 rounded-lg shadow-sm border border-base-300 p-6 mb-6">
+      <h3 class="text-lg font-semibold text-base-content mb-4 flex items-center">
+        <.icon name="hero-exclamation-triangle" class="w-5 h-5 mr-2 text-warning" /> Deprecation
+      </h3>
       <.input
         type="select"
         id="input-is-deprecated"
@@ -265,7 +337,13 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
         field={@form[:is_deprecated]}
         options={[true, false]}
       />
-      <div class={["rounded-b-lg px-3 py-6", if(@disabled, do: "bg-gray-100")]}>
+      <div class={[
+        "rounded-box p-4 mt-4 border",
+        if(@disabled,
+          do: "bg-base-200 border-base-300",
+          else: "bg-warning/10 border-warning/30"
+        )
+      ]}>
         <.input
           type="datetime-local"
           id="input-hard-deprecate-after"
@@ -292,21 +370,23 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
 
   def min_plan_input(assigns) do
     ~H"""
-    <.input
-      type="select"
-      id="input-sanbase-min-plan"
-      field={@form[:sanbase_min_plan]}
-      label="Sanbase Min Plan"
-      options={["free", "pro", "max"]}
-    />
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <.input
+        type="select"
+        id="input-sanbase-min-plan"
+        field={@form[:sanbase_min_plan]}
+        label="Sanbase Min Plan"
+        options={["free", "pro", "max"]}
+      />
 
-    <.input
-      type="select"
-      id="input-sanapi-min-plan"
-      field={@form[:sanapi_min_plan]}
-      label="Sanapi Min Plan"
-      options={["free", "pro", "max"]}
-    />
+      <.input
+        type="select"
+        id="input-sanapi-min-plan"
+        field={@form[:sanapi_min_plan]}
+        label="Sanapi Min Plan"
+        options={["free", "pro", "max"]}
+      />
+    </div>
     """
   end
 
@@ -317,12 +397,12 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
     ~H"""
     <button
       type="button"
-      class="mt-2.5 mr-2 bg-white border border-gray-300 hover:bg-gray-50  rounded-xl text-sm px-3 py-2.5 inline-flex items-center"
+      class="mt-2.5 mr-2 bg-error/10 border border-error/30 hover:bg-error/20 hover:border-error/40 rounded-lg text-sm px-3 py-2.5 inline-flex items-center transition-colors"
       name={@name}
       value={@ef.index}
       phx-click={JS.dispatch("change")}
     >
-      <.icon name="hero-x-mark" class="w-4 h-4 text-red-700" />
+      <.icon name="hero-x-mark" class="w-4 h-4 text-error" />
     </button>
     """
   end
@@ -337,11 +417,9 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
         name={@name}
         value="new"
         phx-click={JS.dispatch("change")}
-        class="mt-4 mr-2 bg-white border border-gray-300 hover:bg-gray-50 hover:text-gray-700 text-gray-600 font-semibold rounded-xl text-sm px-5 py-2.5 inline-flex items-center "
+        class="btn btn-sm btn-soft btn-primary"
       >
-        <.icon name="hero-plus-circle" class="w-4 h-4 text-gray-500 mr-2" />
-        <!-- Update icon to 'plus' for 'Add' -->
-      Add
+        <.icon name="hero-plus-circle" class="size-4" /> Add
       </button>
     </div>
     """
@@ -358,13 +436,13 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
 
   def embeds_input(assigns) do
     ~H"""
-    <div class="border border-gray-200 rounded-lg px-3 py-6">
-      <span class="text-sm font-semibold leading-6 text-zinc-800">
-        {Inflex.camelize(@plural)}
+    <div class="bg-base-200 rounded-box px-4 py-4 mb-4 border border-base-300">
+      <span class="text-sm font-semibold leading-6 text-base-content block mb-3">
+        {Sanbase.Utils.Inflect.camelize(@plural)}
       </span>
       <.inputs_for :let={ef} field={@form[@form_field]}>
         <input type="hidden" name={"registry[#{@sort_param}][]"} value={ef.index} />
-        <div class="flex flex-grow min-w-0 items-start">
+        <div class="flex flex-grow min-w-0 items-start mb-2">
           <.inputs_for_drop_button ef={ef} name={"registry[#{@drop_param}][]"} />
           <.input
             type="text"
@@ -623,7 +701,6 @@ defmodule SanbaseWeb.MetricRegistryFormLive do
 
           {:error, changeset} ->
             errors = Sanbase.Utils.ErrorHandling.changeset_errors(changeset)
-            require(IEx).pry
 
             {:noreply,
              socket

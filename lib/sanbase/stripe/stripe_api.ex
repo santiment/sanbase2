@@ -34,6 +34,79 @@ defmodule Sanbase.StripeApi do
     })
   end
 
+  @doc ~s"""
+  The amount a Stripe Plan actually charges, in cents.
+
+  Used to confirm that a local `plans` row and the Stripe Plan it points at agree on
+  price before treating a price change as already done - the local amount alone cannot
+  tell a completed switch from a row that was seeded at the new figure.
+  """
+  @spec plan_amount(String.t()) :: {:ok, non_neg_integer() | nil} | {:error, term()}
+  def plan_amount(stripe_plan_id) when is_binary(stripe_plan_id) do
+    case Stripe.Plan.retrieve(stripe_plan_id) do
+      {:ok, %{amount: amount}} -> {:ok, amount}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  @doc ~s"""
+  Create a Stripe Product for a bundle catalog SKU (package or API-call add-on).
+
+  Metadata `sanbase_sku` lets `find_bundle_product/1` reuse the product on re-sync.
+  """
+  @spec create_bundle_product(String.t(), map()) ::
+          {:ok, Stripe.Product.t()} | {:error, Stripe.Error.t()} | {:error, term()}
+  def create_bundle_product(name, metadata \\ %{}) when is_binary(name) and is_map(metadata) do
+    Stripe.Product.create(%{name: name, type: "service", metadata: metadata})
+  end
+
+  @doc ~s"""
+  Find an existing Stripe Product for a bundle SKU via metadata search.
+  Returns `{:ok, nil}` when none exists yet.
+  """
+  @spec find_bundle_product(String.t()) ::
+          {:ok, Stripe.Product.t() | nil} | {:error, Stripe.Error.t()} | {:error, term()}
+  def find_bundle_product(sku) when is_binary(sku) do
+    query = "metadata['sanbase_sku']:'#{sku}'"
+
+    case Stripe.Product.search(%{query: query, limit: 1}) do
+      {:ok, %{data: [product | _]}} -> {:ok, product}
+      {:ok, %{data: []}} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc ~s"""
+  Create a recurring Stripe Price under a bundle Product.
+
+  Expects `%{nickname, currency, unit_amount, interval, product}` and optional
+  `:metadata`. Currency should be lowercase (`"usd"`).
+  """
+  @spec create_bundle_price(map()) ::
+          {:ok, Stripe.Price.t()} | {:error, Stripe.Error.t()} | {:error, term()}
+  def create_bundle_price(
+        %{
+          nickname: nickname,
+          currency: currency,
+          unit_amount: unit_amount,
+          interval: interval,
+          product: product
+        } = attrs
+      )
+      when is_binary(nickname) and is_binary(currency) and is_integer(unit_amount) and
+             interval in ["month", "year"] and is_binary(product) do
+    params = %{
+      nickname: nickname,
+      currency: currency,
+      unit_amount: unit_amount,
+      recurring: %{interval: interval},
+      product: product,
+      metadata: Map.get(attrs, :metadata, %{})
+    }
+
+    Stripe.Price.create(params)
+  end
+
   @spec create_customer_with_card(%User{}, nil | String.t()) ::
           {:ok, Stripe.Customer.t()} | {:error, Stripe.Error.t()}
   def create_customer_with_card(%User{} = user, nil) do
@@ -106,18 +179,13 @@ defmodule Sanbase.StripeApi do
   end
 
   def attach_payment_method_to_customer(user, payment_method_id) do
-    # Step 1: Attach payment method to the customer
-    {:ok, user} = Billing.create_or_update_stripe_customer(user)
-
-    {:ok, pm} =
-      Stripe.PaymentMethod.attach(payment_method_id, %{customer: user.stripe_customer_id})
-
-    # Step 2: Set this payment method as default for the customer
-    update_params = %{
-      invoice_settings: %{default_payment_method: pm.id}
-    }
-
-    with {:ok, _} <- update_customer(user.stripe_customer_id, update_params) do
+    with {:ok, user} <- Billing.create_or_update_stripe_customer(user),
+         {:ok, pm} <-
+           Stripe.PaymentMethod.attach(payment_method_id, %{customer: user.stripe_customer_id}),
+         {:ok, _} <-
+           update_customer(user.stripe_customer_id, %{
+             invoice_settings: %{default_payment_method: pm.id}
+           }) do
       remove_duplicate_payment_methods(pm.id, user.stripe_customer_id)
 
       {:ok, user}
@@ -186,8 +254,17 @@ defmodule Sanbase.StripeApi do
     |> update_subscription(%{cancel_at_period_end: true})
   end
 
-  def cancel_subscription_immediately(stripe_id) do
-    Stripe.Subscription.cancel(stripe_id)
+  def cancel_subscription_immediately(stripe_id, params \\ %{})
+
+  def cancel_subscription_immediately(stripe_id, params) when is_map(params) do
+    Stripe.Subscription.cancel(stripe_id, params)
+  end
+
+  @doc ~s"""
+  Cancel a Stripe subscription immediately and prorate unused time.
+  """
+  def cancel_subscription_with_proration(stripe_id) when is_binary(stripe_id) do
+    cancel_subscription_immediately(stripe_id, %{prorate: true})
   end
 
   def retrieve_subscription(stripe_id) do
@@ -198,9 +275,41 @@ defmodule Sanbase.StripeApi do
     Stripe.Subscription.list(params, kw_list)
   end
 
+  @doc ~s"""
+  Create a multi-item Stripe subscription using Price API ids (`price_…`).
+  """
+  @spec create_bundle_subscription(map()) ::
+          {:ok, Stripe.Subscription.t()} | {:error, Stripe.Error.t()} | {:error, term()}
+  def create_bundle_subscription(%{customer: customer, items: items} = params)
+      when is_binary(customer) and is_list(items) and items != [] do
+    Stripe.Subscription.create(params, expand: ["latest_invoice.payment_intent"])
+  end
+
+  @doc ~s"""
+  Add a Price-based item to an existing Stripe subscription with proration.
+  """
+  def create_subscription_item(subscription_stripe_id, price_id, opts \\ [])
+      when is_binary(subscription_stripe_id) and is_binary(price_id) do
+    params = %{
+      subscription: subscription_stripe_id,
+      price: price_id,
+      quantity: Keyword.get(opts, :quantity, 1),
+      proration_behavior: Keyword.get(opts, :proration_behavior, "create_prorations")
+    }
+
+    Stripe.SubscriptionItem.create(params)
+  end
+
+  def delete_subscription_item(stripe_item_id, opts \\ []) when is_binary(stripe_item_id) do
+    params = %{
+      proration_behavior: Keyword.get(opts, :proration_behavior, "create_prorations")
+    }
+
+    Stripe.SubscriptionItem.delete(stripe_item_id, params)
+  end
+
   def upgrade_downgrade(db_subscription, plan) do
     with {:ok, params} <- get_upgrade_downgrade_subscription_params(db_subscription, plan),
-         # Remove coupon for free basic API subscription
          {:ok, params} <- maybe_remove_coupon(params, db_subscription, plan),
          {:ok, stripe_subscription} <- update_subscription(db_subscription.stripe_id, params) do
       {:ok, stripe_subscription}
@@ -208,9 +317,16 @@ defmodule Sanbase.StripeApi do
   end
 
   def get_upgrade_downgrade_subscription_params(db_subscription, plan) do
-    with {:ok, item_id} <- get_subscription_first_item_id(db_subscription.stripe_id) do
-      params = %{items: [%{id: item_id, plan: plan.stripe_id}]}
-      {:ok, params}
+    db_subscription = Sanbase.Repo.preload(db_subscription, :plan)
+
+    if match?(%Plan{name: name} when is_binary(name), db_subscription.plan) and
+         Plan.type(db_subscription.plan.name) == :bundle do
+      {:error, "Bundle subscriptions cannot use upgrade/downgrade; use bundle item mutations"}
+    else
+      with {:ok, item_id} <- get_subscription_first_item_id(db_subscription.stripe_id) do
+        params = %{items: [%{id: item_id, plan: plan.stripe_id}]}
+        {:ok, params}
+      end
     end
   end
 
@@ -243,8 +359,20 @@ defmodule Sanbase.StripeApi do
     Stripe.Invoice.list(params, kw_list)
   end
 
+  def list_invoice_line_items(invoice_id, params \\ %{}) do
+    Stripe.LineItem.list(invoice_id, params)
+  end
+
+  def retrieve_invoice(invoice_id) when is_binary(invoice_id) do
+    Stripe.Invoice.retrieve(invoice_id)
+  end
+
   def list_charges(params, kw_list \\ []) do
     Stripe.Charge.list(params, kw_list)
+  end
+
+  def list_customer_balance_transactions(customer_id, params \\ %{}) do
+    Stripe.CustomerBalanceTransaction.list(customer_id, params)
   end
 
   def add_credit(customer_id, amount, trx_id) do

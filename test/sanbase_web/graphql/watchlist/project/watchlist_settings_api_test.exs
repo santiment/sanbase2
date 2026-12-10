@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.WatchlistSettingsApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.TestHelpers
 
@@ -33,6 +33,23 @@ defmodule SanbaseWeb.Graphql.WatchlistSettingsApiTest do
 
     settings = get_watchlist_settings(conn2, watchlist_id)
     assert settings == nil
+  end
+
+  test "cannot update settings of another user's private watchlist", %{
+    conn: conn,
+    conn2: conn2
+  } do
+    %{"id" => watchlist_id} = create_watchlist(conn, title: rand_str(), is_public: false)
+
+    result =
+      update_watchlist_settings(conn2, watchlist_id,
+        page_size: 50,
+        time_window: "60d",
+        table_columns: %{}
+      )
+
+    assert %{"errors" => [%{"message" => message}]} = result
+    assert message == "Cannot update settings for this watchlist"
   end
 
   test "validate page size", %{conn: conn} do

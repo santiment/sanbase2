@@ -8,12 +8,32 @@ defmodule Sanbase.AvailableSlugs do
   """
   @behaviour Sanbase.AvailableSlugs.Behaviour
 
-  # There are 2 special cases that are not a project slug but refer to big groups
+  # There are special cases that are not a project slug but refer to big groups
   # of projects and there is marketcap and volume data for them
-  @group_of_slugs ["TOTAL_MARKET", "TOTAL_ERC20"]
-  @non_project_slugs ~w(s-and-p-500 gold crude-oil dxy gbtc ibit fbtc arkb btco bitb hodl m2-money)
+  # TOTAL_MARKET comes from cmc, total_market is our own creation, they are different
+  @group_of_slugs [
+    "TOTAL_MARKET",
+    "total_market",
+    "total_market_2",
+    "total_market_3",
+    "crypto_market",
+    "TOTAL_ERC20"
+  ]
 
-  def non_project_slugs(), do: @non_project_slugs
+  # Predate the `non_crypto_assets` table. New non-crypto assets go there, not here.
+  @legacy_non_project_slugs ~w(s-and-p-500 gold silver crude-oil dxy gbtc ibit fbtc arkb btco bitb hodl m2-money)
+
+  @doc ~s"""
+  Slugs that do not refer to a single project but to a group of projects,
+  like `total_market` or `crypto_market`.
+  """
+  def group_slugs(), do: @group_of_slugs
+
+  def non_project_slugs() do
+    (@legacy_non_project_slugs ++ Sanbase.NonCryptoAsset.slugs(include_hidden: true))
+    |> Enum.uniq()
+  end
+
   @ets_table :available_projects_slugs_ets_table
   use GenServer
 
@@ -24,16 +44,31 @@ defmodule Sanbase.AvailableSlugs do
         Process.sleep(200 * round(:math.pow(2, 5 - retries)))
         valid_slug?(slug, retries - 1)
       else
-        # Fallback to static lists if table still isn't available after retries
-        slug in @non_project_slugs or slug in @group_of_slugs
+        # Fallback to the static lists if table still isn't available after retries
+        static_slug?(slug)
       end
     else
       case :ets.lookup(@ets_table, slug) do
-        [] -> slug in @non_project_slugs or slug in @group_of_slugs
+        [] -> static_slug?(slug)
         _ -> true
       end
     end
   end
+
+  @doc ~s"""
+  Check if the slug is a non-crypto asset - stock, commodity, index, ETF, etc.
+  """
+  def non_crypto_asset_slug?(slug) do
+    if :ets.whereis(@ets_table) == :undefined do
+      # No table - the test env, where the GenServer is not started, or a call
+      # racing the first fill. Everywhere else this is a single ETS lookup.
+      slug in @legacy_non_project_slugs or Sanbase.NonCryptoAsset.id_by_slug(slug) != nil
+    else
+      match?([{_slug, :non_crypto_asset}], :ets.lookup(@ets_table, slug))
+    end
+  end
+
+  defp static_slug?(slug), do: slug in @group_of_slugs or slug in @legacy_non_project_slugs
 
   ### Internals
 
@@ -64,18 +99,22 @@ defmodule Sanbase.AvailableSlugs do
   defp refill_slugs(state) do
     %{ets_table: ets_table} = state
 
-    slugs =
-      @non_project_slugs ++
-        @group_of_slugs ++
-        Sanbase.Project.List.projects_slugs(include_hidden: true)
+    # The kind is stored next to the slug so that a caller interested only in the
+    # non-crypto assets does a single ETS lookup, too.
+    entries =
+      tag(@group_of_slugs, :group_of_slugs) ++
+        tag(non_project_slugs(), :non_crypto_asset) ++
+        tag(project_slugs(), :project)
 
-    ets_slugs = :ets.tab2list(ets_table) |> Enum.map(&elem(&1, 0))
-    slugs_to_remove = ets_slugs -- slugs
-    slugs_to_add = slugs -- ets_slugs
+    ets_entries = :ets.tab2list(ets_table)
 
-    slugs_to_remove |> Enum.each(fn slug -> :ets.delete(ets_table, slug) end)
-    slugs_to_add |> Enum.each(fn slug -> :ets.insert(ets_table, {slug, true}) end)
+    (ets_entries -- entries) |> Enum.each(fn {slug, _kind} -> :ets.delete(ets_table, slug) end)
+    (entries -- ets_entries) |> Enum.each(fn entry -> :ets.insert(ets_table, entry) end)
 
     state
   end
+
+  defp tag(slugs, kind), do: Enum.map(slugs, &{&1, kind})
+
+  defp project_slugs(), do: Sanbase.Project.List.projects_slugs(include_hidden: true)
 end

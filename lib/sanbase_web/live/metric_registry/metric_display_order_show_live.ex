@@ -1,9 +1,8 @@
 defmodule SanbaseWeb.MetricDisplayOrderShowLive do
   use SanbaseWeb, :live_view
 
-  import SanbaseWeb.CoreComponents
   alias Sanbase.Metric.UIMetadata.DisplayOrder
-  alias SanbaseWeb.AvailableMetricsComponents
+  alias SanbaseWeb.AdminSharedComponents
 
   @impl true
   def mount(%{"metric_id" => metric_id}, _session, socket) do
@@ -28,7 +27,7 @@ defmodule SanbaseWeb.MetricDisplayOrderShowLive do
   def render(assigns) do
     ~H"""
     <div class="flex flex-col justify-center w-full">
-      <h1 class="text-blue-700 text-2xl mb-4">
+      <h1 class="text-primary text-2xl mb-4">
         Metric Display Order Details | {@display_order.metric}
       </h1>
 
@@ -43,13 +42,13 @@ defmodule SanbaseWeb.MetricDisplayOrderShowLive do
   def action_buttons(assigns) do
     ~H"""
     <div class="my-4">
-      <AvailableMetricsComponents.available_metrics_button
+      <AdminSharedComponents.nav_button
         text="Back to Display Order"
         href={~p"/admin/metric_registry/display_order"}
         icon="hero-arrow-uturn-left"
       />
 
-      <AvailableMetricsComponents.available_metrics_button
+      <AdminSharedComponents.nav_button
         text="Edit Metric"
         href={~p"/admin/metric_registry/display_order/edit/#{@display_order.id}"}
         icon="hero-pencil-square"
@@ -89,6 +88,7 @@ defmodule SanbaseWeb.MetricDisplayOrderShowLive do
     rows = [
       %{key: "Metric", value: assigns.display_order.metric},
       %{key: "Label", value: assigns.display_order.ui_human_readable_name || ""},
+      %{key: "Short Label", value: assigns.display_order.short_label || ""},
       %{key: "UI Key", value: assigns.display_order.ui_key || ""},
       %{key: "Category", value: category_name},
       %{key: "Group", value: group_name},
@@ -99,7 +99,11 @@ defmodule SanbaseWeb.MetricDisplayOrderShowLive do
       %{key: "Chart Style", value: assigns.display_order.chart_style || "line"},
       %{key: "Unit", value: assigns.display_order.unit || ""},
       %{key: "Description", value: assigns.display_order.description || ""},
-      %{key: "Args", value: inspect(assigns.display_order.args || %{})}
+      %{key: "Args", value: inspect(assigns.display_order.args || %{})},
+      %{
+        key: "Status",
+        value: AdminSharedComponents.status_text(assigns.display_order.status)
+      }
     ]
 
     assigns = assign(assigns, :rows, rows)

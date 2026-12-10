@@ -33,6 +33,9 @@ defmodule Sanbase.Twitter.MetricAdapter do
   def has_incomplete_data?(_), do: false
 
   @impl Sanbase.Metric.Behaviour
+  def version_scope(_metric), do: "social"
+
+  @impl Sanbase.Metric.Behaviour
   def complexity_weight(_), do: @default_complexity_weight
 
   @impl Sanbase.Metric.Behaviour
@@ -51,6 +54,10 @@ defmodule Sanbase.Twitter.MetricAdapter do
       nil -> {:error, "Project with slug #{slug} does not exist"}
       error -> error
     end
+  end
+
+  def timeseries_data(_metric, selector, _from, _to, _interval, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -82,19 +89,27 @@ defmodule Sanbase.Twitter.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime("twitter_followers", %{slug: slug}) do
+  def first_datetime("twitter_followers", %{slug: slug}, _opts) do
     with %Project{} = project <- Project.by_slug(slug),
          {:ok, twitter_name} <- Project.twitter_handle(project) do
       Sanbase.Twitter.first_datetime(twitter_name)
     end
   end
 
+  def first_datetime(_metric, selector, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at("twitter_followers", %{slug: slug}) do
+  def last_datetime_computed_at("twitter_followers", %{slug: slug}, _opts) do
     with %Project{} = project <- Project.by_slug(slug),
          {:ok, twitter_name} <- Project.twitter_handle(project) do
       Sanbase.Twitter.last_datetime(twitter_name)
     end
+  end
+
+  def last_datetime_computed_at(_metric, selector, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -105,6 +120,8 @@ defmodule Sanbase.Twitter.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "6h",
+       stabilization_period: "24h",
+       can_mutate: false,
        default_aggregation: :last,
        available_aggregations: @aggregations,
        available_selectors: [:slug],
@@ -115,7 +132,8 @@ defmodule Sanbase.Twitter.MetricAdapter do
        is_deprecated: false,
        hard_deprecate_after: nil,
        docs: [],
-       is_label_fqn_metric: false
+       is_label_fqn_metric: false,
+       status: "released"
      }}
   end
 
@@ -142,13 +160,13 @@ defmodule Sanbase.Twitter.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{address: _address}), do: []
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{contract_address: contract_address}) do
-    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address)
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address, opts)
   end
 
-  def available_metrics(%{slug: slug}) do
+  def available_metrics(%{slug: slug}, _opts) do
     with %Project{} = project <- Project.by_slug(slug) do
       case Project.twitter_handle(project) do
         {:ok, _} -> {:ok, @metrics}
@@ -173,7 +191,7 @@ defmodule Sanbase.Twitter.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) when metric in @metrics do
+  def available_slugs(metric, _opts) when metric in @metrics do
     available_slugs()
   end
 
@@ -191,4 +209,11 @@ defmodule Sanbase.Twitter.MetricAdapter do
 
   @impl Sanbase.Metric.Behaviour
   def min_plan_map(), do: @min_plan_map
+
+  defp unsupported_selector_error(selector) do
+    Sanbase.Metric.Utils.unsupported_selector_error(
+      selector,
+      "The selector must have the following field: slug"
+    )
+  end
 end

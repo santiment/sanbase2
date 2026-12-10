@@ -1,6 +1,6 @@
 defmodule SanbaseWeb.Graphql.Resolvers.ClickhouseResolver do
   import Absinthe.Resolution.Helpers, only: [on_load: 2]
-  import Sanbase.DateTimeUtils, only: [round_datetime: 1]
+  import Sanbase.Utils.DateTime, only: [round_datetime: 1]
   import Sanbase.Utils.ErrorHandling, only: [handle_graphql_error: 3]
 
   alias Sanbase.Project
@@ -9,18 +9,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.ClickhouseResolver do
 
   alias Sanbase.Clickhouse.TopHolders
 
-  require Logger
-
   alias SanbaseWeb.Graphql.Resolvers.MetricResolver
-
-  def realtime_top_holders(_root, %{slug: slug, page: page, page_size: page_size}, _resolution) do
-    opts = [page: page, page_size: page_size]
-
-    case TopHolders.realtime_top_holders(slug, opts) do
-      {:ok, top_holders} -> {:ok, top_holders}
-      {:error, error} -> {:error, handle_graphql_error("Realtime Top Holders", slug, error)}
-    end
-  end
 
   def top_holders(
         _root,
@@ -62,7 +51,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.ClickhouseResolver do
     MetricResolver.timeseries_data(
       root,
       args,
-      Map.put(resolution, :source, %{metric: "total_gas_used"})
+      Map.put(resolution, :source, %{metric: "total_gas_used", version: "1.0"})
     )
     |> Sanbase.Utils.Transform.rename_map_keys(old_key: :value, new_key: :gas_used)
   end
@@ -115,19 +104,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.ClickhouseResolver do
           _ -> {:ok, nil}
         end
     end
-  end
-
-  def percent_of_token_supply_on_exchanges(
-        root,
-        %{slug: _, from: _, to: _, interval: _} = args,
-        resolution
-      ) do
-    MetricResolver.timeseries_data(
-      root,
-      args,
-      Map.put(resolution, :source, %{metric: "percent_of_total_supply_on_exchanges"})
-    )
-    |> Sanbase.Utils.Transform.rename_map_keys(old_key: :value, new_key: :percent_on_exchanges)
   end
 
   def eth_fees_distribution(_root, %{from: from, to: to, limit: limit}, _res) do

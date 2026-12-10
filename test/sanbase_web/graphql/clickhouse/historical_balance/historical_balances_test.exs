@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.TestHelpers
   import SanbaseWeb.Graphql.TestHelpers
@@ -9,15 +9,18 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
   @moduletag :historical_balance
 
   setup do
-    project_without_contract = insert(:project, %{slug: "someid1", contract_addresses: []})
+    project_without_contract =
+      insert(:project, %{slug: unique_str("someid1"), contract_addresses: []})
 
     project_with_contract =
       insert(:random_erc20_project, %{
         contract_addresses: [build(:contract_address)],
-        slug: "someid2",
+        slug: unique_str("someid2"),
         token_decimals: 18
       })
 
+    # Must be "ethereum": HistoricalBalance special-cases that slug. The test's
+    # other slugs are unique, so the one fixed key cannot deadlock with another test.
     insert(:random_erc20_project, %{slug: "ethereum", ticker: "ETH"})
 
     [
@@ -57,7 +60,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
       [dt4 |> DateTime.to_unix(), 1800, 1]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       from = dt1
       to = dt4
@@ -104,7 +107,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
       [dt10, 0, 0]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       selector = %{infrastructure: "ETH", slug: "ethereum"}
 
@@ -149,7 +152,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
       [dt3, 1400, 1]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       from = ~U[2017-05-13T00:00:00Z]
       to = ~U[2017-05-18T00:00:00Z]
@@ -174,7 +177,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
   test "historical balances when query returns error", context do
     error = "Something went wrong"
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, error})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, error})
     |> Sanbase.Mock.run_with_mocks(fn ->
       selector = %{infrastructure: "ETH", slug: "ethereum"}
 
@@ -206,7 +209,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
   end
 
   test "historical balances when query returns no rows", context do
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: []}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: []}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       selector = %{infrastructure: "ETH", slug: "ethereum"}
 
@@ -246,7 +249,7 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
       [dt10, 0, 0]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       selector = %{infrastructure: "ETH", slug: context.project_with_contract.slug}
 
@@ -309,13 +312,14 @@ defmodule SanbaseWeb.Graphql.Clickhouse.HistoricalBalancesTest do
                  "Can't fetch Historical Balances for selector #{inspect(selector)}"
       end)
 
-    assert log =~ "Can't find contract address or infrastructure of project with slug: someid1"
+    assert log =~
+             "Can't find contract address or infrastructure of project with slug: #{context.project_without_contract.slug}"
   end
 
   test "historical balances when clickhouse returns error", context do
     error = "Something bad happened"
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:error, error})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:error, error})
     |> Sanbase.Mock.run_with_mocks(fn ->
       selector = %{infrastructure: "ETH", slug: context.project_with_contract.slug}
 

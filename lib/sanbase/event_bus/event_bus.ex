@@ -42,7 +42,9 @@ defmodule Sanbase.EventBus do
     :invalid_events,
     :user_events,
     :watchlist_events,
-    :metric_registry_events
+    :metric_registry_events,
+    :metric_tag_events,
+    :vote_events
   ]
 
   @subscribers [
@@ -50,14 +52,44 @@ defmodule Sanbase.EventBus do
     __MODULE__.UserEventsSubscriber,
     __MODULE__.BillingEventSubscriber,
     __MODULE__.MetricRegistrySubscriber,
-    __MODULE__.NotificationsSubscriber
+    __MODULE__.NotificationsSubscriber,
+    __MODULE__.AppNotificationsSubscriber
   ]
+
+  @extra_subscribers Application.compile_env(
+                       :sanbase,
+                       [Sanbase.EventBus, :extra_subscribers],
+                       []
+                     )
+
+  @disabled_subscribers Application.compile_env(
+                          :sanbase,
+                          [Sanbase.EventBus, :disabled_subscribers],
+                          []
+                        )
+
+  # Add the extra to the main @subscribers so they can be started at launch.
+  # All subscribers are started at launch, but the disabled ones are not
+  # registered
+  @subscribers @subscribers ++ @extra_subscribers
+
+  @register_at_start_subscribers @subscribers -- @disabled_subscribers
 
   def children(), do: @subscribers
 
+  def subscribe_subscriber(subscriber) do
+    EventBus.subscribe({subscriber, subscriber.topics()})
+  end
+
+  def unsubscribe_subscriber(subscriber) do
+    EventBus.unsubscribe(subscriber)
+  end
+
   def init() do
     for topic <- @topics, do: EventBus.register_topic(topic)
-    for subscriber <- @subscribers, do: EventBus.subscribe({subscriber, subscriber.topics()})
+
+    for subscriber <- @register_at_start_subscribers,
+        do: EventBus.subscribe({subscriber, subscriber.topics()})
   end
 
   def notify(params) do
@@ -84,9 +116,62 @@ defmodule Sanbase.EventBus do
         error_topic: Map.fetch!(params, :topic)
       })
 
+    track_emitted(params)
+
     EventSource.notify params do
       Map.fetch!(params, :data)
     end
+  end
+
+  case Application.compile_env(:sanbase, :env) do
+    :test ->
+      @emitted_key {__MODULE__, :emitted}
+
+      # The events this process emitted, for await_emitted/1
+      defp track_emitted(%{topic: topic, id: id}) do
+        Process.put(@emitted_key, [{topic, id} | Process.get(@emitted_key, [])])
+      end
+
+      @doc false
+      # Test build: wait until every subscriber has handled the events this process
+      # emitted, for at most `timeout_ms`. Sanbase.EventBus.EventEmitter calls it
+      # after emitting, so a test does not end (and take its sandbox connection
+      # with it) while subscribers still work on its events, and does not wait for
+      # other tests' events either.
+      def await_emitted(timeout_ms \\ 500) do
+        case Process.delete(@emitted_key) do
+          nil ->
+            :ok
+
+          emitted ->
+            # notify/1 casts to EventBus's notification manager, which creates each
+            # event's watcher entry; once it has handled the casts the entries exist
+            _ = :sys.get_state(EventBus.Manager.Notification)
+            deadline = System.monotonic_time(:millisecond) + timeout_ms
+            Enum.each(emitted, fn {topic, id} -> await_watcher_gone(topic, id, deadline) end)
+        end
+      end
+
+      # EventBus deletes an event's watcher entry once every subscriber has marked
+      # it completed or skipped
+      defp await_watcher_gone(topic, id, deadline) do
+        table = :"eb_ew_#{topic}"
+
+        cond do
+          :ets.whereis(table) == :undefined or not :ets.member(table, id) ->
+            :ok
+
+          System.monotonic_time(:millisecond) >= deadline ->
+            :ok
+
+          true ->
+            Process.sleep(1)
+            await_watcher_gone(topic, id, deadline)
+        end
+      end
+
+    _ ->
+      defp track_emitted(_params), do: :ok
   end
 
   @doc ~s"""
@@ -169,5 +254,38 @@ defmodule Sanbase.EventBus do
           message: "Invalid event submitted: #{inspect(params)}"
         )
       end
+  end
+
+  def drain_topics(topics, try_for_ms \\ 5000) do
+    # Drain the topics by checking the events in the ETS table.
+    # When they become [], consider the table drained.
+    # Invoke this only from async: false tests!
+    Enum.each(topics, fn
+      ".*" ->
+        drain_topics(@topics, try_for_ms)
+
+      topic ->
+        ets_table = String.to_existing_atom("eb_ew_#{topic}")
+
+        do_drain_ets_table_until(
+          ets_table,
+          DateTime.add(DateTime.utc_now(), try_for_ms, :millisecond)
+        )
+    end)
+  end
+
+  defp do_drain_ets_table_until(ets_table, until) when is_struct(until, DateTime) do
+    if DateTime.before?(until, DateTime.utc_now()) do
+      :ok
+    else
+      case :ets.tab2list(ets_table) do
+        [] ->
+          :ok
+
+        _events ->
+          Process.sleep(100)
+          do_drain_ets_table_until(ets_table, until)
+      end
+    end
   end
 end

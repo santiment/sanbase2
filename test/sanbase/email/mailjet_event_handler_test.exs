@@ -1,15 +1,14 @@
 defmodule Sanbase.Email.MailjetEventHandlerTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
 
   alias Sanbase.Email.MailjetEventHandler
   alias Sanbase.Accounts.UserSettings
-  alias Sanbase.Repo
 
   describe "handle_unsubscribe/2" do
     setup do
-      user = insert(:user, email: "test@example.com")
+      user = insert(:user, email: unique_str("test") <> "@example.com")
 
       insert(:user_settings,
         user: user,
@@ -46,9 +45,10 @@ defmodule Sanbase.Email.MailjetEventHandlerTest do
       assert updated_settings.is_subscribed_biweekly_report
     end
 
-    test "returns error for unknown list id" do
+    @tag capture_log: true
+    test "returns error for unknown list id", %{user: user} do
       assert {:error, :unknown_list_id} =
-               MailjetEventHandler.handle_unsubscribe("test@example.com", "99999")
+               MailjetEventHandler.handle_unsubscribe(user.email, "99999")
     end
 
     test "returns error for non-existent user" do
@@ -65,10 +65,11 @@ defmodule Sanbase.Email.MailjetEventHandlerTest do
       assert {:ok, :is_subscribed_monthly_newsletter} =
                MailjetEventHandler.get_setting_key_for_list("61085")
 
-      assert {:ok, :is_subscribed_marketing_emails} =
+      assert {:ok, :is_subscribed_weekly_newsletter} =
                MailjetEventHandler.get_setting_key_for_list("10321582")
     end
 
+    @tag capture_log: true
     test "returns error for unknown list id" do
       assert {:error, :unknown_list_id} = MailjetEventHandler.get_setting_key_for_list("99999")
     end

@@ -13,6 +13,16 @@ defmodule Sanbase.TelegramTest do
 
   @telegram_chat_id 12_315
 
+  setup_all do
+    subscriber = Sanbase.EventBus.UserEventsSubscriber
+    Sanbase.EventBus.subscribe_subscriber(subscriber)
+
+    on_exit(fn ->
+      Sanbase.EventBus.drain_topics(subscriber.topics(), 10_000)
+      Sanbase.EventBus.unsubscribe_subscriber(subscriber)
+    end)
+  end
+
   setup do
     Tesla.Mock.mock(fn
       %{method: :post} ->
@@ -61,23 +71,22 @@ defmodule Sanbase.TelegramTest do
 
     self_pid = self()
 
-    Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message_to_chat_id, fn _chat_id, text ->
+    Mimic.stub(Sanbase.Telegram, :send_message_to_chat_id, fn _chat_id, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, text}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      assert %{"settings" => %{"hasTelegramConnected" => false}} =
-               disconnect_telegram_bot(context)
 
-      assert %Settings{telegram_chat_id: nil, alert_notify_telegram: false} =
-               UserSettings.settings_for(context.user, force: true)
+    assert %{"settings" => %{"hasTelegramConnected" => false}} =
+             disconnect_telegram_bot(context)
 
-      assert_receive(
-        {:telegram_to_self,
-         "You have successfully disconnected your Telegram bot from your Sanbase profile."},
-        200
-      )
-    end)
+    assert %Settings{telegram_chat_id: nil, alert_notify_telegram: false} =
+             UserSettings.settings_for(context.user, force: true)
+
+    assert_receive(
+      {:telegram_to_self,
+       "You have successfully disconnected your Telegram bot from your Sanbase profile."},
+      200
+    )
   end
 
   test "revoke telegram deep link removes the token", context do
@@ -111,6 +120,21 @@ defmodule Sanbase.TelegramTest do
       gql_user_settings(context)
 
     assert has_telegram_connected == true
+  end
+
+  test "unhandled telegram API response does not leak the bot token" do
+    Tesla.Mock.mock(fn %Tesla.Env{method: :post} = env ->
+      %Tesla.Env{env | status: 500, body: "Internal Server Error"}
+    end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, error_msg} = Telegram.send_message_to_chat_id(123, "test message")
+        assert error_msg == "Telegram message not sent (chat_id=123). Error status 500."
+        refute error_msg =~ "api.telegram.org"
+      end)
+
+    refute log =~ "api.telegram.org"
   end
 
   # Private functions

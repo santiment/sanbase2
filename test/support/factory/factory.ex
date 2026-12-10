@@ -5,7 +5,6 @@ defmodule Sanbase.Factory do
   alias Sanbase.UserList
   alias Sanbase.Accounts.{User, UserSettings, Role, UserRole, AccessAttempt}
   alias Sanbase.Insight.Post
-  alias Sanbase.Comment
   alias Sanbase.{Project, ProjectEthAddress}
 
   alias Sanbase.Model.{
@@ -19,14 +18,13 @@ defmodule Sanbase.Factory do
 
   alias Sanbase.Alert.{UserTrigger, HistoricalActivity}
   alias Sanbase.Billing.{Product, Plan, Subscription}
-  alias Sanbase.Timeline.TimelineEvent
   alias Sanbase.Chart
   alias Sanbase.TableConfiguration
   alias Sanbase.Email.NewsletterToken
   alias Sanbase.Report
   alias Sanbase.BlockchainAddress
   alias Sanbase.SheetsTemplate
-  alias Sanbase.Webinar
+  alias Sanbase.Webinars.Webinar
   alias Sanbase.Accounts.Interaction
 
   def intercation_factory do
@@ -63,7 +61,7 @@ defmodule Sanbase.Factory do
 
   def market_factory() do
     %Sanbase.Market{
-      base_asset: "BTC",
+      base_asset: "TEST#{System.unique_integer([:positive])}",
       quote_asset: "USD",
       exchange: "Binance",
       source: "cryptocompare"
@@ -72,7 +70,7 @@ defmodule Sanbase.Factory do
 
   def ecosystem_factory() do
     %Sanbase.Ecosystem{
-      ecosystem: "ethereum"
+      ecosystem: "ecosystem-#{System.unique_integer([:positive])}"
     }
   end
 
@@ -178,23 +176,9 @@ defmodule Sanbase.Factory do
     }
   end
 
-  def comment_factory() do
-    %Comment{
-      content: "some default comment"
-    }
-  end
-
   def tag_factory() do
     %Tag{
       name: rand_str(5)
-    }
-  end
-
-  def post_no_default_user_factory() do
-    %Post{
-      title: "Awesome analysis",
-      text: "Text of the post",
-      state: Post.awaiting_approval_state()
     }
   end
 
@@ -245,13 +229,16 @@ defmodule Sanbase.Factory do
     |> merge_attributes(attrs)
   end
 
+  # Defaults to a real asset with a unique slug (see Sanbase.Factory.RealAssets),
+  # so async tests do not insert the same slug. Pass `slug:` for a specific one.
   def project_factory(attrs) do
-    slug = Map.get(attrs, :slug, "santiment")
+    asset = Sanbase.Factory.RealAssets.random()
+    slug = Map.get(attrs, :slug, asset.slug)
     coinmarketcap_id = Map.get(attrs, :coinmarketcap_id, slug)
 
     %Project{
-      name: "Santiment",
-      ticker: "SAN",
+      name: asset.name,
+      ticker: asset.ticker,
       slug: slug,
       coinmarketcap_id: coinmarketcap_id,
       is_hidden: false,
@@ -311,6 +298,19 @@ defmodule Sanbase.Factory do
     %Project.SourceSlugMapping{}
   end
 
+  def non_crypto_asset_factory(attrs) do
+    slug = Map.get(attrs, :slug, rand_str())
+
+    %Sanbase.NonCryptoAsset{
+      slug: slug,
+      name: "Gold",
+      ticker: "XAU",
+      asset_type: :commodity,
+      is_hidden: false
+    }
+    |> merge_attributes(attrs)
+  end
+
   def social_volume_query_factory() do
     %Project.SocialVolumeQuery{}
   end
@@ -323,7 +323,7 @@ defmodule Sanbase.Factory do
 
   def latest_cmc_data_factory() do
     %LatestCoinmarketcapData{
-      coinmarketcap_id: "santiment",
+      coinmarketcap_id: Sanbase.Factory.RealAssets.random().slug,
       coinmarketcap_integer_id: 1807,
       rank: 100,
       price_usd: 2,
@@ -338,7 +338,7 @@ defmodule Sanbase.Factory do
   end
 
   def currency_factory() do
-    %Currency{code: "ETH"}
+    %Currency{code: "CUR#{System.unique_integer([:positive])}"}
   end
 
   def ico_currency_factory() do
@@ -347,6 +347,18 @@ defmodule Sanbase.Factory do
       currency_id: 1,
       amount: 1000
     }
+  end
+
+  @doc ~s"""
+  The shared infrastructure row for `code` that test_seeds.exs commits (ETH and
+  BTC), inserted only if the seeds did not run.
+
+  Inserting it in every test's transaction made concurrent async tests wait on
+  each other's uncommitted row, and deadlock when they also inserted another
+  fixed key (e.g. an ecosystem) in the opposite order.
+  """
+  def committed_infrastructure(code) do
+    Sanbase.Repo.get_by(Infrastructure, code: code) || insert(:infrastructure, code: code)
   end
 
   def infrastructure_factory() do
@@ -418,10 +430,6 @@ defmodule Sanbase.Factory do
 
   def product_sanbase_factory() do
     %Product{id: 2, name: "Sanbase by Santiment", code: "SANBASE"}
-  end
-
-  def product_exchange_wallets_factory() do
-    %Product{id: 5, name: "Exchange Wallets by Santiment", code: "SAN_EXCHANGE_WALLETS"}
   end
 
   def plan_free_factory() do
@@ -738,58 +746,51 @@ defmodule Sanbase.Factory do
     }
   end
 
-  def subscription_pro_custom_factory() do
-    %Subscription{
-      plan_id: 24,
-      current_period_end: Timex.shift(Timex.now(), days: 1),
-      status: "active"
-    }
-  end
-
-  def timeline_event_factory() do
-    %TimelineEvent{}
-  end
-
   def ico_factory() do
     %Ico{
       project_id: 1
     }
   end
 
-  def role_san_team_factory() do
-    %Role{
-      id: 1,
-      name: "Santiment Team Member"
-    }
-  end
+  # role/1 names and the Role function that returns each role's id
+  @role_ids [
+    san_team: :san_team_role_id,
+    san_family: :san_family_role_id,
+    san_moderator: :san_moderator_role_id,
+    metric_registry_viewer: :metric_registry_viewer_role_id,
+    metric_registry_change_suggester: :metric_registry_change_suggester_role_id,
+    metric_registry_change_approver: :metric_registry_change_approver_role_id,
+    metric_registry_deployer: :metric_registry_deployer_role_id,
+    metric_registry_owner: :metric_registry_owner_role_id,
+    admin_panel_viewer: :admin_panel_viewer_role_id,
+    admin_panel_editor: :admin_panel_editor_role_id,
+    admin_panel_owner: :admin_panel_owner_role_id,
+    mcp_knowledge_access: :mcp_knowledge_access_role_id,
+    mcp_dev_access: :mcp_dev_access_role_id
+  ]
 
-  def role_san_family_factory() do
-    %Role{
-      id: 2,
-      name: "Santiment Family Member"
-    }
-  end
+  @doc ~s"""
+  The role named `name`, e.g. `role(:san_family)`; the former factory names work
+  too (`role(:role_san_family)`).
 
-  def role_san_moderator_factory() do
-    %Role{
-      id: 3,
-      name: "Santiment Moderator"
-    }
-  end
+  Tests never insert roles: test/test_seeds.exs commits all of them
+  (Sanbase.Accounts.Role.all/0) once before the tests run, as production's
+  migrations do. Two async tests inserting the same fixed primary key would
+  make the second wait until the first test's transaction ends.
+  """
+  def role(name) do
+    name =
+      case Atom.to_string(name) do
+        "role_" <> rest -> String.to_existing_atom(rest)
+        _ -> name
+      end
 
-  def role_admin_panel_viewer_factory() do
-    %Role{
-      id: 4,
-      name: "Admin Panel Viewer"
-    }
+    id_fun = Keyword.fetch!(@role_ids, name)
+    Sanbase.Repo.get!(Role, apply(Role, id_fun, []))
   end
 
   def user_role_factory() do
     %UserRole{}
-  end
-
-  def exchange_market_pair_mappings_factory do
-    %Sanbase.Exchanges.MarketPairMapping{}
   end
 
   def newsletter_token_factory do
@@ -832,12 +833,6 @@ defmodule Sanbase.Factory do
     }
   end
 
-  def uniswap_staking_factory do
-    %Sanbase.Accounts.User.UniswapStaking{
-      san_staked: 3000
-    }
-  end
-
   def email_login_attempt_factory() do
     rand_octet = fn -> :rand.uniform(255) end
 
@@ -851,6 +846,37 @@ defmodule Sanbase.Factory do
   def vote_factory do
     %Sanbase.Vote{}
   end
+
+  def memory_stat_factory() do
+    %Sanbase.Monitoring.MemoryStat{
+      pod_name: "sanbase-web-0",
+      container_type: "web",
+      beam_started_at: ~U[2026-07-22 10:00:00Z],
+      rss_bytes: 1_500_000_000,
+      rss_hwm_bytes: 2_500_000_000,
+      vm_total_bytes: 1_200_000_000,
+      vm_processes_bytes: 500_000_000,
+      vm_binary_bytes: 200_000_000,
+      vm_ets_bytes: 300_000_000,
+      vm_code_bytes: 100_000_000,
+      alloc_used_bytes: 1_100_000_000,
+      alloc_allocated_bytes: 1_400_000_000,
+      process_count: 5000,
+      atom_count: 100_000,
+      sample_duration_ms: 12,
+      details: %{
+        top_ets: [%{name: ":graphql_cache", memory_bytes: 50_000_000, rows: 1000, owner: "X"}],
+        process_groups: [%{name: "Sanbase.BigProcess", count: 3, memory_bytes: 99_000_000}]
+      }
+    }
+  end
+
+  @doc ~s"""
+  `base` with a unique suffix ("bitcoin" -> "bitcoin-4821"), for values that go
+  into a column with a unique index. Async tests that insert the same value
+  wait on each other's uncommitted rows, or deadlock.
+  """
+  def unique_str(base), do: "#{base}-#{System.unique_integer([:positive])}"
 
   def rand_str(length \\ 10) do
     :crypto.strong_rand_bytes(length) |> Base.encode64() |> binary_part(0, length)

@@ -10,21 +10,16 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
 
   @aggregations [:sum]
 
-  @timeseries_metrics_function_mapping %{
-    "dev_activity" => :dev_activity,
-    "github_activity" => :github_activity,
-    "dev_activity_contributors_count" => :dev_activity_contributors_count,
-    "github_activity_contributors_count" => :github_activity_contributors_count
+  # Version 2.0 of the activity metrics excludes the bots and caps the events of a
+  # single contributor. See Sanbase.Clickhouse.Github.SqlQuery
+  @available_versions %{
+    "dev_activity" => ["1.0", "2.0"],
+    "github_activity" => ["1.0", "2.0"],
+    "dev_activity_contributors_count" => ["1.0"],
+    "github_activity_contributors_count" => ["1.0"]
   }
 
-  @aggregated_metrics_function_mapping %{
-    "dev_activity" => :total_dev_activity,
-    "github_activity" => :total_github_activity,
-    "dev_activity_contributors_count" => :total_dev_activity_contributors_count,
-    "github_activity_contributors_count" => :total_github_activity_contributors_count
-  }
-
-  @timeseries_metrics Map.keys(@timeseries_metrics_function_mapping)
+  @timeseries_metrics Map.keys(@available_versions)
   @histogram_metrics []
   @table_metrics []
 
@@ -61,33 +56,30 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
     timeseries_data(metric, %{organizations: [organization]}, from, to, interval, opts)
   end
 
-  def timeseries_data(metric, %{organizations: organizations}, from, to, interval, _opts) do
-    apply(
-      Github,
-      Map.get(@timeseries_metrics_function_mapping, metric),
-      [organizations, from, to, interval, "None", nil]
-    )
-    |> transform_to_value_pairs()
+  def timeseries_data(metric, %{organizations: organizations}, from, to, interval, opts) do
+    with {:ok, version} <- version(metric, opts) do
+      github_timeseries_data(metric, organizations, from, to, interval, version)
+      |> transform_to_value_pairs()
+    end
   end
 
-  def timeseries_data(metric, %{slug: slug_or_slugs}, from, to, interval, _opts) do
+  def timeseries_data(metric, %{slug: slug_or_slugs}, from, to, interval, opts) do
     case Project.List.github_organizations_by_slug(slug_or_slugs) do
-      %{} = empty_map when map_size(empty_map) == 0 ->
-        {:ok, []}
-
       %{} = organizations_map ->
         organizations = Map.values(organizations_map) |> List.flatten()
-
-        apply(
-          Github,
-          Map.get(@timeseries_metrics_function_mapping, metric),
-          [organizations, from, to, interval, "None", nil]
-        )
-        |> transform_to_value_pairs()
+        timeseries_data(metric, %{organizations: organizations}, from, to, interval, opts)
 
       {:error, error} ->
         {:error, error}
     end
+  end
+
+  def timeseries_data(_metric, selector, _from, _to, _interval, _opts) when is_map(selector) do
+    {:error,
+     Sanbase.Metric.Utils.unsupported_selector_error(
+       selector,
+       "The selector must have at least one of the following fields: slug, organization, organizations"
+     )}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -100,17 +92,11 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
     aggregated_timeseries_data(metric, %{organizations: [organization]}, from, to, opts)
   end
 
-  def aggregated_timeseries_data(metric, %{organizations: organizations}, from, to, _opts)
+  def aggregated_timeseries_data(metric, %{organizations: organizations}, from, to, opts)
       when is_binary(organizations) or is_list(organizations) do
-    apply(
-      Github,
-      Map.get(@aggregated_metrics_function_mapping, metric),
-      [
-        List.wrap(organizations),
-        from,
-        to
-      ]
-    )
+    with {:ok, version} <- version(metric, opts) do
+      github_aggregated_timeseries_data(metric, List.wrap(organizations), from, to, version)
+    end
   end
 
   def aggregated_timeseries_data(metric, %{slug: slug_or_slugs}, from, to, opts) do
@@ -132,6 +118,62 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
 
       {:error, error} ->
         {:error, error}
+    end
+  end
+
+  def aggregated_timeseries_data(_metric, selector, _from, _to, _opts)
+      when is_map(selector) do
+    {:error,
+     Sanbase.Metric.Utils.unsupported_selector_error(
+       selector,
+       "The selector must have at least one of the following fields: slug, organization, organizations"
+     )}
+  end
+
+  # The version is checked beforehand, so only the activity metrics get a version
+  # other than 1.0
+  defp github_timeseries_data(metric, organizations, from, to, interval, version) do
+    case metric do
+      "dev_activity" ->
+        Github.dev_activity(organizations, from, to, interval, "None", nil, version: version)
+
+      "github_activity" ->
+        Github.github_activity(organizations, from, to, interval, "None", nil, version: version)
+
+      "dev_activity_contributors_count" ->
+        Github.dev_activity_contributors_count(organizations, from, to, interval, "None", nil)
+
+      "github_activity_contributors_count" ->
+        Github.github_activity_contributors_count(organizations, from, to, interval, "None", nil)
+    end
+  end
+
+  defp github_aggregated_timeseries_data(metric, organizations, from, to, version) do
+    case metric do
+      "dev_activity" ->
+        Github.total_dev_activity(organizations, from, to, version: version)
+
+      "github_activity" ->
+        Github.total_github_activity(organizations, from, to, version: version)
+
+      "dev_activity_contributors_count" ->
+        Github.total_dev_activity_contributors_count(organizations, from, to)
+
+      "github_activity_contributors_count" ->
+        Github.total_github_activity_contributors_count(organizations, from, to)
+    end
+  end
+
+  defp version(metric, opts) do
+    version = Keyword.get(opts, :version) || Sanbase.Metric.default_version()
+    versions = Map.fetch!(@available_versions, metric)
+
+    if version in versions do
+      {:ok, version}
+    else
+      {:error,
+       "Version #{version} is not available for the #{metric} metric. " <>
+         "Available versions: #{Enum.join(versions, ", ")}"}
     end
   end
 
@@ -163,11 +205,12 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(_metric, %{organization: organization}) when is_binary(organization) do
+  def first_datetime(_metric, %{organization: organization}, _opts)
+      when is_binary(organization) do
     first_datetime_for_organizations([organization])
   end
 
-  def first_datetime(_metric, %{slug: slug}) when is_binary(slug) do
+  def first_datetime(_metric, %{slug: slug}, _opts) when is_binary(slug) do
     case Project.github_organizations(slug) do
       {:ok, organizations} when is_list(organizations) ->
         first_datetime_for_organizations(organizations)
@@ -177,13 +220,21 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
     end
   end
 
+  def first_datetime(_metric, selector, _opts) when is_map(selector) do
+    {:error,
+     Sanbase.Metric.Utils.unsupported_selector_error(
+       selector,
+       "The selector must have at least one of the following fields: slug, organization, organizations"
+     )}
+  end
+
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, %{organization: organization})
+  def last_datetime_computed_at(_metric, %{organization: organization}, _opts)
       when is_binary(organization) do
     last_datetime_computed_at_for_organizations([organization])
   end
 
-  def last_datetime_computed_at(_metric, %{slug: slug}) when is_binary(slug) do
+  def last_datetime_computed_at(_metric, %{slug: slug}, _opts) when is_binary(slug) do
     case Project.github_organizations(slug) do
       {:ok, organizations} when is_list(organizations) ->
         last_datetime_computed_at_for_organizations(organizations)
@@ -191,6 +242,14 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
       {:error, error} ->
         {:error, error}
     end
+  end
+
+  def last_datetime_computed_at(_metric, selector, _opts) when is_map(selector) do
+    {:error,
+     Sanbase.Metric.Utils.unsupported_selector_error(
+       selector,
+       "The selector must have at least one of the following fields: slug, organization, organizations"
+     )}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -201,6 +260,8 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "5m",
+       stabilization_period: "4h",
+       can_mutate: true,
        default_aggregation: :sum,
        available_aggregations: @aggregations,
        available_selectors: [:slug],
@@ -211,7 +272,8 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
        docs: Enum.map(docs_links(metric), fn l -> %{link: l} end),
        is_label_fqn_metric: false,
        is_deprecated: false,
-       hard_deprecate_after: nil
+       hard_deprecate_after: nil,
+       status: "released"
      }}
   end
 
@@ -244,6 +306,15 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
+  def available_versions(metric), do: {:ok, Map.fetch!(@available_versions, metric)}
+
+  # Own version rows, all free.
+  @impl Sanbase.Metric.Behaviour
+  def version_scope(_metric), do: "github"
+
+  def available_versions(), do: {:ok, @available_versions}
+
+  @impl Sanbase.Metric.Behaviour
   def available_aggregations(), do: @aggregations
 
   @impl Sanbase.Metric.Behaviour
@@ -259,13 +330,13 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{address: _address}), do: []
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{contract_address: contract_address}) do
-    available_metrics_for_contract(__MODULE__, contract_address)
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    available_metrics_for_contract(__MODULE__, contract_address, opts)
   end
 
-  def available_metrics(%{slug: slug}) when is_binary(slug) do
+  def available_metrics(%{slug: slug}, _opts) when is_binary(slug) do
     case Project.github_organizations(slug) do
       {:ok, []} ->
         {:ok, []}
@@ -290,7 +361,7 @@ defmodule Sanbase.Clickhouse.Github.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) when metric in @metrics do
+  def available_slugs(metric, _opts) when metric in @metrics do
     available_slugs()
   end
 

@@ -20,17 +20,47 @@ defmodule Sanbase.Billing.Plan.Restrictions do
           hard_deprecate_after: DateTime.t() | nil,
           docs: list(String.t()),
           available_selectors: list(atom()),
-          required_selectors: list(list(atom()))
+          required_selectors: list(list(atom())),
+          default_aggregation: atom() | nil
         }
 
   @type query_or_argument :: {:metric, String.t()} | {:signal, String.t()} | {:query, atom()}
-  @spec get(query_or_argument, String.t(), String.t(), String.t()) :: restriction()
-  def get({type, name} = query_or_argument, requested_product, subscription_product, plan_name)
+  @type entitlement :: Sanbase.Billing.Plan.Bundle.Entitlement.t() | nil
+  @type grant :: Sanbase.Billing.Subscription.Grant.t() | nil
+
+  @doc ~s"""
+  Describe the time restrictions on one metric, query or signal for a plan.
+
+  `entitlement` is only read by bundle plans, whose name identifies nothing - see
+  `Sanbase.Billing.Plan.AccessChecker.plan_has_access?/4`. `grant` is a
+  sales-applied add-on and widens the history window for the metrics it covers
+  (§8 task GR). Every other plan ignores both, so existing four-argument callers
+  are unaffected.
+
+  Both have to be passed here and not only at the data layer. This is what
+  `getAccessRestrictions` answers with, so if it kept saying "three years" while
+  the data layer served full history, the API would be contradicting itself.
+  """
+  @spec get(query_or_argument, String.t(), String.t(), String.t(), entitlement, grant) ::
+          restriction()
+  def get(
+        {type, name} = query_or_argument,
+        requested_product,
+        subscription_product,
+        plan_name,
+        entitlement \\ nil,
+        grant \\ nil
+      )
       when type in [:metric, :signal, :query] do
     type_str = to_string(type)
     name_str = construct_name(type, name)
 
-    case AccessChecker.plan_has_access?(query_or_argument, requested_product, plan_name) do
+    case AccessChecker.plan_has_access?(
+           query_or_argument,
+           requested_product,
+           plan_name,
+           entitlement
+         ) do
       false ->
         no_access_map(type_str, name_str)
 
@@ -46,7 +76,9 @@ defmodule Sanbase.Billing.Plan.Restrictions do
               plan_name,
               requested_product,
               subscription_product,
-              query_or_argument
+              query_or_argument,
+              entitlement,
+              grant
             )
         end
     end
@@ -56,9 +88,29 @@ defmodule Sanbase.Billing.Plan.Restrictions do
   @doc ~s"""
   Return a list in which every element describes either a metric or a query.
   The elements are maps describing the time restrictions of the given metric/query.
+
+  `subscription_product` is the product the plan was bought on. `nil` means the same as
+  `product_code`. It differs when, for example, a Sanbase PRO subscriber asks about the API:
+  the requested product is `SANAPI` but the windows are those of the `SANBASE` subscription.
   """
-  @spec get_all(String.t(), String.t(), :query | :metric | :signal | nil) :: list(restriction)
-  def get_all(plan_name, product_code, filter \\ nil) do
+  @spec get_all(
+          String.t(),
+          String.t(),
+          :query | :metric | :signal | nil,
+          entitlement,
+          grant,
+          String.t() | nil
+        ) :: list(restriction)
+  def get_all(
+        plan_name,
+        product_code,
+        filter \\ nil,
+        entitlement \\ nil,
+        grant \\ nil,
+        subscription_product \\ nil
+      ) do
+    subscription_product = subscription_product || product_code
+
     metrics = Sanbase.Metric.available_metrics() |> Enum.map(&{:metric, &1})
     signals = Sanbase.Signal.available_signals() |> Enum.map(&{:signal, &1})
     queries = Sanbase.Project.AvailableQueries.all_atom_names() |> Enum.map(&{:query, &1})
@@ -67,7 +119,7 @@ defmodule Sanbase.Billing.Plan.Restrictions do
     result =
       (queries ++ metrics ++ signals)
       |> Enum.map(fn query_or_argument ->
-        get(query_or_argument, product_code, product_code, plan_name)
+        get(query_or_argument, product_code, subscription_product, plan_name, entitlement, grant)
       end)
 
     (get_extra_queries(plan_name, product_code) ++ result)
@@ -126,7 +178,9 @@ defmodule Sanbase.Billing.Plan.Restrictions do
          plan_name,
          requested_product,
          subscription_product,
-         query_or_metric
+         query_or_metric,
+         entitlement,
+         grant
        ) do
     now = Timex.now()
 
@@ -135,7 +189,9 @@ defmodule Sanbase.Billing.Plan.Restrictions do
              query_or_metric,
              requested_product,
              subscription_product,
-             plan_name
+             plan_name,
+             entitlement,
+             grant
            ) do
         nil -> nil
         days -> Timex.shift(now, days: -days)
@@ -146,7 +202,8 @@ defmodule Sanbase.Billing.Plan.Restrictions do
              query_or_metric,
              requested_product,
              subscription_product,
-             plan_name
+             plan_name,
+             entitlement
            ) do
         nil -> nil
         0 -> nil
@@ -171,7 +228,7 @@ defmodule Sanbase.Billing.Plan.Restrictions do
 
   defp construct_name(:metric, name), do: name |> to_string()
   defp construct_name(:signal, name), do: name |> to_string()
-  defp construct_name(:query, name), do: name |> Inflex.camelize(:lower)
+  defp construct_name(:query, name), do: name |> Sanbase.Utils.Inflect.camelize(:lower)
 
   defp additional_data("metric", metric) do
     case Sanbase.Metric.metadata(metric) do
@@ -181,12 +238,15 @@ defmodule Sanbase.Billing.Plan.Restrictions do
         %{
           human_readable_name: human_readable_name,
           min_interval: metadata.min_interval,
+          stabilization_period: Map.get(metadata, :stabilization_period, nil),
+          can_mutate: Map.get(metadata, :can_mutate, nil),
           internal_name: metadata.internal_metric,
           is_deprecated: metadata.is_deprecated,
           hard_deprecate_after: metadata.hard_deprecate_after,
           docs: metadata.docs,
           available_selectors: metadata.available_selectors,
           required_selectors: metadata.required_selectors,
+          default_aggregation: metadata.default_aggregation,
           status: metadata.status
         }
 
@@ -215,7 +275,6 @@ defmodule Sanbase.Billing.Plan.Restrictions do
 
   defp additional_data("query", query)
        when query in [
-              "dailyActiveDeposits",
               "historyTwitterData",
               "percentOfTokenSupplyOnExchanges"
             ],
@@ -224,12 +283,9 @@ defmodule Sanbase.Billing.Plan.Restrictions do
   defp additional_data("query", query)
        when query in [
               "gasUsed",
-              "devActivity",
-              "githubActivity",
               "historicalBalance",
               "historyPrice",
               "socialDominance",
-              "githubActivity",
               "minersBalance",
               "ohlc",
               "getProjectTrendingHistory",

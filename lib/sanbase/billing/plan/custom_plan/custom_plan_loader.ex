@@ -57,13 +57,11 @@ defmodule Sanbase.Billing.Plan.CustomPlan.Loader do
     end
   end
 
-  defp get_plan("CUSTOM_" <> _ = plan_name, product_code) do
-    product_id = Sanbase.Billing.Product.id_by_code(product_code)
-
+  defp get_plan("CUSTOM_" <> _ = plan_name, _product_code) do
     plan =
       from(p in Plan,
         where:
-          p.name == ^plan_name and p.product_id == ^product_id and
+          p.name == ^plan_name and
             p.has_custom_restrictions == true,
         # There are montly and yearly plans, both should have the same plan
         limit: 1
@@ -112,37 +110,10 @@ defmodule Sanbase.Billing.Plan.CustomPlan.Loader do
     resolve_accessible_list(access_map, get_all_function)
   end
 
+  # The rules live in Sanbase.Billing.Plan.AccessMap so that the bundle path can
+  # apply exactly the same ones. Extracted verbatim; behavior is unchanged and
+  # the access-matrix fixture proves it.
   defp resolve_accessible_list(access_map, get_all_function) do
-    %{
-      "accessible" => accessible,
-      "not_accessible" => not_accessible,
-      "not_accessible_patterns" => not_accessible_patterns
-    } = access_map
-
-    accessible =
-      case accessible do
-        "all" ->
-          get_all_function.()
-
-        _ ->
-          accessible
-      end
-
-    not_accessible_by_pattern =
-      get_not_accessible_by_patterns(accessible, not_accessible_patterns)
-
-    accessible -- (not_accessible ++ not_accessible_by_pattern)
-  end
-
-  # From the accessible list, return those which are not accessible because they
-  # match one of the provided patterns.
-  # Example: If all MVRV metrics need to be excluded, instead of listing them all
-  # one by one, the pattern "mvrv_" can be provided
-  defp get_not_accessible_by_patterns(list, patterns) do
-    regex_list = Enum.map(patterns, &Regex.compile!/1)
-
-    Enum.filter(list, fn elem ->
-      Enum.any?(regex_list, fn regex -> String.match?(elem, regex) end)
-    end)
+    Sanbase.Billing.Plan.AccessMap.resolve(access_map, get_all_function)
   end
 end

@@ -7,11 +7,8 @@ defmodule Sanbase.RunExamples do
   Do not run in tests, as if mocked, the purpose of this module would be lost.
   """
 
-  import Ecto.Query
-
   @queries [
     :santiment_queries,
-    :menus,
     :basic_metric_queries,
     :available_metrics,
     :trending_words,
@@ -39,7 +36,7 @@ defmodule Sanbase.RunExamples do
   @to ~U[2023-01-03 00:00:00Z]
   @null_address "0x0000000000000000000000000000000000000000"
 
-  def run(queries \\ :all) do
+  def run(queries \\ :all, opts \\ []) do
     break_if_production()
 
     original_level = Application.get_env(:logger, :level)
@@ -54,8 +51,9 @@ defmodule Sanbase.RunExamples do
     """)
 
     try do
-      IO.puts("Configure the log level to :warning")
-      Logger.configure(level: :warning)
+      logger_level = Keyword.get(opts, :logger_level, :warning)
+      IO.puts("Configure the log level to #{logger_level}")
+      Logger.configure(level: logger_level)
 
       queries = if queries == :all, do: @queries, else: queries
 
@@ -245,13 +243,15 @@ defmodule Sanbase.RunExamples do
       {:ok, _} =
         Sanbase.Clickhouse.TopHolders.MetricAdapter.first_datetime(
           metric,
-          %{slug: "ethereum"}
+          %{slug: "ethereum"},
+          []
         )
 
       {:ok, _} =
         Sanbase.Clickhouse.TopHolders.MetricAdapter.last_datetime_computed_at(
           metric,
-          %{slug: "ethereum"}
+          %{slug: "ethereum"},
+          []
         )
     end
 
@@ -636,8 +636,8 @@ defmodule Sanbase.RunExamples do
     SELECT dt, value
     FROM intraday_metrics
     WHERE
-      asset_id = (SELECT asset_id FROM asset_metadata WHERE name == {{slug}} LIMIT 1) AND
-      metric_id = (SELECT metric_id FROM metric_metadata WHERE name == {{metric}} LIMIT 1)
+      asset_id = (SELECT asset_id FROM asset_metadata WHERE name = {{slug}} LIMIT 1) AND
+      metric_id = (SELECT metric_id FROM metric_metadata WHERE name = {{metric}} LIMIT 1)
     LIMIT 2
     """
 
@@ -662,18 +662,6 @@ defmodule Sanbase.RunExamples do
         10,
         :in
       )
-
-    {:ok, _} =
-      Sanbase.Transfers.incoming_transfers_summary("ethereum", @null_address, @from, @to, [])
-
-    {:ok, _} =
-      Sanbase.Transfers.outgoing_transfers_summary("ethereum", @null_address, @from, @to, [])
-
-    {:ok, _} =
-      Sanbase.Transfers.incoming_transfers_summary("santiment", @null_address, @from, @to, [])
-
-    {:ok, _} =
-      Sanbase.Transfers.outgoing_transfers_summary("santiment", @null_address, @from, @to, [])
 
     {:ok, _} = Sanbase.Transfers.top_transfers("santiment", @from, @to, 1, 10)
 
@@ -823,115 +811,6 @@ defmodule Sanbase.RunExamples do
     {:ok, :success}
   end
 
-  defp do_run(:menus) do
-    user = Sanbase.Factory.insert(:user)
-    user2 = Sanbase.Factory.insert(:user)
-
-    {:ok, query} = Sanbase.Queries.create_query(%{name: "Query"}, user.id)
-    {:ok, dashboard} = Sanbase.Dashboards.create_dashboard(%{name: "Dashboard"}, user.id)
-
-    {:ok, menu} =
-      Sanbase.Menus.create_menu(%{name: "MyMenu", description: "MyDescription"}, user.id)
-
-    {:ok, _} =
-      Sanbase.Menus.create_menu_item(
-        %{parent_id: menu.id, query_id: query.id, position: 1},
-        user.id
-      )
-
-    {:ok, _} =
-      Sanbase.Menus.create_menu_item(
-        %{parent_id: menu.id, dashboard_id: dashboard.id, position: 1},
-        user.id
-      )
-
-    # Cannot create item on non-owner menu
-    {:error, _} =
-      Sanbase.Menus.create_menu_item(
-        %{parent_id: menu.id, dashboard_id: dashboard.id, position: 2},
-        user2.id
-      )
-
-    {:ok, sub_menu} =
-      Sanbase.Menus.create_menu(
-        %{
-          name: "MySubMenu",
-          description: "MySubDescription",
-          parent_id: menu.id,
-          position: 1
-        },
-        user.id
-      )
-
-    {:ok, _} = Sanbase.Menus.update_menu(sub_menu.id, %{name: "MySubMenuNewName"}, user.id)
-    # Cannot update non-owner menu
-    {:error, _} = Sanbase.Menus.update_menu(sub_menu.id, %{name: "hehe"}, user2.id)
-    {:ok, fetched_menu} = Sanbase.Menus.get_menu(menu.id, user.id)
-
-    menu_id = menu.id
-    sub_menu_id = sub_menu.id
-    query_id = query.id
-    dashboard_id = dashboard.id
-
-    %{
-      "description" => "MyDescription",
-      "entityId" => ^menu_id,
-      "menuItemId" => nil,
-      "name" => "MyMenu",
-      "entityType" => :menu,
-      "menuItems" => [
-        %{
-          "description" => "MySubDescription",
-          "entityId" => ^sub_menu_id,
-          "menuItems" => [],
-          "name" => "MySubMenuNewName",
-          "position" => 1,
-          "entityType" => :menu
-        },
-        %{
-          "description" => nil,
-          "entityId" => ^dashboard_id,
-          "name" => "Dashboard",
-          "position" => 2,
-          "entityType" => :dashboard
-        },
-        %{
-          "description" => nil,
-          "menuItemId" => query_menu_item_id,
-          "entityId" => ^query_id,
-          "name" => "Query",
-          "position" => 3,
-          "entityType" => :query
-        }
-      ]
-    } = Sanbase.Menus.menu_to_simple_map(fetched_menu)
-
-    # Deleting a menu item does not delete the entity
-
-    Sanbase.Menus.delete_menu_item(query_menu_item_id, user.id)
-    {:ok, _} = Sanbase.Queries.get_query(query_id, user.id)
-
-    # Test cascading deletes
-    for r <- [query, dashboard, sub_menu] do
-      Sanbase.Repo.delete(r)
-    end
-
-    # Check that the menu still exists
-    {:ok, fetched_menu} = Sanbase.Menus.get_menu(menu.id, user.id)
-    # The menu does not have any menu items now
-    [] = fetched_menu.menu_items
-
-    # Deleting the query, dashboard and sub_menu also cascaded and deleted the
-    # menu_items rows
-    menu_item_ids = from(mi in Sanbase.Menus.MenuItem, where: mi.parent_id == ^menu.id)
-    [] = Sanbase.Repo.all(menu_item_ids)
-
-    Sanbase.Repo.delete(menu)
-    {:error, _} = Sanbase.Menus.get_menu(menu.id, user.id)
-
-    {:ok, :success}
-  end
-
   defp do_run(:ecosystem_metrics) do
     args = %{
       from: ~U[2024-02-04 13:57:36.452867Z],
@@ -941,10 +820,10 @@ defmodule Sanbase.RunExamples do
 
     Sanbase.Ecosystem.Metric.aggregated_timeseries_data(
       ["ethereum"],
+      args.metric,
       args.from,
       args.to,
-      args.metric,
-      :sum
+      aggregation: :sum
     )
   end
 end

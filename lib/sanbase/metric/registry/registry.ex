@@ -1,6 +1,8 @@
 defmodule Sanbase.Metric.Registry do
   use Ecto.Schema
 
+  require Logger
+
   import Ecto.Query
   import Ecto.Changeset
   import Sanbase.Metric.Registry.EventEmitter, only: [emit_event: 3]
@@ -47,6 +49,8 @@ defmodule Sanbase.Metric.Registry do
           is_timebound: boolean(),
           has_incomplete_data: boolean(),
           exposed_environments: String.t(),
+          stabilization_period: String.t(),
+          can_mutate: boolean(),
           is_hidden: boolean(),
           is_deprecated: boolean(),
           hard_deprecate_after: DateTime.t(),
@@ -54,6 +58,7 @@ defmodule Sanbase.Metric.Registry do
           data_type: String.t(),
           docs: [%Doc{}],
           status: String.t(),
+          version_scope: String.t(),
           is_verified: boolean(),
           sync_status: String.t(),
           last_sync_datetime: DateTime.t(),
@@ -104,6 +109,9 @@ defmodule Sanbase.Metric.Registry do
 
     field(:exposed_environments, :string, default: "all")
 
+    field(:stabilization_period, :string, default: nil)
+    field(:can_mutate, :boolean, default: nil)
+
     field(:is_hidden, :boolean, default: false)
     field(:is_deprecated, :boolean, default: false)
     field(:hard_deprecate_after, :utc_datetime, default: nil)
@@ -111,6 +119,9 @@ defmodule Sanbase.Metric.Registry do
     field(:data_type, :string, default: "timeseries")
 
     field(:status, :string, default: "released")
+    # The scope of the metric's versions - decides their names and their access.
+    # See Sanbase.Metric.version_scope/1
+    field(:version_scope, :string, default: "global")
     # Sync-related fields
     field(:is_verified, :boolean)
     field(:sync_status, :string)
@@ -130,6 +141,8 @@ defmodule Sanbase.Metric.Registry do
   end
 
   def changeset(%__MODULE__{} = metric_registry, attrs) do
+    attrs = maybe_update_is_template(attrs)
+
     metric_registry
     |> cast(attrs, [
       :access,
@@ -137,6 +150,8 @@ defmodule Sanbase.Metric.Registry do
       :data_type,
       :deprecation_note,
       :exposed_environments,
+      :stabilization_period,
+      :can_mutate,
       :fixed_parameters,
       :hard_deprecate_after,
       :has_incomplete_data,
@@ -153,6 +168,7 @@ defmodule Sanbase.Metric.Registry do
       :sanapi_min_plan,
       :parameters,
       :status,
+      :version_scope,
       :sync_status,
       :last_sync_datetime
     ])
@@ -205,11 +221,13 @@ defmodule Sanbase.Metric.Registry do
     |> validate_inclusion(:data_type, ["timeseries", "histogram", "table"])
     |> validate_inclusion(:exposed_environments, ["all", "none", "stage", "prod"])
     |> validate_inclusion(:access, ["free", "restricted"])
-    |> validate_change(:min_interval, &Validation.validate_min_interval/2)
+    |> validate_change(:stabilization_period, &Validation.validate_interval/2)
+    |> validate_change(:min_interval, &Validation.validate_interval/2)
     |> validate_inclusion(:sync_status, @allowed_sync_statuses)
     |> validate_inclusion(:sanbase_min_plan, ["free", "pro", "max"])
     |> validate_inclusion(:sanapi_min_plan, ["free", "pro", "max"])
     |> validate_inclusion(:status, @allowed_statuses)
+    |> validate_inclusion(:version_scope, Sanbase.Metric.VersionAlias.scopes())
     |> Validation.validate_template_fields()
     |> unique_constraint([:metric, :data_type, :fixed_parameters],
       name: :metric_registry_composite_unique_index
@@ -253,10 +271,14 @@ defmodule Sanbase.Metric.Registry do
     |> changeset(attrs)
     |> then(fn changeset ->
       if changeset.changes != %{} do
-        # If there is any change, then put the metric in not synced and unverified state
+        # If there is any change, then put the metric in not synced and unverified state.
+        # Pass `verified: true` to keep it verified (Approve & Verify) - this is done in
+        # the same update so only one version is recorded.
         # If you want to change these fields either use mark_as_synced and update_is_verified
         # or work with the changeset directly
-        changeset |> put_change(:sync_status, "not_synced") |> put_change(:is_verified, false)
+        changeset
+        |> put_change(:sync_status, "not_synced")
+        |> put_change(:is_verified, Keyword.get(opts, :verified, false))
       else
         changeset
       end
@@ -300,6 +322,47 @@ defmodule Sanbase.Metric.Registry do
   end
 
   @doc ~s"""
+  The identity of a record across environments. The ids differ between
+  stage and prod, so this triple is what identifies the same logical record
+  on both sides. Accepts a struct or a string-keyed map (e.g. a decoded
+  JSON export).
+  """
+  @spec identity_key(t() | map()) :: %{
+          metric: String.t(),
+          data_type: String.t(),
+          fixed_parameters: map()
+        }
+  def identity_key(%__MODULE__{} = registry) do
+    Map.take(Map.from_struct(registry), [:metric, :data_type, :fixed_parameters])
+  end
+
+  def identity_key(%{"metric" => _} = map) do
+    %{
+      metric: Map.fetch!(map, "metric"),
+      data_type: Map.fetch!(map, "data_type"),
+      fixed_parameters: Map.fetch!(map, "fixed_parameters")
+    }
+  end
+
+  @doc ~s"""
+  Convert a struct to a plain string-keyed map containing only the fields
+  that are subject to syncing, as defined by the Jason.Encoder derive.
+  """
+  @spec to_synced_map(t()) :: map()
+  def to_synced_map(%__MODULE__{} = registry) do
+    registry |> Jason.encode!() |> Jason.decode!()
+  end
+
+  @doc ~s"""
+  The names (as strings) of the fields that are subject to syncing,
+  derived from the Jason.Encoder so there is a single source of truth.
+  """
+  @spec synced_field_names() :: [String.t()]
+  def synced_field_names() do
+    to_synced_map(%__MODULE__{}) |> Map.keys()
+  end
+
+  @doc ~s"""
   Invoke all the necessary refresh functions to ensure the data stored
   in persistent_term is refreshed.
   """
@@ -311,6 +374,18 @@ defmodule Sanbase.Metric.Registry do
     true = Sanbase.Clickhouse.MetricAdapter.Registry.refresh_stored_terms()
     true = Sanbase.Metric.Helper.refresh_stored_terms()
     true = Sanbase.Billing.Plan.StandardAccessChecker.refresh_stored_terms()
+    true = Sanbase.Metric.Tag.refresh_stored_terms()
+    # The custom/bundle plan caches resolve their metric sets through the
+    # registry and the tag mappings refreshed above. Returns the list of
+    # plans; it signals failure by raising.
+    Sanbase.Billing.Plan.CustomPlan.Loader.put_plans_in_persistent_term()
+
+    # The metrics directory is built from the maps refreshed above, so it is
+    # dropped last and rebuilt lazily on the next read.
+    :ok = Sanbase.Metric.Catalog.Directory.expire_cache!()
+    # The metrics access page rows are built from the registry and the category
+    # mappings as well.
+    :ok = Sanbase.Billing.Plan.PlanMetricAccess.expire_cache!()
 
     :ok
   end
@@ -351,7 +426,21 @@ defmodule Sanbase.Metric.Registry do
 
         {resolved_list ++ resolved_acc, error_acc}
       rescue
-        _ -> {resolved_acc, [registry | error_acc]}
+        e ->
+          Logger.error("""
+          Metric Registry record failed to resolve.
+          Registry id: #{registry.id}, metric: #{registry.metric}
+          Reason: #{Exception.message(e)}
+          """)
+
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            fingerprint: ["metric_registry_resolve_failed", registry.metric],
+            tags: %{metric: registry.metric},
+            extra: %{registry_id: registry.id}
+          )
+
+          {resolved_acc, [registry | error_acc]}
       end
     end)
   end
@@ -410,4 +499,13 @@ defmodule Sanbase.Metric.Registry do
 
   defp apply_template_parameters(registry) when registry.is_template == false,
     do: [registry]
+
+  defp maybe_update_is_template(attrs) do
+    if metric = attrs["metric"] do
+      {:ok, captures} = Sanbase.TemplateEngine.Captures.extract_captures(metric)
+      Map.put(attrs, "is_template", captures != [])
+    else
+      attrs
+    end
+  end
 end

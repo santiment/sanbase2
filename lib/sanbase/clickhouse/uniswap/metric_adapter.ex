@@ -88,12 +88,12 @@ defmodule Sanbase.Clickhouse.Uniswap.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(_metric, _slug) do
+  def first_datetime(_metric, _slug, _opts) do
     {:ok, ~U[2020-09-14 00:00:00Z]}
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, _slug) do
+  def last_datetime_computed_at(_metric, _slug, _opts) do
     {:ok, Timex.now()}
   end
 
@@ -105,6 +105,12 @@ defmodule Sanbase.Clickhouse.Uniswap.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "1h",
+       # Computed on the fly from the raw ERC20 transfers of the UNI claim contract.
+       # The other metrics derived from the same transfers ingestion use 12h, here we
+       # double it to be on the safe side, as this one is queried live. The set of
+       # claimers is fixed by the contract, so nothing is recalculated after that.
+       stabilization_period: "24h",
+       can_mutate: false,
        default_aggregation: :sum,
        available_aggregations: @aggregations,
        available_selectors: [:slug],
@@ -120,7 +126,8 @@ defmodule Sanbase.Clickhouse.Uniswap.MetricAdapter do
              "https://academy.santiment.net/metrics/deprecated-metrics/deprecated-uniswap-metrics"
          }
        ],
-       is_label_fqn_metric: false
+       is_label_fqn_metric: false,
+       status: "released"
      }}
   end
 
@@ -151,13 +158,13 @@ defmodule Sanbase.Clickhouse.Uniswap.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{address: _address}), do: []
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{contract_address: contract_address}) do
-    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address)
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address, opts)
   end
 
-  def available_metrics(%{slug: slug}) do
+  def available_metrics(%{slug: slug}, _opts) do
     case slug do
       "uniswap" -> {:ok, @metrics}
       _ -> {:ok, []}
@@ -170,7 +177,7 @@ defmodule Sanbase.Clickhouse.Uniswap.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) when metric in @metrics do
+  def available_slugs(metric, _opts) when metric in @metrics do
     available_slugs()
   end
 
@@ -219,7 +226,7 @@ defmodule Sanbase.Clickhouse.Uniswap.MetricAdapter do
         to,
         SUM(value)/1e18 AS amount
       FROM #{address_ordered_table()} FINAL
-      PREWHERE
+      WHERE
         assetRefId = (SELECT asset_ref_id FROM asset_metadata FINAL WHERE name = 'uniswap' LIMIT 1) AND
         from = '0x090d4613473dee047c3f2706764f49e0821d256e' AND
         dt >= toDateTime({{from}}) AND

@@ -21,12 +21,17 @@ defmodule Sanbase.Clickhouse.HistoricalBalance.Utils do
   datetime
   """
   def combine_historical_balances(addresses, fun) when is_function(fun, 1) do
+    ctx = Sanbase.RequestContext.current()
+
     result =
       addresses
-      |> Sanbase.Parallel.map(fn address ->
-        {:ok, balances} = fun.(address)
-        balances
-      end)
+      |> Sanbase.Parallel.map(
+        fn address ->
+          {:ok, balances} = fun.(address)
+          balances
+        end,
+        request_context: ctx
+      )
       |> Enum.zip()
       |> Enum.map(&Tuple.to_list/1)
       |> Enum.map(fn
@@ -61,19 +66,7 @@ defmodule Sanbase.Clickhouse.HistoricalBalance.Utils do
   end
 
   def maybe_fill_gaps_last_seen_balance({:ok, values}) do
-    result =
-      values
-      |> Enum.reduce({[], 0}, fn
-        %{has_changed: 0, datetime: dt}, {acc, last_seen} ->
-          {[%{balance: last_seen, datetime: dt} | acc], last_seen}
-
-        %{balance: balance, datetime: dt}, {acc, _last_seen} ->
-          {[%{balance: balance, datetime: dt} | acc], balance}
-      end)
-      |> elem(0)
-      |> Enum.reverse()
-
-    {:ok, result}
+    {:ok, fill_gaps_last_seen_balance(values)}
   end
 
   def maybe_fill_gaps_last_seen_balance({:error, error}), do: {:error, error}

@@ -59,32 +59,29 @@ defmodule Sanbase.Alert.MaxAlertsPerDayTest do
 
     self_pid = self()
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      mock_fun
-    )
-    |> Sanbase.Mock.prepare_mock(Sanbase.Telegram, :send_message, fn _user, text ->
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, mock_fun)
+
+    Mimic.stub(Sanbase.Telegram, :send_message, fn _user, text ->
       send(self_pid, {:telegram_to_self, text})
       {:ok, "OK"}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
 
-      # Three triggers have been evaluted with the limit of alerts per day being 3
-      # One trigger succesfully sends
-      # The second trigger fires the limit reached notification
-      # The third trigger neither sends a notification nor re-sends the limit
-      # reached notification
-      assert_receive({:telegram_to_self, triggered_msg})
-      assert triggered_msg =~ "Active Addresses for the last 24 hours is above 300"
+    Sanbase.Alert.Scheduler.run_alert(MetricTriggerSettings)
 
-      assert_receive({:telegram_to_self, limit_reached_msg})
+    # Three triggers have been evaluted with the limit of alerts per day being 3
+    # One trigger succesfully sends
+    # The second trigger fires the limit reached notification
+    # The third trigger neither sends a notification nor re-sends the limit
+    # reached notification
+    assert_receive({:telegram_to_self, triggered_msg})
+    assert triggered_msg =~ "Active Addresses for the last 24 hours is above 300"
 
-      assert limit_reached_msg =~
-               "Your maximum amount of telegram alert notifications per day has been reached"
+    assert_receive({:telegram_to_self, limit_reached_msg})
 
-      refute_receive({:telegram_to_self, _}, 1000)
-    end)
+    assert limit_reached_msg =~
+             "Your maximum amount of telegram alert notifications per day has been reached"
+
+    # run_alert sends synchronously, so any third message is already here
+    refute_received({:telegram_to_self, _})
   end
 end

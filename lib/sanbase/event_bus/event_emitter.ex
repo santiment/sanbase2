@@ -38,7 +38,7 @@ defmodule Sanbase.EventBus.EventEmitter do
 
       @doc ~s"""
       Emit an event built from the provided arguments.
-      If no error, occured, the first argument is returned as-is, so the function
+      If no error occurred, the first argument is returned as-is, so the function
       can be used inside pipelines.
       If changeset param is passed in the args it emits event only if there are actual
       changes in the changeset.
@@ -53,49 +53,19 @@ defmodule Sanbase.EventBus.EventEmitter do
       end
 
       def emit_event(arg, event_type, args) do
-        case __MODULE__.handle_event(arg, event_type, args) do
-          :ok ->
-            maybe_wait(__MODULE__, event_type)
-            arg
-
-          error ->
-            raise(
-              ReturnResultError,
-              """
-              The handle_event/3 implementation for the event type :#{event_type} \
-              returned an error: #{inspect(error)}.
-              """
-            )
-        end
+        :ok = __MODULE__.handle_event(arg, event_type, args)
+        maybe_wait(__MODULE__, event_type)
+        arg
       end
 
-      # In test enviroment, if the test ends before the subscribers successfully
-      # handled the event, there will be errors.
+      # In the test build, wait until the subscribers have handled the events just
+      # emitted: a test that ends before them takes away their sandbox connection.
       case Application.compile_env(:sanbase, :env) do
         :test ->
-          defp maybe_wait(module, event_type, count \\ 5) do
-            ets_table = String.to_existing_atom("eb_ew_#{module.topic()}")
-            # Until a better solution is present, introduce some milliseconds
-            # sleep after the event is emitted so there's time for the subcribers
-            # to pick it up and do the work.
-            Process.sleep(10)
-
-            try do
-              events = :ets.tab2list(ets_table)
-
-              if count > 0 and events != [] do
-                maybe_wait(module, event_type, count - 1)
-              end
-            rescue
-              _ ->
-                :ok
-            end
-          end
+          defp maybe_wait(_module, _event_type), do: Sanbase.EventBus.await_emitted()
 
         _ ->
-          defp maybe_wait(_module, _event_type, _count \\ 5) do
-            :ok
-          end
+          defp maybe_wait(_module, _event_type), do: :ok
       end
     end
   end

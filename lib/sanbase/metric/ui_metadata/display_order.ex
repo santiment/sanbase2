@@ -1,8 +1,6 @@
 defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   use Ecto.Schema
 
-  require Logger
-
   import Ecto.Changeset
   import Ecto.Query
 
@@ -13,8 +11,9 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   alias Sanbase.Metric.UIMetadata.MetricsImporter
 
   @allowed_chart_styles ["filledLine", "greenRedBar", "bar", "line", "area", "reference"]
-  @allowed_unit_formats ["", "usd", "percent"]
+  @allowed_unit_formats ["", "usd", "percent", "mvrv_percent"]
   @allowed_metric_types ["metric", "query"]
+  @allowed_statuses [:live, :hidden, :under_maintenance]
 
   @type t :: %__MODULE__{
           id: integer(),
@@ -27,12 +26,14 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
           code_module: String.t(),
           metric_registry_id: integer(),
           ui_human_readable_name: String.t(),
+          short_label: String.t(),
           ui_key: String.t(),
           chart_style: String.t(),
           unit: String.t(),
           description: String.t(),
           args: map(),
           type: String.t(),
+          status: atom(),
           inserted_at: DateTime.t(),
           updated_at: DateTime.t()
         }
@@ -41,12 +42,14 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
     field(:metric, :string)
     field(:registry_metric, :string)
     field(:ui_human_readable_name, :string)
+    field(:short_label, :string)
     field(:ui_key, :string)
     field(:chart_style, :string, default: "line")
     field(:unit, :string, default: "")
     field(:description, :string)
     field(:args, :map, default: %{})
     field(:type, :string, default: "metric")
+    field(:status, Ecto.Enum, values: @allowed_statuses, default: :live)
 
     field(:display_order, :integer)
 
@@ -72,16 +75,150 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
       :code_module,
       :metric_registry_id,
       :ui_human_readable_name,
+      :short_label,
       :ui_key,
       :chart_style,
       :unit,
       :description,
       :args,
-      :type
+      :type,
+      :status
     ])
-    |> validate_required([:category_id, :display_order])
+    |> validate_required([:display_order, :category_id])
     |> validate_inclusion(:source_type, ["registry", "code"])
     |> validate_inclusion(:type, @allowed_metric_types)
+  end
+
+  @doc """
+  Get all variants of a metric (multiple display order entries with different args).
+  """
+  def get_metric_variants(metric) when is_binary(metric) do
+    query =
+      from(m in __MODULE__,
+        where: m.metric == ^metric,
+        order_by: [asc: m.display_order],
+        preload: [:category, :group, :metric_registry]
+      )
+
+    Repo.all(query)
+  end
+
+  @doc """
+  Check if a metric has multiple variants.
+  """
+  def has_variants?(metric) when is_binary(metric) do
+    count =
+      Repo.one(
+        from(m in __MODULE__,
+          where: m.metric == ^metric,
+          select: count(m.id)
+        )
+      )
+
+    count > 1
+  end
+
+  @doc """
+  Create a new variant of an existing metric by copying and modifying its display order entry.
+  """
+  def create_variant(metric, new_args, opts \\ []) do
+    case by_metric(metric) do
+      nil ->
+        {:error, "Base metric not found"}
+
+      base_metric ->
+        new_ui_key = Keyword.get(opts, :ui_key) || generate_variant_ui_key(metric, new_args)
+
+        if ui_key_exists?(new_ui_key) do
+          {:error, "UI key #{new_ui_key} already exists"}
+        else
+          variant_attrs = %{
+            metric: base_metric.metric,
+            registry_metric: base_metric.registry_metric,
+            category_id: base_metric.category_id,
+            group_id: base_metric.group_id,
+            display_order: base_metric.display_order,
+            source_type: base_metric.source_type,
+            code_module: base_metric.code_module,
+            metric_registry_id: base_metric.metric_registry_id,
+            ui_human_readable_name:
+              Keyword.get(opts, :ui_human_readable_name, base_metric.ui_human_readable_name),
+            short_label: Keyword.get(opts, :short_label, base_metric.short_label),
+            ui_key: new_ui_key,
+            chart_style: Keyword.get(opts, :chart_style, base_metric.chart_style),
+            unit: Keyword.get(opts, :unit, base_metric.unit),
+            description: Keyword.get(opts, :description, base_metric.description),
+            args: new_args,
+            type: base_metric.type,
+            status: Keyword.get(opts, :status, base_metric.status)
+          }
+
+          create(variant_attrs)
+        end
+    end
+  end
+
+  defp ui_key_exists?(ui_key) do
+    Repo.exists?(from(m in __MODULE__, where: m.ui_key == ^ui_key))
+  end
+
+  defp generate_variant_ui_key(metric, args) do
+    args_hash =
+      args
+      |> Jason.encode!()
+      |> then(&:crypto.hash(:md5, &1))
+      |> Base.encode16(case: :lower)
+      |> String.slice(0..7)
+
+    "#{metric}_#{args_hash}"
+  end
+
+  @doc """
+  Auto-populate category and group from metric_category_mappings if available.
+  Returns the attrs map with new_category_id and new_group_id added if found.
+  """
+  def auto_populate_from_categorization(attrs) do
+    alias Sanbase.Metric.Category.MetricCategoryMapping
+
+    mapping =
+      cond do
+        attrs[:metric_registry_id] ->
+          MetricCategoryMapping.get_by_metric_registry_id(attrs[:metric_registry_id])
+          |> List.first()
+
+        attrs[:code_module] && attrs[:metric] ->
+          MetricCategoryMapping.get_by_module_and_metric(
+            attrs[:code_module],
+            attrs[:metric]
+          )
+          |> List.first()
+
+        true ->
+          nil
+      end
+
+    if mapping do
+      attrs
+      |> Map.put(:new_category_id, mapping.category_id)
+      |> Map.put(:new_group_id, mapping.group_id)
+    else
+      attrs
+    end
+  end
+
+  @doc """
+  Check if a metric is categorized in the new categorization system.
+  """
+  def categorized?(metric_or_registry_id) do
+    alias Sanbase.Metric.Category.MetricCategoryMapping
+
+    case metric_or_registry_id do
+      id when is_integer(id) ->
+        MetricCategoryMapping.get_by_metric_registry_id(id) != []
+
+      metric when is_binary(metric) ->
+        MetricCategoryMapping.get_by_module_and_metric("", metric) != []
+    end
   end
 
   def create(attrs) do
@@ -99,28 +236,44 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   @doc """
   Increment the display_order of a record by its ID.
   """
+  @spec increment_display_order(integer()) ::
+          {:ok, t()} | {:error, Ecto.Changeset.t() | String.t()}
   def increment_display_order(id) when is_integer(id) do
-    case by_id(id) do
-      nil ->
-        {:error, "Record not found"}
-
-      record ->
-        updated_attrs = %{display_order: record.display_order + 1}
-        do_update(record, updated_attrs)
-    end
+    update_by_id(id, fn record -> %{display_order: record.display_order + 1} end)
   end
 
   @doc """
   Decrement the display_order of a record by its ID.
   """
+  @spec decrement_display_order(integer()) ::
+          {:ok, t()} | {:error, Ecto.Changeset.t() | String.t()}
   def decrement_display_order(id) when is_integer(id) do
-    case by_id(id) do
-      nil ->
-        {:error, "Record not found"}
+    update_by_id(id, fn record -> %{display_order: record.display_order - 1} end)
+  end
 
-      record ->
-        updated_attrs = %{display_order: record.display_order - 1}
-        do_update(record, updated_attrs)
+  @doc """
+  Update the status of a record by its ID.
+  The status does not affect which records are returned by the API — it is
+  returned as a field so the consumer can decide how to display the metric.
+
+  Allowed statuses: #{inspect(@allowed_statuses)}
+
+  ## Examples
+
+      iex> {:ok, %DisplayOrder{status: :hidden}} = DisplayOrder.update_status(record.id, :hidden)
+      iex> DisplayOrder.update_status(-1, :live)
+      {:error, "Record not found"}
+  """
+  @spec update_status(integer(), atom() | String.t()) ::
+          {:ok, t()} | {:error, Ecto.Changeset.t() | String.t()}
+  def update_status(id, status) when is_integer(id) do
+    update_by_id(id, fn _record -> %{status: status} end)
+  end
+
+  defp update_by_id(id, attrs_fun) when is_integer(id) do
+    case Repo.get(__MODULE__, id) do
+      nil -> {:error, "Record not found"}
+      record -> do_update(record, attrs_fun.(record))
     end
   end
 
@@ -158,7 +311,8 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   @doc """
   Get all metric display order entries ordered by category, group, and display_order.
   """
-  def all_ordered do
+  @spec all_ordered() :: [t()]
+  def all_ordered() do
     categories = Category.all_ordered()
 
     category_order_map =
@@ -261,7 +415,8 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   Get the ordered list of all metrics with their metadata.
   This combines data from both the metric registry and the display order table.
   """
-  def get_ordered_metrics do
+  @spec get_ordered_metrics() :: %{metrics: [map()], categories: [map()]}
+  def get_ordered_metrics() do
     ordered_metrics = all_ordered()
 
     categories = Category.all_ordered()
@@ -288,6 +443,7 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
           metric: metric,
           registry_metric: registry_metric,
           ui_human_readable_name: display_order.ui_human_readable_name || metric,
+          short_label: display_order.short_label,
           ui_key: display_order.ui_key,
           category_id: display_order.category_id,
           category_name: category_name,
@@ -301,6 +457,7 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
           metric_registry_id: display_order.metric_registry_id,
           args: display_order.args || %{},
           is_new: is_new?(display_order.inserted_at),
+          status: display_order.status,
           display_order: display_order.display_order,
           inserted_at: display_order.inserted_at,
           updated_at: display_order.updated_at,
@@ -320,6 +477,7 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   """
   def add_metric(metric_name, category_id, group_id \\ nil, opts \\ []) do
     ui_human_readable_name = Keyword.get(opts, :ui_human_readable_name, metric_name)
+    short_label = Keyword.get(opts, :short_label)
     ui_key = Keyword.get(opts, :ui_key)
     chart_style = Keyword.get(opts, :chart_style, "line")
     unit = Keyword.get(opts, :unit, "")
@@ -376,6 +534,7 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
       metric_registry_id: metric_registry_id,
       registry_metric: registry_metric,
       ui_human_readable_name: ui_human_readable_name,
+      short_label: short_label,
       ui_key: ui_key,
       chart_style: chart_style,
       unit: unit,
@@ -430,6 +589,19 @@ defmodule Sanbase.Metric.UIMetadata.DisplayOrder do
   """
   def get_available_metric_types do
     @allowed_metric_types
+  end
+
+  @doc """
+  Get all available statuses.
+
+  ## Examples
+
+      iex> Sanbase.Metric.UIMetadata.DisplayOrder.get_available_statuses()
+      [:live, :hidden, :under_maintenance]
+  """
+  @spec get_available_statuses() :: [atom()]
+  def get_available_statuses() do
+    @allowed_statuses
   end
 
   @doc """

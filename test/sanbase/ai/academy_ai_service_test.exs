@@ -2,13 +2,13 @@ defmodule Sanbase.AI.AcademyAIServiceTest do
   use Sanbase.DataCase, async: false
 
   import Sanbase.Factory
-  import Mox
-  import ExUnit.CaptureLog
 
   alias Sanbase.AI.AcademyAIService
   alias Sanbase.Chat
+  alias Sanbase.Knowledge.{AcademyArticle, AcademyArticleChunk}
+  alias Sanbase.Repo
 
-  setup :verify_on_exit!
+  @embedding_size 1536
 
   setup do
     user = insert(:user)
@@ -37,335 +37,308 @@ defmodule Sanbase.AI.AcademyAIServiceTest do
     }
   end
 
-  describe "generate_academy_response/4" do
-    test "generates response with chat history", %{user: user, chat: chat} do
-      question = "What are the risks of DeFi?"
+  describe "semantic_search/2" do
+    test "returns the matching academy chunks ordered by relevance, without LLM synthesis" do
+      article =
+        insert_article(
+          title: "MVRV Guide",
+          academy_url: "https://academy.santiment.net/metrics/mvrv/",
+          github_path: "src/metrics/mvrv.md"
+        )
 
-      mock_response = %{
-        "answer" =>
-          "DeFi risks include smart contract vulnerabilities, liquidity risks, and regulatory uncertainties.",
-        "confidence" => "high",
-        "sources" => [
-          %{
-            "number" => 0,
-            "title" => "DeFi Risk Assessment Guide",
-            "url" => "https://academy.santiment.net/defi-risks",
-            "similarity" => 0.95,
-            "chunks_count" => 3
-          }
-        ],
-        "chunks_used" => 3,
-        "search_time_ms" => 150,
-        "generation_time_ms" => 800,
-        "total_time_ms" => 950
-      }
+      # The relevant chunk shares the query embedding (similarity ~1); the other
+      # is orthogonal (similarity ~0), so vector search ranks the relevant one first.
+      insert_chunk(article,
+        chunk_index: 0,
+        heading: "MVRV",
+        content: "MVRV compares market value to realized value.",
+        embedding: unit_vector(0)
+      )
 
-      # Mock Req.post using prepare_mock2
-      http_response = %Req.Response{status: 200, body: mock_response}
+      insert_chunk(article,
+        chunk_index: 1,
+        heading: "Unrelated",
+        content: "Something completely unrelated to the query.",
+        embedding: unit_vector(5)
+      )
 
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
+      with_query_embedding(unit_vector(0), fn ->
+        assert {:ok, [first, second]} = AcademyAIService.semantic_search("what is mvrv", top_k: 5)
 
-        assert {:ok, response} =
-                 AcademyAIService.generate_academy_response(
-                   question,
-                   chat.id,
-                   message_id,
-                   user.id
-                 )
+        assert first.title == "MVRV Guide"
+        assert first.url == "https://academy.santiment.net/metrics/mvrv/"
+        assert first.heading == "MVRV"
+        assert first.chunk == "MVRV compares market value to realized value."
+        assert is_number(first.similarity)
 
-        expected_answer =
-          "DeFi risks include smart contract vulnerabilities, liquidity risks, and regulatory uncertainties."
-
-        expected_sources = [
-          %{
-            "number" => 0,
-            "title" => "DeFi Risk Assessment Guide",
-            "url" => "https://academy.santiment.net/defi-risks",
-            "similarity" => 0.95,
-            "chunks_count" => 3
-          }
-        ]
-
-        assert response == %{answer: expected_answer, sources: expected_sources}
+        # The orthogonal chunk is still returned but ranks lower.
+        assert second.heading == "Unrelated"
+        assert first.similarity >= second.similarity
       end)
     end
 
-    test "generates response for anonymous user", %{chat: chat} do
-      question = "What is Santiment?"
+    test "respects the :top_k option" do
+      article = insert_article()
 
-      mock_response = %{
-        "answer" => "Santiment is a crypto analytics platform.",
-        "confidence" => "high",
-        "sources" => []
-      }
+      for index <- 0..4 do
+        insert_chunk(article,
+          chunk_index: index,
+          content: "Chunk #{index}",
+          embedding: unit_vector(index)
+        )
+      end
 
-      http_response = %Req.Response{status: 200, body: mock_response}
-
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
-
-        assert {:ok, response} =
-                 AcademyAIService.generate_academy_response(
-                   question,
-                   chat.id,
-                   message_id,
-                   nil
-                 )
-
-        assert response == %{answer: "Santiment is a crypto analytics platform.", sources: []}
+      with_query_embedding(unit_vector(0), fn ->
+        assert {:ok, results} = AcademyAIService.semantic_search("query", top_k: 2)
+        assert length(results) == 2
       end)
     end
 
-    test "handles response with sources without URLs", %{user: user, chat: chat} do
-      question = "What is DeFi?"
+    test "returns at most 2 chunks per article while other articles can fill the slots" do
+      long_page =
+        insert_article(
+          title: "Long",
+          academy_url: "https://academy.santiment.net/long/",
+          github_path: "long.md"
+        )
 
-      mock_response = %{
-        "answer" => "DeFi stands for decentralized finance.",
-        "confidence" => "medium",
-        "sources" => [
-          %{
-            "number" => 0,
-            "title" => "DeFi Introduction",
-            "similarity" => 0.88
-          }
-        ]
-      }
+      other =
+        insert_article(
+          title: "Other",
+          academy_url: "https://academy.santiment.net/other/",
+          github_path: "other.md"
+        )
 
-      http_response = %Req.Response{status: 200, body: mock_response}
+      # Four near-identical chunks of the long page all beat the other page's chunk.
+      for index <- 0..3 do
+        insert_chunk(long_page,
+          chunk_index: index,
+          content: "Long chunk #{index}",
+          embedding: near_vector(0, 1, 0.01 * index)
+        )
+      end
 
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
+      insert_chunk(other,
+        chunk_index: 0,
+        content: "Other chunk",
+        embedding: near_vector(0, 1, 0.5)
+      )
 
-        assert {:ok, response} =
-                 AcademyAIService.generate_academy_response(
-                   question,
-                   chat.id,
-                   message_id,
-                   user.id
-                 )
+      with_query_embedding(unit_vector(0), fn ->
+        assert {:ok, results} = AcademyAIService.semantic_search("query", top_k: 3)
+        assert Enum.map(results, & &1.title) == ["Long", "Long", "Other"]
 
-        expected_sources = [
-          %{
-            "number" => 0,
-            "title" => "DeFi Introduction",
-            "similarity" => 0.88
-          }
-        ]
+        assert {:ok, uncapped} =
+                 AcademyAIService.semantic_search("query", top_k: 3, max_chunks_per_article: nil)
 
-        assert response == %{
-                 answer: "DeFi stands for decentralized finance.",
-                 sources: expected_sources
-               }
+        assert Enum.map(uncapped, & &1.title) == ["Long", "Long", "Long"]
       end)
     end
 
-    test "handles API error response", %{user: user, chat: chat} do
-      http_response = %Req.Response{status: 500, body: %{}}
+    test "clamps :top_k to 1..50" do
+      article = insert_article()
+      insert_chunk(article, chunk_index: 0, content: "Only chunk", embedding: unit_vector(0))
 
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
-
-        # Capture logs to suppress error messages during test
-        capture_log(fn ->
-          assert {:error, error} =
-                   AcademyAIService.generate_academy_response(
-                     "What is DeFi?",
-                     chat.id,
-                     message_id,
-                     user.id
-                   )
-
-          assert error == "Failed to get Academy response"
-        end)
+      with_query_embedding(unit_vector(0), fn ->
+        assert {:ok, [_]} = AcademyAIService.semantic_search("query", top_k: -5)
       end)
     end
 
-    test "handles network error", %{user: user, chat: chat} do
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:error, %Req.TransportError{reason: :timeout}})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
-
-        # Capture logs to suppress error messages during test
-        capture_log(fn ->
-          assert {:error, error} =
-                   AcademyAIService.generate_academy_response(
-                     "What is DeFi?",
-                     chat.id,
-                     message_id,
-                     user.id
-                   )
-
-          assert error == "Failed to get Academy response"
-        end)
-      end)
-    end
-
-    test "handles empty chat (no history)", %{user: user} do
-      # Create a new chat with no messages
-      {:ok, empty_chat} = Chat.create_chat(%{title: "Empty Chat"})
-
-      mock_response = %{
-        "answer" => "This is a response without chat history.",
-        "confidence" => "high",
-        "sources" => []
-      }
-
-      http_response = %Req.Response{status: 200, body: mock_response}
-
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
-
-        assert {:ok, response} =
-                 AcademyAIService.generate_academy_response(
-                   "What is blockchain?",
-                   empty_chat.id,
-                   message_id,
-                   user.id
-                 )
-
-        assert response == %{
-                 answer: "This is a response without chat history.",
-                 sources: []
-               }
-      end)
-    end
-
-    test "builds correct chat history format", %{user: user, chat: chat} do
-      question = "Tell me more about crypto trading"
-
-      mock_response = %{
-        "answer" => "Crypto trading involves buying and selling cryptocurrencies.",
-        "confidence" => "high",
-        "sources" => []
-      }
-
-      http_response = %Req.Response{status: 200, body: mock_response}
-
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        message_id = Ecto.UUID.generate()
-
-        assert {:ok, response} =
-                 AcademyAIService.generate_academy_response(
-                   question,
-                   chat.id,
-                   message_id,
-                   user.id
-                 )
-
-        assert response.answer == "Crypto trading involves buying and selling cryptocurrencies."
+    test "returns an empty list when there are no academy chunks" do
+      with_query_embedding(unit_vector(0), fn ->
+        assert {:ok, []} = AcademyAIService.semantic_search("query")
       end)
     end
   end
 
-  describe "generate_standalone_response/3" do
-    test "generates response with suggestions for standalone question" do
-      question = "What are the key DeFi metrics to track?"
+  describe "answer/2" do
+    setup do
+      article =
+        insert_article(
+          title: "MVRV",
+          academy_url: "https://academy.santiment.net/metrics/mvrv/",
+          github_path: "src/metrics/mvrv.md"
+        )
 
-      mock_response = %{
-        "answer" => "Key DeFi metrics include TVL, volume, and active addresses.",
-        "confidence" => "high",
-        "sources" => [
-          %{
-            "number" => 0,
-            "title" => "DeFi Metrics Guide",
-            "url" => "https://academy.santiment.net/defi-metrics",
-            "similarity" => 0.92
-          }
-        ],
-        "suggestions" => [
-          "How to calculate Total Value Locked (TVL)?",
-          "What is the significance of trading volume in DeFi?",
-          "How do active addresses indicate DeFi adoption?"
-        ],
-        "suggestions_confidence" => "high",
-        "total_time_ms" => 1250
-      }
+      insert_chunk(article,
+        chunk_index: 0,
+        heading: "MVRV",
+        content: "MVRV compares market value to realized value.",
+        embedding: unit_vector(0)
+      )
 
-      http_response = %Req.Response{status: 200, body: mock_response}
+      :ok
+    end
 
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
+    test "searches the question as-is when there is no history" do
+      parent = self()
+
+      answer_mocks(parent, fn :rewrite -> flunk("no rewrite without history") end)
       |> Sanbase.Mock.run_with_mocks(fn ->
-        assert {:ok, response} =
-                 AcademyAIService.generate_standalone_response(question, nil, true)
+        assert {:ok, %{search_query: "What is MVRV?", sources: [%{"title" => "MVRV"}]}} =
+                 AcademyAIService.answer("What is MVRV?", include_suggestions: false)
 
-        assert response.answer == "Key DeFi metrics include TVL, volume, and active addresses."
-        assert response.confidence == "high"
-        assert response.suggestions_confidence == "high"
-        assert length(response.suggestions) == 3
-        assert response.total_time_ms == 1250
-
-        assert Enum.member?(response.suggestions, "How to calculate Total Value Locked (TVL)?")
-
-        assert Enum.member?(
-                 response.suggestions,
-                 "What is the significance of trading volume in DeFi?"
-               )
-
-        assert Enum.member?(
-                 response.suggestions,
-                 "How do active addresses indicate DeFi adoption?"
-               )
+        assert_received {:embedded, ["What is MVRV?"]}
+        assert_received {:prompt, :answer, answer_prompt}
+        refute answer_prompt =~ "Interpreted as"
       end)
     end
 
-    test "generates response without suggestions when disabled" do
-      question = "What is yield farming?"
+    test "rewrites a follow-up into a standalone search query using the history" do
+      parent = self()
 
-      mock_response = %{
-        "answer" => "Yield farming involves lending crypto assets to earn rewards.",
-        "confidence" => "medium",
-        "sources" => [],
-        "total_time_ms" => 800
-      }
+      history = [
+        %{role: "user", content: "What is MVRV?"},
+        %{role: "assistant", content: "A ratio [1]."}
+      ]
 
-      http_response = %Req.Response{status: 200, body: mock_response}
-
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
+      answer_mocks(parent, fn :rewrite -> {:ok, "How is MVRV calculated?"} end)
       |> Sanbase.Mock.run_with_mocks(fn ->
-        assert {:ok, response} =
-                 AcademyAIService.generate_standalone_response(question, nil, false)
+        assert {:ok, %{search_query: "How is MVRV calculated?"}} =
+                 AcademyAIService.answer("How is it calculated?",
+                   chat_history: history,
+                   include_suggestions: false
+                 )
 
-        assert response.answer == "Yield farming involves lending crypto assets to earn rewards."
-        assert response.confidence == "medium"
-        assert response.suggestions == []
-        assert response.suggestions_confidence == ""
-        assert response.total_time_ms == 800
+        assert_received {:embedded, ["How is MVRV calculated?"]}
+        assert_received {:prompt, :rewrite, rewrite_prompt}
+        assert rewrite_prompt =~ "User: What is MVRV?"
+        assert rewrite_prompt =~ "Latest question: How is it calculated?"
+
+        # The answer prompt keeps the user's own question plus the rewrite.
+        assert_received {:prompt, :answer, answer_prompt}
+        assert answer_prompt =~ "Question: How is it calculated?"
+        assert answer_prompt =~ "(Interpreted as: How is MVRV calculated?)"
       end)
     end
 
-    test "handles standalone API error" do
-      http_response = %Req.Response{status: 500, body: %{}}
+    test "searches the raw question when the rewrite fails" do
+      history = [%{role: "user", content: "What is MVRV?"}]
 
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:ok, http_response})
+      answer_mocks(self(), fn :rewrite -> {:error, "timeout"} end)
       |> Sanbase.Mock.run_with_mocks(fn ->
-        # Capture logs to suppress error messages during test
-        capture_log(fn ->
-          assert {:error, error} =
-                   AcademyAIService.generate_standalone_response("What is DeFi?", nil, true)
-
-          assert error == "Failed to get Academy response"
-        end)
+        assert {:ok, %{search_query: "How is it calculated?"}} =
+                 AcademyAIService.answer("How is it calculated?",
+                   chat_history: history,
+                   include_suggestions: false
+                 )
       end)
     end
+  end
 
-    test "handles network error for standalone request" do
-      Sanbase.Mock.prepare_mock2(&Req.post/2, {:error, %Req.TransportError{reason: :timeout}})
+  describe "generate_local_response/4 history" do
+    test "sends the latest messages, without the current question", %{chat: chat} do
+      # The setup chat has 2 messages; add 10 more turns, then the current question.
+      for i <- 1..10 do
+        add_message_at(chat.id, "question #{i}", :user, 2 * i)
+        add_message_at(chat.id, "answer #{i}", :assistant, 2 * i + 1)
+      end
+
+      add_message_at(chat.id, "How is it calculated?", :user, 100)
+
+      parent = self()
+
+      answer_mocks(parent, fn :rewrite -> {:ok, "rewritten"} end)
       |> Sanbase.Mock.run_with_mocks(fn ->
-        # Capture logs to suppress error messages during test
-        capture_log(fn ->
-          assert {:error, error} =
-                   AcademyAIService.generate_standalone_response("What is DeFi?", nil, true)
+        {:ok, _} =
+          AcademyAIService.generate_local_response("How is it calculated?", chat.id, nil, false)
 
-          assert error == "Failed to get Academy response"
-        end)
+        assert_received {:prompt, :answer, prompt}
+        [_, history] = String.split(prompt, "Recent conversation history:")
+        assert history =~ "answer 10"
+        assert history =~ "question 8"
+        refute history =~ "What is DeFi?"
+        refute history =~ "User: How is it calculated?"
       end)
     end
+  end
+
+  # Helpers
+
+  # Messages inserted in one test share a timestamp (second precision), so each
+  # gets an explicit one, `seconds` after the setup messages.
+  defp add_message_at(chat_id, content, role, seconds) do
+    {:ok, message} = Chat.add_message_to_chat(chat_id, content, role, %{})
+
+    message
+    |> Ecto.Changeset.change(
+      inserted_at:
+        NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second) |> NaiveDateTime.add(seconds)
+    )
+    |> Repo.update!()
+  end
+
+  # Mocks the embedding (reporting the embedded texts) and `Question.ask/2`:
+  # the rewrite call is answered by `rewrite`, the answer call cites source [1].
+  defp answer_mocks(parent, rewrite) do
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn texts, _size ->
+      send(parent, {:embedded, texts})
+      {:ok, [unit_vector(0)]}
+    end)
+
+    Sanbase.Mock.prepare_mock(Sanbase.OpenAI.Question, :ask, fn prompt, opts ->
+      case opts[:generation_name] do
+        "academy.qa.rewrite" ->
+          send(parent, {:prompt, :rewrite, prompt})
+          rewrite.(:rewrite)
+
+        _ ->
+          send(parent, {:prompt, :answer, prompt})
+          {:ok, "MVRV is a ratio [1]."}
+      end
+    end)
+  end
+
+  defp insert_article(attrs \\ []) do
+    defaults = %{
+      title: "Academy Article",
+      academy_url: "https://academy.santiment.net/article/",
+      github_path: "src/article.md",
+      content_sha: "sha-#{System.unique_integer([:positive])}",
+      is_stale: false
+    }
+
+    %AcademyArticle{}
+    |> AcademyArticle.changeset(Map.merge(defaults, Map.new(attrs)))
+    |> Repo.insert!()
+  end
+
+  defp insert_chunk(article, attrs) do
+    attrs = Map.new(attrs)
+
+    %AcademyArticleChunk{}
+    |> AcademyArticleChunk.changeset(%{
+      article_id: article.id,
+      chunk_index: Map.fetch!(attrs, :chunk_index),
+      heading: Map.get(attrs, :heading),
+      content: Map.fetch!(attrs, :content),
+      embedding: Map.fetch!(attrs, :embedding),
+      is_stale: false
+    })
+    |> Repo.insert!()
+  end
+
+  # A unit vector with 1.0 at `index` and zeros elsewhere. Two unit vectors at
+  # the same index are identical (cosine similarity 1); at different indices
+  # they are orthogonal (cosine similarity 0).
+  # Unit vector mostly along `main` with a `weight` component along `other`.
+  defp near_vector(main, other, weight) do
+    norm = :math.sqrt(1 + weight * weight)
+
+    List.duplicate(0.0, @embedding_size)
+    |> List.replace_at(main, 1 / norm)
+    |> List.replace_at(other, weight / norm)
+  end
+
+  defp unit_vector(index) do
+    List.duplicate(0.0, @embedding_size) |> List.replace_at(index, 1.0)
+  end
+
+  defp with_query_embedding(embedding, fun) do
+    Mimic.stub(Sanbase.AI.Embedding, :generate_embeddings, fn _, _ ->
+      {:ok, [embedding]}
+    end)
+
+    fun.()
   end
 end

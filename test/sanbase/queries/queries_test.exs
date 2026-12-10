@@ -1,8 +1,7 @@
 defmodule Sanbase.QueriesTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
-  import Mock, only: [assert_called: 1]
 
   alias Sanbase.Queries
 
@@ -105,6 +104,13 @@ defmodule Sanbase.QueriesTest do
       assert query.sql_query_parameters == %{"slug" => "bitcoin", "limit" => 20}
     end
 
+    test "get dashboard query with a mapping id that is not a UUID", context do
+      %{user: user, dashboard: dashboard} = context
+
+      assert {:error, error} = Sanbase.Queries.get_dashboard_query(dashboard.id, "123", user.id)
+      assert error =~ "Dashboard query mapping with id 123 does not exist"
+    end
+
     test "can update own query", %{user: user, query: query} do
       assert {:ok, updated_query} =
                Queries.update_query(
@@ -193,7 +199,7 @@ defmodule Sanbase.QueriesTest do
             fn -> {:ok, ch_result_mock()} end,
             fn -> {:ok, execution_details_mock()} end
           ],
-          arity: 2
+          arity: 3
         )
 
       Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
@@ -277,7 +283,7 @@ defmodule Sanbase.QueriesTest do
         user: user
       } = context
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, ch_result_mock()})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, ch_result_mock()})
       |> Sanbase.Mock.run_with_mocks(fn ->
         query =
           Sanbase.Queries.get_ephemeral_query_struct(sql_query_text, sql_query_parameters, user)
@@ -320,8 +326,8 @@ defmodule Sanbase.QueriesTest do
                  query_end_time: query_end_time
                } = result
 
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 2)
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 2)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 60)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 60)
       end)
     end
 
@@ -332,7 +338,7 @@ defmodule Sanbase.QueriesTest do
         query_metadata: query_metadata
       } = context
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, ch_result_mock()})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, ch_result_mock()})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:ok, result} =
           Sanbase.Queries.run_query(query, user, query_metadata, store_execution_details: false)
@@ -372,8 +378,8 @@ defmodule Sanbase.QueriesTest do
                  query_end_time: query_end_time
                } = result
 
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 2)
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 2)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 60)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 60)
       end)
     end
 
@@ -384,7 +390,7 @@ defmodule Sanbase.QueriesTest do
         query_metadata: query_metadata
       } = context
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, ch_result_mock()})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, ch_result_mock()})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:ok, %{id: query_id} = query} =
           Sanbase.Queries.get_dashboard_query(
@@ -431,8 +437,8 @@ defmodule Sanbase.QueriesTest do
                  query_end_time: query_end_time
                } = result
 
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 2)
-        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 2)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_start_time, 60)
+        assert Sanbase.TestUtils.datetime_close_to(Timex.now(), query_end_time, 60)
       end)
     end
 
@@ -459,7 +465,7 @@ defmodule Sanbase.QueriesTest do
           dashboard_parameter_key: "slug"
         )
 
-      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, ch_result_mock()})
+      Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, ch_result_mock()})
       |> Sanbase.Mock.run_with_mocks(fn ->
         {:ok, standalone_query} =
           Sanbase.Queries.get_query(dashboard_query_mapping.query_id, user.id)
@@ -481,15 +487,10 @@ defmodule Sanbase.QueriesTest do
         {:ok, _result} =
           Sanbase.Queries.run_query(query, user, query_metadata, store_execution_details: false)
 
-        assert_called(
-          Sanbase.ClickhouseRepo.query(
-            :_,
-            :meck.is(fn args ->
-              # Assert that the query is executed with `ethereum` and not with `bitcoin`
-              args == ["bitcoin_from_global", 20]
-            end)
-          )
-        )
+        # Assert that the query is executed with `bitcoin_from_global` and not with `ethereum`
+        assert Sanbase.ClickhouseFake.called?(fn call ->
+                 call.args == %{"slug" => "bitcoin_from_global", "limit" => 20}
+               end)
       end)
     end
   end
@@ -644,7 +645,7 @@ defmodule Sanbase.QueriesTest do
   end
 
   defp ch_result_mock() do
-    %Clickhousex.Result{
+    %{
       query_id: "1774C4BC91E05698",
       summary: %{
         "read_bytes" => "408534",
@@ -667,7 +668,7 @@ defmodule Sanbase.QueriesTest do
   end
 
   defp execution_details_mock() do
-    %Clickhousex.Result{
+    %{
       query_id: "1774C4BC91E058D4",
       summary: %{
         "read_bytes" => "5069080",

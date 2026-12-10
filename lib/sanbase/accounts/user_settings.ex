@@ -1,10 +1,12 @@
 defmodule Sanbase.Accounts.UserSettings do
   use Ecto.Schema
   import Ecto.Changeset
+  import Ecto.Query, only: [from: 2]
 
   alias Sanbase.Accounts.{User, Settings}
   alias Sanbase.Repo
-  alias Sanbase.Billing.{Subscription, Product}
+  alias Sanbase.Billing
+  alias Sanbase.Billing.Product
 
   @self_reset_api_rate_limits_cooldown 90
 
@@ -39,9 +41,9 @@ defmodule Sanbase.Accounts.UserSettings do
   higher plan. Both things might take some to fix/upgrade, so having the option to unblock yourself
   until the issues are resolved is required.k
   """
-  def can_self_reset_api_rate_limits?(user) do
-    %{self_api_rate_limits_reset_at: last_self_reset_at} = settings_for(user)
-
+  def can_self_reset_api_rate_limits?(%Settings{
+        self_api_rate_limits_reset_at: last_self_reset_at
+      }) do
     case do_can_self_reset_api_rate_limits?(last_self_reset_at) do
       true ->
         true
@@ -53,6 +55,22 @@ defmodule Sanbase.Accounts.UserSettings do
          The last reset was less than #{@self_reset_api_rate_limits_cooldown} days ago on #{last_self_reset_at}.
          """}
     end
+  end
+
+  def can_self_reset_api_rate_limits_at(%Settings{
+        self_api_rate_limits_reset_at: last_self_reset_at
+      }) do
+    case last_self_reset_at do
+      nil ->
+        {:ok, DateTime.utc_now()}
+
+      %DateTime{} ->
+        {:ok, DateTime.add(last_self_reset_at, @self_reset_api_rate_limits_cooldown, :day)}
+    end
+  end
+
+  def next_self_reset_api_calls_rate_limits_dt(%DateTime{} = last_self_reset_at) do
+    DateTime.add(last_self_reset_at, @self_reset_api_rate_limits_cooldown, :day)
   end
 
   def disconnect_telegram_bot(user) do
@@ -125,27 +143,59 @@ defmodule Sanbase.Accounts.UserSettings do
     {:ok, result}
   end
 
-  # TODO: Make it so update_settings takes into consideration all settings params instead of
-  # ignoring the rest of the params if is_subscribed_biweekly_report is set to true
-  def update_settings(user, %{is_subscribed_biweekly_report: true} = params) do
-    cond do
-      Subscription.current_subscription_plan(user.id, Product.product_sanbase()) != "FREE" ->
-        settings_update(user.id, params)
+  @doc """
+  Update the user settings.
 
-      Subscription.current_subscription_plan(user.id, Product.product_api()) != "FREE" ->
-        settings_update(user.id, params)
+  Changes to `is_subscribed_metric_updates` are treated as an explicit user choice
+  and recorded in `metric_updates_opted_out_at`. Pass `explicit: false` for
+  changes made by the system (e.g. billing) so they are not recorded as such.
+  """
+  def update_settings(user, params, opts \\ []) do
+    params = track_metric_updates_opt_out(params, opts)
 
-      true ->
-        {:error, "Only users with an active subscription plan can subscribe to Biweekly Report"}
+    case params do
+      %{is_subscribed_biweekly_report: true} ->
+        if can_subscribe_biweekly_report?(user) do
+          do_update_settings(user, params)
+        else
+          {:error, "Only users with an active subscription plan can subscribe to Biweekly Report"}
+        end
+
+      _ ->
+        do_update_settings(user, params)
     end
   end
 
+  defp track_metric_updates_opt_out(params, opts) do
+    case {Keyword.get(opts, :explicit, true), Map.fetch(params, :is_subscribed_metric_updates)} do
+      {true, {:ok, false}} ->
+        Map.put(
+          params,
+          :metric_updates_opted_out_at,
+          DateTime.utc_now() |> DateTime.truncate(:second)
+        )
+
+      {true, {:ok, true}} ->
+        Map.put(params, :metric_updates_opted_out_at, nil)
+
+      _ ->
+        params
+    end
+  end
+
+  defp can_subscribe_biweekly_report?(user) do
+    Billing.user_has_product_access?(user.id, Product.product_sanbase()) or
+      Billing.user_has_product_access?(user.id, Product.product_api())
+  end
+
   # max emails per day = 200, max telegram per day = 1000
-  def update_settings(user, %{
-        alerts_per_day_limit: %{"email" => email_limit, "telegram" => telegram_limit}
-      })
-      when is_integer(email_limit) and email_limit > 0 and is_integer(telegram_limit) and
-             telegram_limit > 0 do
+  defp do_update_settings(
+         user,
+         %{alerts_per_day_limit: %{"email" => email_limit, "telegram" => telegram_limit}} =
+           params
+       )
+       when is_integer(email_limit) and email_limit > 0 and is_integer(telegram_limit) and
+              telegram_limit > 0 do
     default_limits = Sanbase.Accounts.Settings.default_alerts_limit_per_day()
 
     cond do
@@ -159,15 +209,15 @@ defmodule Sanbase.Accounts.UserSettings do
         limits =
           default_limits |> Map.merge(%{"email" => email_limit, "telegram" => telegram_limit})
 
-        settings_update(user.id, %{alerts_per_day_limit: limits})
+        settings_update(user.id, Map.put(params, :alerts_per_day_limit, limits))
     end
   end
 
-  def update_settings(_, %{alerts_per_day_limit: _}) do
+  defp do_update_settings(_, %{alerts_per_day_limit: _}) do
     {:error, "Invalid values for alerts_per_day_limit"}
   end
 
-  def update_settings(%User{id: id}, params) do
+  defp do_update_settings(%User{id: id}, params) do
     settings_update(id, params)
   end
 
@@ -183,26 +233,139 @@ defmodule Sanbase.Accounts.UserSettings do
     settings_update(user_id, %{telegram_chat_id: chat_id})
   end
 
-  defp settings_update(user_id, params) do
-    changeset =
-      Repo.get_by(__MODULE__, user_id: user_id)
-      |> case do
-        nil ->
-          # There are no settings inserted for that user still, create a record
-          changeset(%__MODULE__{}, %{user_id: user_id, settings: params})
+  @doc "Returns the stored refinement prompt for a user, or nil if not set."
+  @spec get_ai_refinement_prompt(non_neg_integer()) :: String.t() | nil
+  def get_ai_refinement_prompt(user_id) do
+    case Repo.get_by(__MODULE__, user_id: user_id) do
+      nil ->
+        nil
 
-        %__MODULE__{} = us ->
-          changeset(us, %{settings: params})
+      %__MODULE__{settings: settings} when is_map(settings) ->
+        Map.get(
+          settings,
+          :ai_description_refinement_prompt,
+          Map.get(settings, "ai_description_refinement_prompt")
+        )
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc """
+  Stores a user's AI description refinement prompt.
+
+  Delegates persistence to `settings_update/2`.
+  Passing `nil` or an empty string clears the per-user override.
+
+  Returns `{:ok, term()}` on success and `{:error, term()}` on validation/persistence errors.
+
+  ## Examples
+
+      iex> Sanbase.Accounts.UserSettings.set_ai_refinement_prompt(42, "Focus on DeFi context")
+      {:ok, _}
+
+      iex> Sanbase.Accounts.UserSettings.set_ai_refinement_prompt(42, nil)
+      {:ok, _}
+  """
+  @spec set_ai_refinement_prompt(non_neg_integer(), String.t() | nil) ::
+          {:ok, term()} | {:error, term()}
+  def set_ai_refinement_prompt(user_id, prompt) do
+    settings_update(user_id, %{
+      ai_description_refinement_prompt: normalize_refinement_prompt(prompt)
+    })
+  end
+
+  defp normalize_refinement_prompt(nil), do: nil
+
+  defp normalize_refinement_prompt(prompt) when is_binary(prompt) do
+    case String.trim(prompt) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  @doc """
+  Write the settings that hold a list subscription without emitting Mailjet
+  events and without syncing the list.
+
+  Used by `Sanbase.Email.ListSubscription`, which owns the list sync and calls
+  Mailjet itself.
+  """
+  @spec put_list_settings(non_neg_integer(), map()) :: {:ok, term()} | {:error, term()}
+  def put_list_settings(user_id, params) do
+    settings_update(user_id, params, emit_events: false, sync_lists: false)
+  end
+
+  defp settings_update(user_id, params, opts \\ []) do
+    {list_change, params} = split_list_change(params, opts)
+
+    Repo.transaction(fn ->
+      # A list change also writes the users row. Lock it before the settings row,
+      # in the same order as Sanbase.Accounts.update_terms_and_conditions/2, so
+      # concurrent changes for the same user cannot deadlock.
+      if list_change, do: lock_user(user_id)
+
+      # The settings are stored as one JSON document that is written as a whole,
+      # so read it under a lock to not overwrite a concurrent change.
+      changeset =
+        from(us in __MODULE__, where: us.user_id == ^user_id, lock: "FOR UPDATE")
+        |> Repo.one()
+        |> case do
+          nil ->
+            # There are no settings inserted for that user still, create a record
+            changeset(%__MODULE__{}, %{user_id: user_id, settings: params})
+
+          %__MODULE__{} = us ->
+            changeset(us, %{settings: params})
+        end
+
+      with {:ok, %__MODULE__{} = us} <- Repo.insert_or_update(changeset),
+           {:ok, list_changed?} <- maybe_change_list(user_id, list_change) do
+        us = if list_change, do: Repo.get_by!(__MODULE__, user_id: user_id), else: us
+        {us, changeset, list_changed?}
+      else
+        {:error, error} -> Repo.rollback(error)
       end
+    end)
+    |> case do
+      {:ok, {%__MODULE__{} = us, changeset, list_changed?}} ->
+        if Keyword.get(opts, :emit_events, true),
+          do: maybe_emit_event_on_changes(user_id, changeset.changes)
 
-    case changeset |> Repo.insert_or_update() do
-      {:ok, %__MODULE__{} = us} ->
-        maybe_emit_event_on_changes(user_id, changeset.changes)
+        with {list_key, subscribed} <- list_change, true <- list_changed? do
+          Sanbase.Email.ListSubscription.notify_mailjet(user_id, list_key, subscribed)
+        end
+
         {:ok, %{us | settings: modify_settings(us)}}
 
-      {:error, changeset} ->
-        {:error, changeset}
+      {:error, error} ->
+        {:error, error}
     end
+  end
+
+  defp lock_user(user_id) do
+    from(u in User, where: u.id == ^user_id, select: u.id, lock: "FOR UPDATE")
+    |> Repo.one()
+  end
+
+  # The settings of the lists in Sanbase.Email.Lists (e.g. the weekly newsletter
+  # toggle) are not written directly. They go through
+  # Sanbase.Email.ListSubscription, which keeps every place that holds the
+  # subscription in sync, records the consent and calls Mailjet.
+  defp split_list_change(params, opts) do
+    with true <- Keyword.get(opts, :sync_lists, true),
+         {:ok, list_key, subscribed} <- Sanbase.Email.Lists.subscription_change(params) do
+      {{list_key, subscribed}, Sanbase.Email.Lists.drop_settings_keys(params)}
+    else
+      _ -> {nil, params}
+    end
+  end
+
+  defp maybe_change_list(_user_id, nil = _list_change), do: {:ok, false}
+
+  defp maybe_change_list(user_id, {list_key, subscribed}) do
+    Sanbase.Email.ListSubscription.change(user_id, list_key, subscribed, :settings_toggle)
   end
 
   defp maybe_emit_event_on_changes(user_id, %{settings: settings}) do
@@ -210,7 +373,6 @@ defmodule Sanbase.Accounts.UserSettings do
 
     email_lists_keys = [
       :is_subscribed_biweekly_report,
-      :is_subscribed_weekly_newsletter,
       :is_subscribed_monthly_newsletter,
       :is_subscribed_metric_updates
     ]
@@ -239,17 +401,11 @@ defmodule Sanbase.Accounts.UserSettings do
           map
       end
 
-    can_self_reset_limits? =
-      do_can_self_reset_api_rate_limits?(us.settings.self_api_rate_limits_reset_at)
-
-    can_self_reset_limits_at =
-      next_self_reset_api_calls_rate_limits_dt(us.settings.self_api_rate_limits_reset_at)
-
-    us.settings
-    |> Map.put(:has_telegram_connected, us.settings.telegram_chat_id != nil)
-    |> Map.put(:alerts_per_day_limit, alerts_per_day_limit)
-    |> Map.put(:can_self_reset_api_rate_limits, can_self_reset_limits?)
-    |> Map.put(:can_self_reset_api_rate_limits_at, can_self_reset_limits_at)
+    %{
+      us.settings
+      | has_telegram_connected: us.settings.telegram_chat_id != nil,
+        alerts_per_day_limit: alerts_per_day_limit
+    }
   end
 
   defp user_settings_for(%{user_settings: %{settings: _}} = user, opts) do
@@ -279,11 +435,5 @@ defmodule Sanbase.Accounts.UserSettings do
     dt_threshold = DateTime.utc_now() |> DateTime.add(-@self_reset_api_rate_limits_cooldown, :day)
 
     DateTime.compare(last_self_reset_at, dt_threshold) != :gt
-  end
-
-  defp next_self_reset_api_calls_rate_limits_dt(nil), do: DateTime.utc_now()
-
-  defp next_self_reset_api_calls_rate_limits_dt(%DateTime{} = last_self_reset_at) do
-    DateTime.add(last_self_reset_at, @self_reset_api_rate_limits_cooldown, :day)
   end
 end

@@ -6,18 +6,21 @@ defmodule Sanbase.Insight.Post do
   import Ecto.Query
   import Ecto.Changeset
   import Sanbase.Insight.EventEmitter, only: [emit_event: 3]
-  import Sanbase.Utils.ErrorHandling, only: [changeset_errors: 1]
+
+  import Sanbase.Utils.ErrorHandling,
+    only: [changeset_errors: 1, maybe_transform_changeset_error: 2]
+
   import Sanbase.Utils.Transform, only: [to_bang: 1]
 
   alias Sanbase.Tag
   alias Sanbase.Repo
   alias Sanbase.Accounts.User
   alias Sanbase.Project
-  alias Sanbase.Insight.{Post, PostImage}
-  alias Sanbase.Timeline.TimelineEvent
+  alias Sanbase.Insight.{Post, PostImage, ImageUrl, Category}
   alias Sanbase.Metric.MetricPostgresData
   alias Sanbase.Chart.Configuration
   alias Sanbase.Utils.Config
+  alias Sanbase.Insight.PostEmbedding
 
   require Logger
 
@@ -69,6 +72,7 @@ defmodule Sanbase.Insight.Post do
     field(:is_pulse, :boolean, default: false)
     field(:is_paywall_required, :boolean, default: false)
     field(:prediction, :string, default: "unspecified")
+    field(:ai_description, :string)
 
     # Chart events are insights connected to specific chart configuration and datetime
     field(:is_chart_event, :boolean, default: false)
@@ -80,9 +84,10 @@ defmodule Sanbase.Insight.Post do
 
     has_one(:featured_item, Sanbase.FeaturedItem, on_delete: :delete_all)
 
+    has_many(:embeddings, PostEmbedding)
+
     has_many(:chart_configurations, Configuration)
-    has_many(:images, PostImage, on_delete: :delete_all)
-    has_many(:timeline_events, TimelineEvent, on_delete: :delete_all)
+    has_many(:images, PostImage, on_delete: :nilify_all, on_replace: :nilify)
     has_many(:votes, Sanbase.Vote, on_delete: :delete_all)
 
     many_to_many(:tags, Tag,
@@ -100,6 +105,11 @@ defmodule Sanbase.Insight.Post do
       on_delete: :delete_all
     )
 
+    many_to_many(:categories, Category,
+      join_through: "insight_category_mapping",
+      on_replace: :delete
+    )
+
     field(:published_at, :naive_datetime)
 
     # Virtual fields
@@ -107,6 +117,297 @@ defmodule Sanbase.Insight.Post do
     field(:is_featured, :boolean, virtual: true)
 
     timestamps()
+  end
+
+  def find_most_similar_insight_chunks(user_input, size \\ 3)
+
+  def find_most_similar_insight_chunks(user_input, size) when is_binary(user_input) do
+    with {:ok, [user_embedding]} <-
+           Sanbase.AI.Embedding.generate_embeddings([user_input], 1536) do
+      find_most_similar_insight_chunks(user_embedding, size)
+    end
+  end
+
+  def find_most_similar_insight_chunks(embedding, size) when is_list(embedding) do
+    find_most_similar_insight_chunks(embedding, size, [])
+  end
+
+  @doc """
+  As `find_most_similar_insight_chunks/2`, with optional publication-date bounds.
+
+  `opts` may carry `:published_after` and/or `:published_before` (`Date`s) to
+  restrict results to insights published within that window (inclusive). Used by
+  the Knowledge retrieval plan for range queries like "in the last 7 days".
+  """
+  def find_most_similar_insight_chunks(embedding, size, opts) when is_list(embedding) do
+    query =
+      from(
+        e in PostEmbedding,
+        inner_join: p in Post,
+        as: :post,
+        on: e.post_id == p.id,
+        where: p.ready_state == ^@published and p.state == ^@approved and p.is_deleted != true,
+        select: %{
+          post_id: e.post_id,
+          post_title: p.title,
+          published_at: p.published_at,
+          is_paywall_required: p.is_paywall_required,
+          text_chunk: e.text_chunk,
+          chunk_index: e.chunk_index,
+          similarity: fragment("1 - (embedding <=> ?)", ^embedding)
+        },
+        order_by: [desc: fragment("1 - (embedding <=> ?)", ^embedding)],
+        limit: ^size
+      )
+      |> apply_published_bounds(opts)
+
+    result = Sanbase.Repo.VectorQuery.all(query)
+    {:ok, result}
+  end
+
+  def find_most_similar_insights(embedding, size, opts \\ []) when is_list(embedding) do
+    query =
+      from(
+        e in PostEmbedding,
+        inner_join: p in Post,
+        as: :post,
+        on: e.post_id == p.id,
+        where: p.ready_state == ^@published and p.state == ^@approved and p.is_deleted != true,
+        group_by: [e.post_id, p.title, p.published_at],
+        select: %{
+          post_id: e.post_id,
+          post_title: p.title,
+          published_at: p.published_at,
+          similarity: fragment("MAX(1 - (embedding <=> ?))", ^embedding)
+        },
+        order_by: [desc: fragment("MAX(1 - (embedding <=> ?))", ^embedding)],
+        limit: ^size
+      )
+      |> apply_published_bounds(opts)
+
+    result = Sanbase.Repo.VectorQuery.all(query)
+    {:ok, result}
+  end
+
+  @doc """
+  The newest published insights that have embeddings, newest-first — no
+  similarity ranking.
+
+  Backs the Knowledge *browse* path (`QueryPlan.has_topic == false`, e.g.
+  "summarize the latest insights"): with no topic to embed, cosine ranking is
+  noise, so retrieval is purely date-ordered. `opts` takes the same
+  `:published_after` / `:published_before` bounds as the similarity queries.
+  Entries carry `similarity: nil` so they share the shape of similarity hits
+  without pretending a score exists.
+  """
+  def find_newest_insights(size, opts \\ []) do
+    result =
+      newest_embedded_posts_query(size, opts)
+      |> select([post: p], %{post_id: p.id, post_title: p.title, published_at: p.published_at})
+      |> Sanbase.Repo.all()
+      |> Enum.map(&Map.put(&1, :similarity, nil))
+
+    {:ok, result}
+  end
+
+  @doc """
+  Chunks of the `post_count` newest published insights (see
+  `find_newest_insights/2`), ordered newest-post-first and by `chunk_index`
+  within a post — i.e. each post reads in document order. Same `opts` bounds.
+
+  Per post, only the first `post_count` chunks (by 0-based `chunk_index`) are
+  fetched: the prompt takes at most `post_count` chunks in total, so even the
+  degenerate single-post case never needs more — and `text_chunk` is wide, so
+  fetching a long post's full tail would be pure transfer waste.
+  """
+  def find_newest_insight_chunks(post_count, opts \\ []) do
+    newest_ids = newest_embedded_posts_query(post_count, opts) |> select([post: p], p.id)
+
+    query =
+      from(
+        e in PostEmbedding,
+        inner_join: p in Post,
+        on: e.post_id == p.id,
+        where: e.post_id in subquery(newest_ids) and e.chunk_index < ^post_count,
+        order_by: [desc: p.published_at, desc: p.id, asc: e.chunk_index],
+        select: %{
+          post_id: e.post_id,
+          post_title: p.title,
+          published_at: p.published_at,
+          is_paywall_required: p.is_paywall_required,
+          text_chunk: e.text_chunk,
+          chunk_index: e.chunk_index
+        }
+      )
+
+    result =
+      query
+      |> Sanbase.Repo.all()
+      |> Enum.map(&Map.put(&1, :similarity, nil))
+
+    {:ok, result}
+  end
+
+  # The `size` newest visible posts that have at least one embedding (posts
+  # without embeddings contribute no retrievable text). Ties on published_at
+  # break by id so the order is total and pagination-stable.
+  defp newest_embedded_posts_query(size, opts) do
+    embedded_post_ids = from(e in PostEmbedding, select: e.post_id, distinct: true)
+
+    from(
+      p in Post,
+      as: :post,
+      where: p.ready_state == ^@published and p.state == ^@approved and p.is_deleted != true,
+      where: p.id in subquery(embedded_post_ids),
+      order_by: [desc: p.published_at, desc: p.id],
+      limit: ^size
+    )
+    |> apply_published_bounds(opts)
+  end
+
+  # Inclusive publication-date bounds for the Knowledge retrieval plan
+  # (`:published_after` / `:published_before` `Date`s in `opts`; `nil` or absent
+  # leaves the query untouched). `published_before` is inclusive of the given
+  # day, so it filters strictly before the START of the next day. Requires the
+  # post binding to be named `:post`.
+  defp apply_published_bounds(query, opts) do
+    query
+    |> filter_published_after(Keyword.get(opts, :published_after))
+    |> filter_published_before(Keyword.get(opts, :published_before))
+  end
+
+  defp filter_published_after(query, nil), do: query
+
+  defp filter_published_after(query, %Date{} = date) do
+    from([post: p] in query, where: p.published_at >= ^NaiveDateTime.new!(date, ~T[00:00:00]))
+  end
+
+  defp filter_published_before(query, nil), do: query
+
+  defp filter_published_before(query, %Date{} = date) do
+    next_day_start = NaiveDateTime.new!(Date.add(date, 1), ~T[00:00:00])
+    from([post: p] in query, where: p.published_at < ^next_day_start)
+  end
+
+  @doc ~s"""
+  Builds an Ecto query that finds insights similar to the given embedding vector.
+
+  The query joins PostEmbedding with Post, filters by entity_ids_query, groups by post_id,
+  and calculates similarity scores using the cosine distance operator (<=>).
+
+  ## Parameters
+
+    * `embedding` - A list of floats representing the embedding vector (typically 1536 dimensions)
+    * `entity_ids_query` - An Ecto query that returns post IDs to filter by
+    * `opts` - Keyword list of options:
+      * `:limit` - Maximum number of results to return (default: 1000)
+
+  ## Returns
+
+    An Ecto query that can be executed to get insights with similarity scores.
+
+  ## Example
+
+      iex> embedding = List.duplicate(0.1, 1536)
+      iex> entity_ids_query = from(p in Post, where: p.ready_state == "published", select: p.id)
+      iex> query = Post.similar_insights_query(embedding, entity_ids_query, limit: 10)
+      iex> Sanbase.Repo.all(query)
+      [%{post_id: 1, similarity: 0.95}, ...]
+
+  """
+  @spec similar_insights_query([float()], Ecto.Query.t(), Keyword.t()) :: Ecto.Query.t()
+  def similar_insights_query(embedding, entity_ids_query, opts \\ [])
+      when is_list(embedding) do
+    limit = Keyword.get(opts, :limit, 1000)
+
+    from(
+      e in PostEmbedding,
+      inner_join: p in Post,
+      on: e.post_id == p.id,
+      where: p.id in subquery(entity_ids_query),
+      group_by: [e.post_id],
+      select: %{
+        post_id: e.post_id,
+        similarity: fragment("MAX(1 - (embedding <=> ?))", ^embedding)
+      },
+      order_by: [desc: fragment("MAX(1 - (embedding <=> ?))", ^embedding)],
+      limit: ^limit
+    )
+  end
+
+  def admin_keyword_search(search_term, opts \\ []) do
+    page = Keyword.get(opts, :page, 1)
+    page_size = Keyword.get(opts, :page_size, 50)
+    sort_by = Keyword.get(opts, :sort_by, "published_at")
+    sort_order = Keyword.get(opts, :sort_order, "desc")
+
+    query =
+      base_query()
+      |> filter_published_and_approved()
+      |> apply_keyword_filter(search_term)
+      |> apply_admin_sort(sort_by, sort_order)
+
+    total_count = Repo.aggregate(query, :count, :id)
+    total_pages = max(1, div(total_count + page_size - 1, page_size))
+    page = page |> max(1) |> min(total_pages)
+
+    offset = (page - 1) * page_size
+
+    posts =
+      query
+      |> limit(^page_size)
+      |> offset(^offset)
+      |> preload([:user, :categories])
+      |> Repo.all()
+
+    {posts, total_count, total_pages, page}
+  end
+
+  def admin_semantic_search(search_term, size \\ 50) do
+    with {:ok, [embedding]} <- Sanbase.AI.Embedding.generate_embeddings([search_term], 1536),
+         {:ok, results} <- find_most_similar_insights(embedding, size) do
+      post_ids = Enum.map(results, & &1.post_id)
+
+      if post_ids == [] do
+        {[], 0}
+      else
+        posts =
+          from(p in Post,
+            where: p.id in ^post_ids,
+            preload: [:user, :categories]
+          )
+          |> Repo.all()
+          |> Enum.sort_by(fn post -> Enum.find_index(post_ids, &(&1 == post.id)) end)
+
+        {posts, length(posts)}
+      end
+    else
+      _ -> {[], 0}
+    end
+  end
+
+  defp apply_keyword_filter(query, ""), do: query
+
+  defp apply_keyword_filter(query, search_term) when is_binary(search_term) do
+    search_pattern = "%#{search_term}%"
+
+    from(
+      p in query,
+      where: ilike(p.title, ^search_pattern) or ilike(p.text, ^search_pattern)
+    )
+  end
+
+  defp apply_admin_sort(query, sort_by, sort_order) do
+    order_by_clause =
+      case {sort_by, sort_order} do
+        {"published_at", "asc"} -> [asc: :published_at]
+        {"published_at", "desc"} -> [desc: :published_at]
+        {"title", "asc"} -> [asc: :title]
+        {"title", "desc"} -> [desc: :title]
+        _ -> [desc: :published_at]
+      end
+
+    from(p in query, order_by: ^order_by_clause)
   end
 
   # The base of all the entity queries
@@ -117,6 +418,7 @@ defmodule Sanbase.Insight.Post do
     |> Sanbase.Entity.Query.maybe_filter_is_featured_query(opts, :post_id)
     |> Sanbase.Entity.Query.maybe_filter_by_users(opts)
     |> Sanbase.Entity.Query.maybe_filter_by_cursor(:published_at, opts)
+    |> Sanbase.Entity.Query.maybe_apply_public_status_and_private_access(opts)
     |> select([p], p.id)
   end
 
@@ -158,17 +460,8 @@ defmodule Sanbase.Insight.Post do
 
   @impl Sanbase.Entity.Behaviour
   def by_ids(post_ids, opts) when is_list(post_ids) do
-    preload = Keyword.get(opts, :preload, @preloads)
-
-    result =
-      from(p in base_query(),
-        where: p.id in ^post_ids,
-        preload: ^preload,
-        order_by: fragment("array_position(?, ?::int)", ^post_ids, p.id)
-      )
-      |> Repo.all()
-
-    {:ok, result}
+    opts = Keyword.put_new(opts, :preload, @preloads)
+    Sanbase.Entity.Query.by_ids_with_order(base_query(), post_ids, opts)
   end
 
   @impl Sanbase.Entity.Behaviour
@@ -178,6 +471,10 @@ defmodule Sanbase.Insight.Post do
       [p],
       (p.ready_state == ^@published and p.state == ^@approved) or p.user_id == ^user_id
     )
+  end
+
+  def entity_ids_by_opts(opts) do
+    base_entity_ids_query(opts)
   end
 
   @impl Sanbase.Entity.Behaviour
@@ -226,7 +523,7 @@ defmodule Sanbase.Insight.Post do
       minute: Config.module_get(__MODULE__, :creation_limit_minute, 3)
     }
 
-    Sanbase.Ecto.Common.has_not_reached_rate_limits?(__MODULE__, user_id,
+    Sanbase.Utils.EctoCommon.has_not_reached_rate_limits?(__MODULE__, user_id,
       limits: limits,
       entity_singular: "insight",
       entity_plural: "insights"
@@ -234,7 +531,7 @@ defmodule Sanbase.Insight.Post do
   end
 
   def create_changeset(%Post{} = post, attrs) do
-    attrs = Sanbase.DateTimeUtils.truncate_datetimes(attrs)
+    attrs = Sanbase.Utils.DateTime.truncate_datetimes(attrs)
 
     post
     |> cast(attrs, [
@@ -258,11 +555,17 @@ defmodule Sanbase.Insight.Post do
     |> validate_length(:title, max: 140)
   end
 
+  def changeset(%Post{} = post, attrs) do
+    # Do this so we can edit the post via the admin panel
+    update_changeset(post, attrs)
+  end
+
   def update_changeset(%Post{} = post, attrs) do
-    attrs = Sanbase.DateTimeUtils.truncate_datetimes(attrs)
+    attrs = Sanbase.Utils.DateTime.truncate_datetimes(attrs)
 
     preloads =
-      if(attrs[:tags], do: [:tags], else: []) ++
+      [:images] ++
+        if(attrs[:tags], do: [:tags], else: []) ++
         if attrs[:metrics], do: [:metrics], else: []
 
     post
@@ -292,11 +595,11 @@ defmodule Sanbase.Insight.Post do
   end
 
   def publish_changeset(%Post{} = post, attrs) do
-    attrs = Sanbase.DateTimeUtils.truncate_datetimes(attrs)
+    attrs = Sanbase.Utils.DateTime.truncate_datetimes(attrs)
     naive_now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
     post
-    |> cast(attrs, [:ready_state, :published_at])
+    |> cast(attrs, [:state, :ready_state, :published_at])
     |> change(published_at: naive_now)
   end
 
@@ -338,18 +641,31 @@ defmodule Sanbase.Insight.Post do
         # and inserted again as the order needs to be preserved.
         maybe_drop_post_tags(post, args)
 
-        post
-        |> Repo.preload([:tags, :images])
-        |> update_changeset(args)
-        |> Repo.update()
-        |> case do
+        update_changeset =
+          post
+          |> Repo.preload([:tags, :images])
+          |> update_changeset(args)
+
+        case Repo.update(update_changeset) do
           {:ok, post} ->
+            # Update the embeddings only if the title or text changed and the post is published.
+            # On embed existing embeddings are deleted and the new one are created
+            published? = post.ready_state == @published
+
+            content_changed? =
+              Map.has_key?(update_changeset.changes, :text) or
+                Map.has_key?(update_changeset.changes, :title)
+
+            if published? and content_changed? do
+              async_embed_post(post)
+            end
+
             emit_event({:ok, post}, :update_insight, %{})
             :ok = Sanbase.Insight.Search.update_document_tokens(post.id)
             {:ok, post}
 
-          {:error, error} ->
-            {:error, error}
+          error ->
+            maybe_transform_changeset_error(error, "Cannot update insight with id #{post_id}")
         end
 
       {:ok, %__MODULE__{user_id: another_user_id}} when user_id != another_user_id ->
@@ -365,9 +681,6 @@ defmodule Sanbase.Insight.Post do
   def delete(post_id, %User{id: user_id}) do
     case by_id(post_id, preload?: false) do
       {:ok, %__MODULE__{user_id: ^user_id} = post} ->
-        # Delete the images from the S3/Local store.
-        delete_post_images(post)
-
         # Note: When ecto changeset middleware is implemented return just `Repo.delete(post)`
         case Repo.delete(post) do
           {:ok, post} ->
@@ -389,9 +702,8 @@ defmodule Sanbase.Insight.Post do
   def publish(post_id, user_id) do
     post_id = Sanbase.Math.to_integer(post_id)
 
-    with {:ok, post} <- by_id(post_id, preload?: false),
-         %Post{user_id: ^user_id} <- post,
-         %Post{ready_state: @draft} <- post,
+    with {:ok, post} <- by_id(post_id, preload?: true, preload: [:user]),
+         %Post{user_id: ^user_id, ready_state: @draft} <- post,
          {:ok, post} <- publish_post(post) do
       emit_event({:ok, post}, :publish_insight, %{})
       post = post |> Repo.preload(@preloads)
@@ -417,6 +729,9 @@ defmodule Sanbase.Insight.Post do
     with {:ok, post} <- by_id(post_id, preload?: false),
          %Post{ready_state: @published} <- post,
          {:ok, post} <- unpublish_post(post) do
+      # Delete embeddings
+      Sanbase.Insight.PostEmbedding.drop_post_embeddings(post)
+
       emit_event({:ok, post}, :unpublish_insight, %{})
       post = post |> Repo.preload(@preloads)
 
@@ -439,11 +754,6 @@ defmodule Sanbase.Insight.Post do
     |> Enum.map(& &1.post)
   end
 
-  @spec search_published_insights_highglight(String.t(), opts) :: [%{}]
-  def search_published_insights_highglight(search_term, opts) do
-    public_insights_query(opts) |> Sanbase.Insight.Search.run(search_term, opts)
-  end
-
   def related_projects(%Post{} = post) do
     tags =
       post
@@ -461,6 +771,7 @@ defmodule Sanbase.Insight.Post do
     |> by_is_pulse(Keyword.get(opts, :is_pulse, nil))
     |> by_is_paywall_required(Keyword.get(opts, :is_paywall_required, nil))
     |> maybe_filter_by_tags(Keyword.get(opts, :tags, nil))
+    |> maybe_filter_by_categories(Keyword.get(opts, :categories, nil))
     |> by_from_to_datetime(opts)
     |> maybe_distinct(opts)
     |> maybe_order_by_published_at(opts)
@@ -494,6 +805,17 @@ defmodule Sanbase.Insight.Post do
   end
 
   @doc """
+  Fetch public (published and approved) insights by ids, in the order of the ids.
+  """
+  def public_by_ids(post_ids, opts) when is_list(post_ids) do
+    opts = Keyword.put_new(opts, :preload, @preloads)
+
+    base_query()
+    |> filter_published_and_approved()
+    |> Sanbase.Entity.Query.by_ids_with_order(post_ids, opts)
+  end
+
+  @doc """
   Fetch public (published and approved) insights.
   """
   def public_insights(opts \\ []) do
@@ -513,15 +835,6 @@ defmodule Sanbase.Insight.Post do
   def public_insights_by_tags(tags, opts \\ []) when is_list(tags) do
     public_insights_query(opts)
     |> by_tags(tags)
-    |> Repo.all()
-  end
-
-  @doc """
-  All published and approved insights that given user has voted for
-  """
-  def all_insights_user_voted_for(user_id, opts \\ []) do
-    public_insights_query(opts)
-    |> user_has_voted_for(user_id)
     |> Repo.all()
   end
 
@@ -591,22 +904,36 @@ defmodule Sanbase.Insight.Post do
   end
 
   defp publish_post(post) do
-    publish_changeset = publish_changeset(post, %{ready_state: Post.published()})
+    # Automatically approve insights of santiment users.
+    # Otherwise set to awaiting_approval and require a moderator to approve it
+    # before other people see it
+    state =
+      case post do
+        %{user: %{email: email}} when is_binary(email) ->
+          if String.ends_with?(email, "@santiment.net"), do: @approved, else: @awaiting_approval
+
+        _ ->
+          @awaiting_approval
+      end
+
+    publish_changeset =
+      publish_changeset(post, %{ready_state: Post.published(), state: state})
 
     publish_changeset
     |> Repo.update()
     |> case do
       {:ok, post} ->
+        # Send notification to discird
         Task.Supervisor.async_nolink(Sanbase.TaskSupervisor, fn ->
           post = Sanbase.Repo.preload(post, :user)
           Sanbase.Messaging.Insight.publish_in_discord(post)
         end)
 
-        TimelineEvent.maybe_create_event_async(
-          TimelineEvent.publish_insight_type(),
-          post,
-          publish_changeset
-        )
+        # Update the embeddings
+        async_embed_post(post)
+
+        # Auto-categorize the insight (only if no human categories exist)
+        async_categorize_post(post)
 
         {:ok, post}
 
@@ -666,6 +993,16 @@ defmodule Sanbase.Insight.Post do
     |> where([_p, t], t.name in ^tags)
   end
 
+  defp maybe_filter_by_categories(query, nil), do: query
+  defp maybe_filter_by_categories(query, []), do: query
+
+  defp maybe_filter_by_categories(query, categories) when is_list(categories) do
+    query
+    |> join(:inner, [p], cm in Sanbase.Insight.PostCategory, on: cm.post_id == p.id)
+    |> join(:inner, [p, ..., cm], c in Category, on: cm.category_id == c.id)
+    |> where([p, ..., _cm, c], c.name in ^categories)
+  end
+
   defp by_tags(query, tags) do
     query
     |> join(:left, [p], t in assoc(p, :tags))
@@ -675,12 +1012,6 @@ defmodule Sanbase.Insight.Post do
   defp filter_published_and_approved(query) do
     query
     |> where([p], p.ready_state == ^@published and p.state == ^@approved)
-  end
-
-  defp user_has_voted_for(query, user_id) do
-    query
-    |> join(:left, [p], v in assoc(p, :votes))
-    |> where([_p, v], v.user_id == ^user_id)
   end
 
   defp maybe_order_by_published_at(query, opts) do
@@ -751,10 +1082,34 @@ defmodule Sanbase.Insight.Post do
     end
   end
 
-  defp images_cast(changeset, %{image_urls: image_urls}) do
-    images = PostImage |> where([i], i.image_url in ^image_urls) |> Repo.all()
+  defp images_cast(changeset, _attrs) do
+    case get_field(changeset, :text) do
+      text when is_binary(text) and text != "" ->
+        image_urls = ImageUrl.extract_from_text(text)
+        do_images_cast(changeset, image_urls)
 
-    if Enum.any?(images, fn %{post_id: post_id} -> not is_nil(post_id) end) do
+      _ ->
+        changeset
+    end
+  end
+
+  defp do_images_cast(changeset, []), do: changeset
+
+  defp do_images_cast(changeset, image_urls) do
+    # Match both original-case and downcased URLs to handle old records
+    # that were stored with downcased URLs before the downcase was removed.
+    downcased_urls = Enum.map(image_urls, &String.downcase/1)
+    all_candidate_urls = Enum.uniq(image_urls ++ downcased_urls)
+
+    images = PostImage |> where([i], i.image_url in ^all_candidate_urls) |> Repo.all()
+    current_post_id = changeset.data.id
+
+    reused? =
+      Enum.any?(images, fn %{post_id: post_id} ->
+        not is_nil(post_id) and post_id != current_post_id
+      end)
+
+    if reused? do
       changeset
       |> Ecto.Changeset.add_error(
         :images,
@@ -764,20 +1119,6 @@ defmodule Sanbase.Insight.Post do
       changeset
       |> put_assoc(:images, images)
     end
-  end
-
-  defp images_cast(changeset, _), do: changeset
-
-  defp extract_image_url_from_post(%Post{} = post) do
-    post
-    |> Repo.preload(:images)
-    |> Map.get(:images, [])
-    |> Enum.map(fn %{image_url: image_url} -> image_url end)
-  end
-
-  def delete_post_images(%Post{} = post) do
-    extract_image_url_from_post(post)
-    |> Enum.map(&Sanbase.FileStore.delete/1)
   end
 
   defp maybe_drop_post_tags(post, %{tags: tags}) when is_list(tags),
@@ -804,6 +1145,31 @@ defmodule Sanbase.Insight.Post do
 
       _ ->
         query
+    end
+  end
+
+  defp async_embed_post(%__MODULE__{} = post) do
+    if Application.get_env(:sanbase, :env) != :test do
+      Task.Supervisor.async_nolink(Sanbase.TaskSupervisor, fn ->
+        Sanbase.Insight.PostEmbedding.embed_post(post)
+      end)
+    end
+  end
+
+  defp async_categorize_post(%__MODULE__{} = post) do
+    if Application.get_env(:sanbase, :env) != :test do
+      Task.Supervisor.async_nolink(Sanbase.TaskSupervisor, fn ->
+        # Only categorize if no human-sourced categories exist
+        if !Sanbase.Insight.PostCategory.has_human_categories?(post.id) do
+          case Sanbase.Insight.Categorizer.categorize_insight(post.id, save: true, force: false) do
+            {:ok, _categories} ->
+              Logger.debug("Auto-categorized insight #{post.id}")
+
+            {:error, reason} ->
+              Logger.warning("Failed to auto-categorize insight #{post.id}: #{inspect(reason)}")
+          end
+        end
+      end)
     end
   end
 end

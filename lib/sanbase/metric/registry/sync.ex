@@ -148,7 +148,7 @@ defmodule Sanbase.Metric.Registry.Sync do
       Enum.map(changesets, fn changeset ->
         old = changeset.data
         new = changeset |> Ecto.Changeset.apply_changes()
-        key = Map.take(Map.from_struct(new), [:metric, :data_type, :fixed_parameters])
+        key = Registry.identity_key(new)
 
         # When sync is applied, the logic for applying function also handles
         # the sync status related fields. They are not important for the actual changes
@@ -165,11 +165,37 @@ defmodule Sanbase.Metric.Registry.Sync do
   end
 
   defp send_sync_completed_confirmation(url, actual_changes) do
-    # The URL already contains the sync uuid and the secret token
-    Logger.info("Confirming that a Metric Registry sync was completed to url #{url}")
-
-    Req.post(url, json: %{actual_changes: actual_changes})
+    # The URL already contains the sync uuid and the secret token.
+    # The confirmation endpoint points back to the environment that *initiated*
+    # the sync (built from that env's backend_url, see get_confirmation_endpoint/1),
+    # which is a different host than the one applying the sync. Restrict it to
+    # known Santiment hosts to prevent the caller-supplied url from being used as
+    # an SSRF vector pointing at internal services or cloud metadata endpoints.
+    if allowed_confirmation_url?(url) do
+      # The url contains the sync secret, so it must not be logged.
+      Logger.info("Confirming that a Metric Registry sync was completed")
+      Req.post(url, json: %{actual_changes: actual_changes})
+    else
+      # Only the host is logged/returned, the url contains the sync secret.
+      host = if is_binary(url), do: URI.parse(url).host
+      Logger.error("Refusing to send sync confirmation to disallowed host #{inspect(host)}")
+      {:error, "confirmation_endpoint host #{host || "<missing>"} is not allowed"}
+    end
   end
+
+  defp allowed_confirmation_url?(url) when is_binary(url) do
+    uri = URI.parse(url)
+
+    uri.scheme in ["http", "https"] and allowed_confirmation_host?(uri.host)
+  end
+
+  defp allowed_confirmation_url?(_url), do: false
+
+  defp allowed_confirmation_host?(host) when is_binary(host) do
+    host in ["localhost", "127.0.0.1"] or String.ends_with?(host, ".santiment.net")
+  end
+
+  defp allowed_confirmation_host?(_host), do: false
 
   defp maybe_apply_sync_content(list, is_dry_run) when is_boolean(is_dry_run) do
     # After the Ecto.Multi is built, it is committed to the database only in case is_dry_run_ is false

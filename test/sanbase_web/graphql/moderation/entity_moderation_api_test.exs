@@ -6,7 +6,7 @@ defmodule SanbaseWeb.Graphql.EntityModerationApiTest do
 
   setup do
     moderator_user = insert(:user)
-    role = insert(:role_san_moderator)
+    role = role(:san_moderator)
     user = insert(:user)
 
     {:ok, _} = Sanbase.Accounts.UserRole.create(moderator_user.id, role.id)
@@ -264,8 +264,7 @@ defmodule SanbaseWeb.Graphql.EntityModerationApiTest do
                  %{
                    "userTrigger" => %{
                      "trigger" => %{
-                       "id" => ^user_trigger_id,
-                       "isHidden" => false
+                       "id" => ^user_trigger_id
                      }
                    }
                  }
@@ -526,7 +525,7 @@ defmodule SanbaseWeb.Graphql.EntityModerationApiTest do
           addressWatchlist{ id isHidden isFeatured }
           screener{ id isHidden isFeatured }
           chartConfiguration{ id isHidden isFeatured }
-          userTrigger{ trigger{ id isHidden isFeatured } }
+          userTrigger{ trigger{ id isFeatured } }
         }
       }
     }

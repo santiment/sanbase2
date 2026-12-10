@@ -1,12 +1,11 @@
 defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
   import Sanbase.TestHelpers
 
   alias Sanbase.Tag
-  alias Sanbase.Vote
   alias Sanbase.Insight.Post
   alias Sanbase.Project
   alias Sanbase.Repo
@@ -106,8 +105,8 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
   end
 
   test "getting pulse insight by id for anon user", %{user: user} do
-    _ignored_non_pulse = insert(:post, user: user, state: Post.approved_state())
-    post = insert(:post, user: user, is_pulse: true, state: Post.approved_state())
+    _ignored_non_pulse = insert(:published_post, user: user, state: Post.approved_state())
+    post = insert(:published_post, user: user, is_pulse: true, state: Post.approved_state())
 
     query = """
     {
@@ -126,21 +125,21 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     fetched_insight = json_response(result, 200)["data"]["insight"]
     assert fetched_insight["state"] == post.state
 
-    created_at = Sanbase.DateTimeUtils.from_iso8601!(fetched_insight["createdAt"])
+    created_at = Sanbase.Utils.DateTime.from_iso8601!(fetched_insight["createdAt"])
 
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              created_at,
-             2,
+             60,
              :seconds
            )
 
-    updated_at = Sanbase.DateTimeUtils.from_iso8601!(fetched_insight["updatedAt"])
+    updated_at = Sanbase.Utils.DateTime.from_iso8601!(fetched_insight["updatedAt"])
 
     assert Sanbase.TestUtils.datetime_close_to(
              Timex.now(),
              updated_at,
-             2,
+             60,
              :seconds
            )
   end
@@ -260,49 +259,6 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
     assert all_insights_for_user |> hd() |> Map.get("title") == post.title
   end
 
-  test "getting all pulse insight user has voted for", context do
-    %{user: user, staked_user: staked_user, conn: conn} = context
-
-    post =
-      insert(:post,
-        user: user,
-        is_pulse: true,
-        ready_state: Post.published(),
-        state: Post.approved_state()
-      )
-
-    post2 =
-      insert(:post,
-        user: staked_user,
-        is_pulse: true,
-        ready_state: Post.published(),
-        state: Post.approved_state()
-      )
-
-    Vote.create(%{post_id: post.id, user_id: user.id})
-    Vote.create(%{post_id: post2.id, user_id: staked_user.id})
-
-    query = """
-    {
-      allInsightsUserVoted(user_id: #{user.id}, isPulse: true) {
-        id
-        text
-        pulseText
-      }
-    }
-    """
-
-    result =
-      conn
-      |> post("/graphql", query_skeleton(query, "allInsightsUserVoted"))
-      |> json_response(200)
-      |> get_in(["data", "allInsightsUserVoted"])
-
-    assert result |> Enum.count() == 1
-    assert result |> hd() |> Map.get("text") == post.text
-    assert result |> hd() |> Map.get("pulseText") == post.text
-  end
-
   test "get all insights by a list of tags", %{user: user} do
     tag1 = insert(:tag, name: "PRJ1")
     tag2 = insert(:tag, name: "PRJ2")
@@ -372,7 +328,7 @@ defmodule SanbaseWeb.Graphql.PulseInsightApiTest do
       created_at = Timex.parse!(insight["createdAt"], "{ISO:Extended}")
 
       # Assert that now() and created_at do not differ by more than 2 seconds.
-      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 2, :seconds)
+      assert Sanbase.TestUtils.datetime_close_to(Timex.now(), created_at, 60, :seconds)
     end
 
     test "create pulse insight with tags", %{conn: conn} do

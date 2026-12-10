@@ -61,14 +61,13 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{address: _address}), do: []
-
-  def available_metrics(%{contract_address: contract_address}) do
-    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address)
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address, opts)
   end
 
-  def available_metrics(%{slug: slug}) do
+  def available_metrics(%{slug: slug}, _opts) do
     with {:ok, _, _, infrastructure} <- Project.contract_info_infrastructure_by_slug(slug),
          blockchain when is_binary(blockchain) <-
            BlockchainAddress.blockchain_from_infrastructure(infrastructure) do
@@ -85,21 +84,33 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) when metric in @metrics do
+  def available_slugs(metric, _opts) when metric in @metrics do
     available_slugs()
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(metric, %{slug: slug, blockchain_address: %{address: address}})
+  def first_datetime(metric, %{slug: slug, blockchain_address: %{address: address}}, _opts)
       when metric in @metrics do
     Balance.first_datetime(address, slug)
   end
 
+  def first_datetime(_metric, selector, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(metric, %{slug: _slug, blockchain_address: %{address: _address}})
+  def last_datetime_computed_at(
+        metric,
+        %{slug: _slug, blockchain_address: %{address: _address}},
+        _opts
+      )
       when metric in @metrics do
     # There is no nice value we can put here
     {:ok, DateTime.utc_now()}
+  end
+
+  def last_datetime_computed_at(_metric, selector, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
   end
 
   @impl Sanbase.Metric.Behaviour
@@ -119,6 +130,7 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
 
   @impl Sanbase.Metric.Behaviour
   def human_readable_name(metric), do: {:ok, Map.get(@human_readable_name_map, metric)}
+
   @impl Sanbase.Metric.Behaviour
   def metadata(metric) do
     {:ok,
@@ -127,6 +139,8 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "5m",
+       stabilization_period: nil,
+       can_mutate: nil,
        default_aggregation: @default_aggregation,
        available_aggregations: @aggregations,
        available_selectors: [:blockchain_address, :slug],
@@ -137,7 +151,8 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
        is_deprecated: false,
        hard_deprecate_after: nil,
        docs: [],
-       is_label_fqn_metric: false
+       is_label_fqn_metric: false,
+       status: "released"
      }}
   end
 
@@ -185,6 +200,10 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
     |> rename_map_keys(old_key: :balance, new_key: :value)
   end
 
+  def timeseries_data(_metric, selector, _from, _to, _interval, _opts) when is_map(selector) do
+    {:error, unsupported_selector_error(selector)}
+  end
+
   @impl Sanbase.Metric.Behaviour
   def timeseries_data_per_slug(metric, _selector, _from, _to, _interval, _opts) do
     not_implemented_function_for_metric_error("timeseries_data_per_slug", metric)
@@ -195,7 +214,13 @@ defmodule Sanbase.BlockchainAddress.MetricAdapter do
     not_implemented_function_for_metric_error("aggregated_timeseries_data", metric)
   end
 
-  @impl Sanbase.Metric.Behaviour
+  defp unsupported_selector_error(selector) do
+    Sanbase.Metric.Utils.unsupported_selector_error(
+      selector,
+      "The selector must have the following fields: slug, blockchainAddress"
+    )
+  end
+
   def addresses_by_filter("historical_balance", %{slug: slug}, operator, threshold, opts) do
     Sanbase.Balance.addresses_by_filter(slug, operator, threshold, opts)
   end

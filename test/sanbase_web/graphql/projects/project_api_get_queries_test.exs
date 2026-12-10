@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ProjectApiGetQueriesTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -7,8 +7,8 @@ defmodule SanbaseWeb.Graphql.ProjectApiGetQueriesTest do
   alias Sanbase.Insight.Post
 
   setup do
-    infr_eth = insert(:infrastructure, %{code: "ETH"})
-    infr_btc = insert(:infrastructure, %{code: "BTC"})
+    infr_eth = committed_infrastructure("ETH")
+    infr_btc = committed_infrastructure("BTC")
 
     # ERC20
     p1 = insert(:random_project, %{ticker: "BTC", infrastructure_id: infr_eth.id})

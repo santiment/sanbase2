@@ -59,6 +59,7 @@ defmodule Sanbase.Project do
     field(:slack_link, :string)
     field(:telegram_link, :string)
     field(:telegram_chat_id, :integer)
+    field(:telegram_chat_name, :string)
     field(:twitter_link, :string)
     field(:website_link, :string)
     field(:whitepaper_link, :string)
@@ -139,6 +140,7 @@ defmodule Sanbase.Project do
       :slug,
       :team_token_wallet,
       :telegram_chat_id,
+      :telegram_chat_name,
       :telegram_link,
       :ticker,
       :token_address,
@@ -153,7 +155,24 @@ defmodule Sanbase.Project do
     |> cast_assoc(:market_segments)
     |> cast_assoc(:ecosystems)
     |> unique_constraint(:slug)
+    |> validate_no_non_crypto_asset_slug_collision()
     |> maybe_add_hidden_since()
+  end
+
+  # Project and non-crypto asset slugs share a single namespace — a slug-keyed
+  # API must resolve to exactly one asset. `Sanbase.NonCryptoAsset` rejects
+  # slugs already taken by a project; reject the reverse here.
+  defp validate_no_non_crypto_asset_slug_collision(changeset) do
+    case get_change(changeset, :slug) do
+      nil ->
+        changeset
+
+      slug ->
+        case Sanbase.NonCryptoAsset.id_by_slug(slug) do
+          nil -> changeset
+          _id -> add_error(changeset, :slug, "already used by a non-crypto asset")
+        end
+    end
   end
 
   defp maybe_add_hidden_since(changeset) do
@@ -162,7 +181,7 @@ defmodule Sanbase.Project do
         changeset
         |> put_change(:hidden_since, DateTime.utc_now() |> DateTime.truncate(:second))
 
-      %{is_hiden: false} ->
+      %{is_hidden: false} ->
         changeset
         |> put_change(:hidden_since, nil)
 
@@ -243,15 +262,22 @@ defmodule Sanbase.Project do
     SanbaseWeb.Endpoint.frontend_url() <> "/projects/#{slug}"
   end
 
+  def sanbase_link(%Project{}), do: nil
+
   @doc ~s"""
-  Return a project with a matching ticker. `Repo.one` fails if there are more
-  than one project with the same ticker.
+  Return a project with a matching ticker. Tickers are not unique, so if there
+  are more than one project with the same ticker, the one with the best
+  coinmarketcap rank is returned (projects without rank come last, ties are
+  broken by id).
   """
   @spec by_currency(%Currency{}) :: %Project{} | nil
   def by_currency(%Currency{code: code}) do
     from(
       p in Project,
-      where: p.ticker == ^code and not is_nil(p.slug)
+      left_join: latest_cmc in assoc(p, :latest_coinmarketcap_data),
+      where: p.ticker == ^code and not is_nil(p.slug),
+      order_by: [asc_nulls_last: latest_cmc.rank, asc: p.id],
+      limit: 1
     )
     |> Repo.one()
   end
@@ -456,6 +482,34 @@ defmodule Sanbase.Project do
       nil -> false
       _ -> true
     end
+  end
+
+  def get_main_contract_address(project) do
+    project =
+      project
+      |> Repo.preload([:contract_addresses])
+
+    main_contract_address =
+      project
+      |> Map.get(:contract_addresses, [])
+      |> Enum.find(&(&1.label == "main"))
+
+    case main_contract_address do
+      nil ->
+        if project.contract_addresses == [], do: nil, else: hd(project.contract_addresses).address
+
+      %Project.ContractAddress{address: address} ->
+        address
+    end
+  end
+
+  def nullify_coinmarketcap_ids(coinmarketcap_ids) do
+    query =
+      from(p in __MODULE__,
+        where: p.coinmarketcap_id in ^coinmarketcap_ids
+      )
+
+    Repo.update_all(query, set: [coinmarketcap_id: nil])
   end
 
   defp preload_query(query, opts) do

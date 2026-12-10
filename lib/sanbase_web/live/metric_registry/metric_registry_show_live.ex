@@ -1,15 +1,17 @@
 defmodule SanbaseWeb.MetricRegistryShowLive do
   use SanbaseWeb, :live_view
 
-  import SanbaseWeb.CoreComponents
   import SanbaseWeb.AvailableMetricsDescription
 
   alias Sanbase.Metric.Registry.Permissions
+  alias SanbaseWeb.AdminSharedComponents
   alias SanbaseWeb.AvailableMetricsComponents
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
     {:ok, metric_registry} = Sanbase.Metric.Registry.by_id(id)
+    mappings = Sanbase.Metric.Category.get_mappings_by_metric_registry_id(metric_registry.id)
+
     rows = get_rows(metric_registry)
 
     # The URL is nil if no slug is supported
@@ -22,6 +24,7 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
        page_title: "Metric Registry | Show #{metric_registry.metric}",
        metric_registry: metric_registry,
        metric_graphiql_url: metric_graphiql_url,
+       mappings: mappings,
        rows: rows
      )}
   end
@@ -30,42 +33,41 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
   def render(assigns) do
     ~H"""
     <div class="flex flex-col justify-center w-7/8">
-      <h1 class="text-blue-700 text-2xl mb-4">
-        Metric Registry Details | {@metric_registry.metric}
-      </h1>
-      <SanbaseWeb.MetricRegistryComponents.user_details
+      <AdminSharedComponents.page_header
+        title={"Metric Registry Details | #{@metric_registry.metric}"}
         current_user={@current_user}
         current_user_role_names={@current_user_role_names}
+        trim_role_prefix="Metric Registry "
       />
       <div class="my-4">
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           text="Back to Metric Registry"
           href={~p"/admin/metric_registry"}
           icon="hero-arrow-uturn-left"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={Permissions.can?(:edit, roles: @current_user_role_names)}
           text="Edit Metric"
           href={~p"/admin/metric_registry/edit/#{@metric_registry}"}
           icon="hero-pencil-square"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={Permissions.can?(:see_history, roles: @current_user_role_names)}
           text="History"
           href={~p"/admin/metric_registry/history/#{@metric_registry}"}
           icon="hero-calendar-days"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={Permissions.can?(:see_history, roles: @current_user_role_names)}
           text="Diff Since Last Sync"
           href={~p"/admin/metric_registry/diff/#{@metric_registry}"}
           icon="hero-code-bracket-square"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={Permissions.can?(:edit, roles: @current_user_role_names)}
           text="Duplicate Metric"
           href={
@@ -74,7 +76,7 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
           icon="hero-document-duplicate"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           text="Notifications"
           href={
             ~p"/admin/generic/search?resource=notifications&search[filters][0][field]=metric_registry_id&search[filters][0][value]=#{@metric_registry.id}"
@@ -82,7 +84,7 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
           icon="hero-envelope"
         />
 
-        <AvailableMetricsComponents.available_metrics_button
+        <AdminSharedComponents.nav_button
           :if={Permissions.can?(:edit, roles: @current_user_role_names)}
           text="Test Metric"
           href={@metric_graphiql_url}
@@ -103,6 +105,26 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
           <.formatted_value key={row.key} value={row.value} />
         </:col>
       </.table>
+
+      <div :if={@mappings != []} class="mt-8">
+        <h2 class="text-xl font-semibold mb-4">Categorization</h2>
+        <div class="rounded-box border border-base-300 overflow-x-auto">
+          <table class="table table-zebra table-sm">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Group</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={mapping <- @mappings}>
+                <td>{mapping.category.name}</td>
+                <td>{if mapping.group, do: mapping.group.name, else: "-"}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
     """
   end
@@ -175,13 +197,6 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
     """
   end
 
-  defp stringify(ll) do
-    ll
-    |> List.wrap()
-    |> Enum.map(fn x -> x |> to_string() |> String.upcase() end)
-    |> Enum.join(", ")
-  end
-
   defp get_rows(metric_registry) do
     [
       %{
@@ -239,6 +254,12 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
         popover_target_text: get_popover_text(%{key: "Exposed Environments"})
       },
       %{
+        key: "Version Scope",
+        value: metric_registry.version_scope,
+        popover_target: "popover-version-scope",
+        popover_target_text: get_popover_text(%{key: "Version Scope"})
+      },
+      %{
         key: "Min Interval",
         value: metric_registry.min_interval,
         popover_target: "popover-frequency",
@@ -270,7 +291,7 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
       },
       %{
         key: "Default Aggregation",
-        value: stringify(metric_registry.default_aggregation),
+        value: metric_registry.default_aggregation |> to_string() |> String.upcase(),
         popover_target: "popover-default-aggregation",
         popover_target_text: get_popover_text(%{key: "Default Aggregation"})
       },
@@ -291,6 +312,18 @@ defmodule SanbaseWeb.MetricRegistryShowLive do
         value: metric_registry.is_template,
         popover_target: "popover-template-metric",
         popover_target_text: get_popover_text(%{key: "Is Template Metric"})
+      },
+      %{
+        key: "Stabilization Period",
+        value: metric_registry.stabilization_period,
+        popover_target: "popover-stabilization-period",
+        popover_target_text: get_popover_text(%{key: "Stabilization Period"})
+      },
+      %{
+        key: "Can Mutate",
+        value: metric_registry.can_mutate,
+        popover_target: "popover-can-mutate",
+        popover_target_text: get_popover_text(%{key: "Can Mutate"})
       },
       %{
         key: "Parameters",

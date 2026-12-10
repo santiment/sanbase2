@@ -99,11 +99,6 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     field(:display_name, non_null(:string))
   end
 
-  object :metric_anomalies do
-    field(:metric, :string)
-    field(:anomalies, list_of(:string))
-  end
-
   object :project_tag do
     field(:name, non_null(:string))
     field(:type, :string)
@@ -127,7 +122,7 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     Returns a list of available signals. Every one of the signals in the list
     can be passed as the `metric` argument of the `getMetric` query.
 
-    For example, any of of the signals from the query:
+    For example, any of the signals from the query:
     ```
     {
       projectBySlug(slug: "ethereum"){ availableSignals }
@@ -157,7 +152,7 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     Returns a list of available metrics. Every one of the metrics in the list
     can be passed as the `metric` argument of the `getMetric` query.
 
-    For example, any of of the metrics from the query:
+    For example, any of the metrics from the query:
     ```
     {
       projectBySlug(slug: "ethereum"){ availableMetrics }
@@ -207,7 +202,10 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     ```
     """
     field :available_metrics, list_of(:string) do
-      cache_resolve(&ProjectMetricsResolver.available_metrics/3, ttl: 600)
+      cache_resolve(&ProjectMetricsResolver.available_metrics/3,
+        ttl: 600,
+        include_user_details_in_key: true
+      )
     end
 
     @desc ~s"""
@@ -217,7 +215,10 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     documentation without the need to call getMetric's metadata to get the docs links.
     """
     field :available_metrics_extended, list_of(:metric_metadata_subset) do
-      cache_resolve(&ProjectMetricsResolver.available_metrics_extended/3, ttl: 600)
+      cache_resolve(&ProjectMetricsResolver.available_metrics_extended/3,
+        ttl: 600,
+        include_user_details_in_key: true
+      )
     end
 
     field :available_label_fqns, list_of(:label_fqn) do
@@ -243,7 +244,10 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     ```
     """
     field :available_timeseries_metrics, list_of(:string) do
-      cache_resolve(&ProjectMetricsResolver.available_timeseries_metrics/3, ttl: 300)
+      cache_resolve(&ProjectMetricsResolver.available_timeseries_metrics/3,
+        ttl: 300,
+        include_user_details_in_key: true
+      )
     end
 
     @desc ~s"""
@@ -266,11 +270,17 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     ```
     """
     field :available_histogram_metrics, list_of(:string) do
-      cache_resolve(&ProjectMetricsResolver.available_histogram_metrics/3, ttl: 300)
+      cache_resolve(&ProjectMetricsResolver.available_histogram_metrics/3,
+        ttl: 300,
+        include_user_details_in_key: true
+      )
     end
 
     field :available_table_metrics, list_of(:string) do
-      cache_resolve(&ProjectMetricsResolver.available_table_metrics/3, ttl: 300)
+      cache_resolve(&ProjectMetricsResolver.available_table_metrics/3,
+        ttl: 300,
+        include_user_details_in_key: true
+      )
     end
 
     @desc ~s"""
@@ -355,6 +365,7 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     field(:whitepaper_link, :string)
     field(:blog_link, :string)
     field(:telegram_chat_id, :integer)
+    field(:telegram_chat_name, :string)
     field(:slack_link, :string)
     field(:discord_link, :string)
     field(:linkedin_link, :string)
@@ -415,7 +426,7 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     without duplicating the data (like computing the total marketcap of a watchlist that has
     a-tether, o-tether and arb-tether in it).
 
-    Assets like bitcoin and the the Ethereum token wrapped-bitcoin are not considered
+    Assets like bitcoin and the Ethereum token wrapped-bitcoin are not considered
     the same project/asset.
     """
     field(:multichain_project_group_key, :string)
@@ -435,97 +446,36 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
     end
 
     field :main_contract_address, :string do
-      cache_resolve(
-        dataloader(SanbaseRepo, :contract_addresses,
-          callback: fn contract_addresses, _project, _args ->
-            case contract_addresses do
-              [_ | _] ->
-                main = Project.ContractAddress.list_to_main_contract_address(contract_addresses)
-                {:ok, main.address}
-
-              _ ->
-                {:ok, nil}
-            end
-          end
-        ),
-        fun_name: :project_main_contract_address
-      )
+      cache_resolve(&ProjectResolver.project_main_contract_address/3)
     end
 
     field :contract_addresses, list_of(:contract_address) do
-      cache_resolve(
-        dataloader(SanbaseRepo),
-        fun_name: :project_contract_addresses
-      )
+      cache_resolve(&ProjectResolver.project_contract_addresses/3)
     end
 
     field :eth_addresses, list_of(:eth_address) do
-      cache_resolve(
-        dataloader(SanbaseRepo),
-        fun_name: :eth_addresses_resolver_fun
-      )
+      cache_resolve(&ProjectResolver.eth_addresses_resolver_fun/3)
     end
 
     field :social_volume_query, :string do
-      cache_resolve(
-        dataloader(SanbaseRepo, :social_volume_query,
-          callback: fn
-            nil, project, _args ->
-              {:ok, Project.SocialVolumeQuery.default_query(project)}
-
-            svq, _project, _args ->
-              case svq.query do
-                query when query in [nil, ""] -> {:ok, svq.autogenerated_query}
-                _ -> {:ok, svq.query}
-              end
-          end
-        ),
-        fun_name: :social_volume_query
-      )
+      cache_resolve(&ProjectResolver.social_volume_query/3)
     end
 
     field :source_slug_mappings, list_of(:source_slug_mapping) do
-      cache_resolve(
-        dataloader(SanbaseRepo, :source_slug_mappings,
-          callback: fn query, _project, _args -> {:ok, query} end
-        ),
-        fun_name: :source_slug_mappings
-      )
+      cache_resolve(&ProjectResolver.source_slug_mappings/3)
     end
 
     field :market_segment, :string do
-      # Introduce a different function name so it does not share cache with the
-      # :market_segments as they query the same data
-      cache_resolve(
-        dataloader(SanbaseRepo, :market_segments,
-          callback: fn query, _project, _args ->
-            {:ok, query |> Enum.map(& &1.name) |> List.first()}
-          end
-        ),
-        fun_name: :market_segment
-      )
+      deprecate("The field marketSegment is deprecated. Use marketSegments instead")
+      cache_resolve(&ProjectResolver.market_segment/3)
     end
 
     field :market_segments, list_of(:string) do
-      cache_resolve(
-        dataloader(SanbaseRepo, :market_segments,
-          callback: fn query, _project, _args ->
-            {:ok, query |> Enum.map(& &1.name)}
-          end
-        ),
-        fun_name: :market_segments
-      )
+      cache_resolve(&ProjectResolver.market_segments/3)
     end
 
     field :tags, list_of(:project_tag) do
-      cache_resolve(
-        dataloader(SanbaseRepo, :market_segments,
-          callback: fn query, _project, _args ->
-            {:ok, query}
-          end,
-          fun_name: :project_market_segment_tags
-        )
-      )
+      cache_resolve(&ProjectResolver.project_market_segment_tags/3)
     end
 
     field :is_trending, :boolean do
@@ -618,6 +568,10 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
 
     field :twitter_data, :twitter_data do
       cache_resolve(&TwitterResolver.twitter_data/3, ttl: 300)
+    end
+
+    field :telegram_data, :telegram_data do
+      cache_resolve(&ProjectResolver.telegram_data/3, ttl: 300)
     end
 
     field :marketcap_usd, :float do
@@ -800,15 +754,6 @@ defmodule SanbaseWeb.Graphql.ProjectTypes do
   object :project_info do
     field(:full, :string)
     field(:summary, :string)
-  end
-
-  object :ico_with_eth_contract_info do
-    field(:id, non_null(:id))
-    field(:start_date, :date)
-    field(:end_date, :date)
-    field(:main_contract_address, :string)
-    field(:contract_block_number, :integer)
-    field(:contract_abi, :string)
   end
 
   object :currency_amount do

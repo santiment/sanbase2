@@ -1,12 +1,14 @@
 defmodule SanbaseWeb.ScheduledDeprecationLive do
   use SanbaseWeb, :live_view
+
+  # A Viewer may read this page; these events write, so they need the Editor role.
+  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(save)}}
   require Logger
-  import SanbaseWeb.CoreComponents
   import PhoenixHTMLHelpers.Tag
 
   alias Sanbase.Notifications.DeprecationTemplates
   alias Sanbase.TemplateEngine
-  alias Sanbase.Validation
+  alias Sanbase.Utils.Validation
   alias Timex
 
   @contact_lists ["API Users Only", "API & Sanbase Users - Metric Updates"]
@@ -40,12 +42,12 @@ defmodule SanbaseWeb.ScheduledDeprecationLive do
       <div class="mb-4">
         <.link
           href="/admin/scheduled_deprecations"
-          class="text-blue-600 hover:underline flex items-center"
+          class="link link-primary flex items-center"
         >
           <.icon name="hero-arrow-left" class="h-4 w-4 mr-1" /> Back to Scheduled Deprecations
         </.link>
       </div>
-      <h1 class="text-gray-800 text-2xl">{@page_title}</h1>
+      <h1 class="text-2xl">{@page_title}</h1>
 
       <.simple_form for={@form} id="deprecation-form" phx-change="validate" phx-submit="save">
         <.inputs_for :let={f} field={@form[:data]}>
@@ -288,7 +290,7 @@ defmodule SanbaseWeb.ScheduledDeprecationLive do
     ~H"""
     <div class="mt-6 border-t pt-4">
       <h3 class="text-md font-semibold mb-2">Preview Details</h3>
-      <p class="text-sm text-gray-600 mb-3">
+      <p class="text-sm text-base-content/70 mb-3">
         Will be sent on
         <span class="font-semibold">
           {render_send_date(@step, @scheduled_at)}
@@ -300,7 +302,7 @@ defmodule SanbaseWeb.ScheduledDeprecationLive do
       </p>
       <p><strong>Subject:</strong> {@preview.subject}</p>
       <p class="mt-2"><strong>Body:</strong></p>
-      <iframe class="w-full h-64 border border-gray-300 rounded" srcdoc={@preview.body_html} />
+      <iframe class="w-full h-64 border border-base-300 rounded-box" srcdoc={@preview.body_html} />
     </div>
     """
   end
@@ -316,13 +318,13 @@ defmodule SanbaseWeb.ScheduledDeprecationLive do
     assigns = assign(assigns, :config, config)
 
     ~H"""
-    <div class="mt-8 border border-gray-200 rounded-lg p-4 mb-6">
-      <h2 class="text-xl font-semibold capitalize mb-4 border-b pb-2">
+    <div class="card bg-base-100 border border-base-300 shadow mt-8 p-4 mb-6">
+      <h2 class="text-xl font-semibold capitalize mb-4 border-b border-base-300 pb-2">
         Step: {@step} Notification
-        <span :if={@step == :reminder} class="text-sm text-gray-500 font-normal">
+        <span :if={@step == :reminder} class="text-sm text-base-content/60 font-normal">
           (Sent 3 days before)
         </span>
-        <span :if={@step == :executed} class="text-sm text-gray-500 font-normal">
+        <span :if={@step == :executed} class="text-sm text-base-content/60 font-normal">
           (Sent on deprecation date)
         </span>
       </h2>
@@ -407,25 +409,23 @@ defmodule SanbaseWeb.ScheduledDeprecationLive do
   end
 
   defp validate_scheduled_at_data(scheduled_at_str) do
-    cond do
-      is_nil_or_empty?(scheduled_at_str) ->
-        %{scheduled_at: ["cannot be blank"]}
+    if is_nil_or_empty?(scheduled_at_str) do
+      %{scheduled_at: ["cannot be blank"]}
+    else
+      case Date.from_iso8601(scheduled_at_str) do
+        {:ok, scheduled_date} ->
+          today = Date.utc_today()
+          min_date = Date.add(today, 5)
 
-      true ->
-        case Date.from_iso8601(scheduled_at_str) do
-          {:ok, scheduled_date} ->
-            today = Date.utc_today()
-            min_date = Date.add(today, 5)
+          if Date.compare(scheduled_date, min_date) == :lt do
+            %{scheduled_at: ["Deprecation date must be at least 5 days in the future"]}
+          else
+            %{}
+          end
 
-            if Date.compare(scheduled_date, min_date) == :lt do
-              %{scheduled_at: ["Deprecation date must be at least 5 days in the future"]}
-            else
-              %{}
-            end
-
-          {:error, _} ->
-            %{scheduled_at: ["is not a valid date"]}
-        end
+        {:error, _} ->
+          %{scheduled_at: ["is not a valid date"]}
+      end
     end
   end
 
@@ -438,27 +438,25 @@ defmodule SanbaseWeb.ScheduledDeprecationLive do
   end
 
   defp validate_links_data(links_str) do
-    cond do
-      is_nil_or_empty?(links_str) ->
+    if is_nil_or_empty?(links_str) do
+      %{}
+    else
+      invalid_links =
+        links_str
+        |> String.split(~r/\s*,\s*/, trim: true)
+        |> Enum.reject(fn link ->
+          case Validation.valid_url?(link, require_path: false) do
+            :ok -> true
+            {:error, _reason} -> false
+          end
+        end)
+
+      if Enum.empty?(invalid_links) do
         %{}
-
-      true ->
-        invalid_links =
-          links_str
-          |> String.split(~r/\s*,\s*/, trim: true)
-          |> Enum.reject(fn link ->
-            case Validation.valid_url?(link, require_path: false) do
-              :ok -> true
-              {:error, _reason} -> false
-            end
-          end)
-
-        if Enum.empty?(invalid_links) do
-          %{}
-        else
-          error_msg = "Invalid URL(s): #{Enum.join(invalid_links, ", ")}"
-          %{links: [error_msg]}
-        end
+      else
+        error_msg = "Invalid URL(s): #{Enum.join(invalid_links, ", ")}"
+        %{links: [error_msg]}
+      end
     end
   end
 

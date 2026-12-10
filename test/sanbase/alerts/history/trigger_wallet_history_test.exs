@@ -1,8 +1,6 @@
 defmodule Sanbase.Alert.WalletTriggerHistoryTest do
   use Sanbase.DataCase, async: false
 
-  import Mock
-
   alias Sanbase.Alert.UserTrigger
 
   alias Sanbase.Clickhouse.HistoricalBalance
@@ -36,167 +34,183 @@ defmodule Sanbase.Alert.WalletTriggerHistoryTest do
   end
 
   test "eth wallet signal when balance decreases", context do
-    with_mock HistoricalBalance, [:passthrough],
-      historical_balance: fn _, _, _, _, _ ->
-        {:ok,
-         [
-           %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
-           %{datetime: ~U[2019-01-01 01:00:00Z], balance: 100},
-           %{datetime: ~U[2019-01-01 02:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 03:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 04:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 05:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 06:00:00Z], balance: 20},
-           %{datetime: ~U[2019-01-01 07:00:00Z], balance: 20},
-           %{datetime: ~U[2019-01-01 08:00:00Z], balance: 10}
-         ]}
-      end do
-      {:ok, points} =
-        UserTrigger.historical_trigger_points(%{
-          cooldown: "30m",
-          settings: context.trigger_settings_down
-        })
+    Sanbase.MimicHelpers.stub_mocks([
+      {HistoricalBalance, [:passthrough],
+       [
+         historical_balance: fn _, _, _, _, _ ->
+           {:ok,
+            [
+              %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
+              %{datetime: ~U[2019-01-01 01:00:00Z], balance: 100},
+              %{datetime: ~U[2019-01-01 02:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 03:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 04:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 05:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 06:00:00Z], balance: 20},
+              %{datetime: ~U[2019-01-01 07:00:00Z], balance: 20},
+              %{datetime: ~U[2019-01-01 08:00:00Z], balance: 10}
+            ]}
+         end
+       ]}
+    ])
 
-      assert Enum.filter(points, & &1.triggered?) |> length() == 3
-      assert Enum.filter(points, &(not &1.triggered?)) |> length() == 5
+    {:ok, points} =
+      UserTrigger.historical_trigger_points(%{
+        cooldown: "30m",
+        settings: context.trigger_settings_down
+      })
 
-      assert length(points) == 8
+    assert Enum.filter(points, & &1.triggered?) |> length() == 3
+    assert Enum.filter(points, &(not &1.triggered?)) |> length() == 5
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
+    assert length(points) == 8
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T06:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T08:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
-    end
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T06:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
+
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T08:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
   end
 
   test "eth wallet signal with big cooldown when balance decreases", context do
-    with_mock HistoricalBalance, [:passthrough],
-      historical_balance: fn _, _, _, _, _ ->
-        {:ok,
-         [
-           %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
-           %{datetime: ~U[2019-01-01 01:00:00Z], balance: 100},
-           %{datetime: ~U[2019-01-01 02:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 03:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 04:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 05:00:00Z], balance: 50},
-           %{datetime: ~U[2019-01-01 06:00:00Z], balance: 20},
-           %{datetime: ~U[2019-01-01 07:00:00Z], balance: 20},
-           %{datetime: ~U[2019-01-01 08:00:00Z], balance: 10}
-         ]}
-      end do
-      {:ok, points} =
-        UserTrigger.historical_trigger_points(%{
-          cooldown: "1d",
-          settings: context.trigger_settings_down
-        })
+    Sanbase.MimicHelpers.stub_mocks([
+      {HistoricalBalance, [:passthrough],
+       [
+         historical_balance: fn _, _, _, _, _ ->
+           {:ok,
+            [
+              %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
+              %{datetime: ~U[2019-01-01 01:00:00Z], balance: 100},
+              %{datetime: ~U[2019-01-01 02:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 03:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 04:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 05:00:00Z], balance: 50},
+              %{datetime: ~U[2019-01-01 06:00:00Z], balance: 20},
+              %{datetime: ~U[2019-01-01 07:00:00Z], balance: 20},
+              %{datetime: ~U[2019-01-01 08:00:00Z], balance: 10}
+            ]}
+         end
+       ]}
+    ])
 
-      assert Enum.filter(points, & &1.triggered?) |> length() == 1
-      assert Enum.filter(points, &(not &1.triggered?)) |> length() == 7
+    {:ok, points} =
+      UserTrigger.historical_trigger_points(%{
+        cooldown: "1d",
+        settings: context.trigger_settings_down
+      })
 
-      assert length(points) == 8
+    assert Enum.filter(points, & &1.triggered?) |> length() == 1
+    assert Enum.filter(points, &(not &1.triggered?)) |> length() == 7
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
-    end
+    assert length(points) == 8
+
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
   end
 
   test "eth wallet signal when balance increases", context do
-    with_mock HistoricalBalance, [:passthrough],
-      historical_balance: fn _, _, _, _, _ ->
-        {:ok,
-         [
-           %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
-           %{datetime: ~U[2019-01-01 01:00:00Z], balance: 1000},
-           %{datetime: ~U[2019-01-01 02:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 03:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 04:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 05:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 06:00:00Z], balance: 2500},
-           %{datetime: ~U[2019-01-01 07:00:00Z], balance: 2500},
-           %{datetime: ~U[2019-01-01 08:00:00Z], balance: 2500}
-         ]}
-      end do
-      {:ok, points} =
-        UserTrigger.historical_trigger_points(%{
-          cooldown: "30m",
-          settings: context.trigger_settings_up
-        })
+    Sanbase.MimicHelpers.stub_mocks([
+      {HistoricalBalance, [:passthrough],
+       [
+         historical_balance: fn _, _, _, _, _ ->
+           {:ok,
+            [
+              %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
+              %{datetime: ~U[2019-01-01 01:00:00Z], balance: 1000},
+              %{datetime: ~U[2019-01-01 02:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 03:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 04:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 05:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 06:00:00Z], balance: 2500},
+              %{datetime: ~U[2019-01-01 07:00:00Z], balance: 2500},
+              %{datetime: ~U[2019-01-01 08:00:00Z], balance: 2500}
+            ]}
+         end
+       ]}
+    ])
 
-      assert Enum.filter(points, & &1.triggered?) |> length() == 3
-      assert Enum.filter(points, &(not &1.triggered?)) |> length() == 5
+    {:ok, points} =
+      UserTrigger.historical_trigger_points(%{
+        cooldown: "30m",
+        settings: context.trigger_settings_up
+      })
 
-      assert length(points) == 8
+    assert Enum.filter(points, & &1.triggered?) |> length() == 3
+    assert Enum.filter(points, &(not &1.triggered?)) |> length() == 5
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
+    assert length(points) == 8
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T06:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
-    end
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T02:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
+
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T06:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
   end
 
   test "eth wallet signal with big cooldown when balance increases", context do
-    with_mock HistoricalBalance, [:passthrough],
-      historical_balance: fn _, _, _, _, _ ->
-        {:ok,
-         [
-           %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
-           %{datetime: ~U[2019-01-01 01:00:00Z], balance: 1000},
-           %{datetime: ~U[2019-01-01 02:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 03:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 04:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 05:00:00Z], balance: 2000},
-           %{datetime: ~U[2019-01-01 06:00:00Z], balance: 2500},
-           %{datetime: ~U[2019-01-01 07:00:00Z], balance: 2500},
-           %{datetime: ~U[2019-01-01 08:00:00Z], balance: 2500}
-         ]}
-      end do
-      {:ok, points} =
-        UserTrigger.historical_trigger_points(%{
-          cooldown: "1d",
-          settings: context.trigger_settings_up
-        })
+    Sanbase.MimicHelpers.stub_mocks([
+      {HistoricalBalance, [:passthrough],
+       [
+         historical_balance: fn _, _, _, _, _ ->
+           {:ok,
+            [
+              %{datetime: ~U[2019-01-01 00:00:00Z], balance: 100},
+              %{datetime: ~U[2019-01-01 01:00:00Z], balance: 1000},
+              %{datetime: ~U[2019-01-01 02:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 03:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 04:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 05:00:00Z], balance: 2000},
+              %{datetime: ~U[2019-01-01 06:00:00Z], balance: 2500},
+              %{datetime: ~U[2019-01-01 07:00:00Z], balance: 2500},
+              %{datetime: ~U[2019-01-01 08:00:00Z], balance: 2500}
+            ]}
+         end
+       ]}
+    ])
 
-      assert Enum.filter(points, & &1.triggered?) |> length() == 1
-      assert Enum.filter(points, &(not &1.triggered?)) |> length() == 7
+    {:ok, points} =
+      UserTrigger.historical_trigger_points(%{
+        cooldown: "1d",
+        settings: context.trigger_settings_up
+      })
 
-      assert length(points) == 8
+    assert Enum.filter(points, & &1.triggered?) |> length() == 1
+    assert Enum.filter(points, &(not &1.triggered?)) |> length() == 7
 
-      assert points
-             |> Enum.find(fn %{datetime: dt} ->
-               DateTime.to_iso8601(dt) == "2019-01-01T01:00:00Z"
-             end)
-             |> Map.get(:triggered?) == true
-    end
+    assert length(points) == 8
+
+    assert points
+           |> Enum.find(fn %{datetime: dt} ->
+             DateTime.to_iso8601(dt) == "2019-01-01T01:00:00Z"
+           end)
+           |> Map.get(:triggered?) == true
   end
 
   test "eth wallet signal historical data not implemented for % change", context do

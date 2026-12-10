@@ -75,9 +75,11 @@ defmodule Sanbase.PricePair do
     |> exec_timeseries_data_query()
   end
 
-  def timeseries_data_per_slug([], _quote_asset, _from, _to, _interval, _opts), do: {:ok, []}
+  def timeseries_data_per_slug([], _quote_asset, _from, _to, _interval, _opts),
+    do: {:ok, []}
 
-  def timeseries_data_per_slug(slug_or_slugs, quote_asset, from, to, interval, opts) do
+  def timeseries_data_per_slug(slug_or_slugs, quote_asset, from, to, interval, opts)
+      when is_binary(slug_or_slugs) or (is_list(slug_or_slugs) and slug_or_slugs != []) do
     source = Keyword.get(opts, :source) || @default_source
     aggregation = Keyword.get(opts, :aggregation) || :last
     slugs = List.wrap(slug_or_slugs)
@@ -88,6 +90,7 @@ defmodule Sanbase.PricePair do
     ClickhouseRepo.query_reduce(query_struct, %{}, fn [timestamp, slug, value], acc ->
       datetime = DateTime.from_unix!(timestamp)
       elem = %{slug: slug, value: value}
+
       Map.update(acc, datetime, [elem], &[elem | &1])
     end)
     |> maybe_transform_datetime_data_tuple_to_map()
@@ -220,7 +223,7 @@ defmodule Sanbase.PricePair do
 
   def available_quote_assets(slug, opts) do
     source = Keyword.get(opts, :source, @default_source)
-    query_struct = available_quote_assets_query(slug, source)
+    query_struct = available_quote_assets_query(slug, source, opts)
 
     ClickhouseRepo.query_transform(query_struct, fn [quote_asset] -> quote_asset end)
   end

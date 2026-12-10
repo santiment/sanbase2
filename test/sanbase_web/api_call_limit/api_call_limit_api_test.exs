@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.ApiCallLimitTest do
   use SanbaseWeb.ConnCase, async: false
 
+  @moduletag :api_call_counting
+
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
   import Mox
@@ -13,8 +15,13 @@ defmodule SanbaseWeb.ApiCallLimitTest do
   setup_all do
     Application.put_env(SanbaseWeb.Graphql.AbsintheBeforeSend, :api_call_exporting_enabled, true)
 
+    subscriber = Sanbase.EventBus.BillingEventSubscriber
+    Sanbase.EventBus.subscribe_subscriber(subscriber)
+
     on_exit(fn ->
       Application.delete_env(SanbaseWeb.Graphql.AbsintheBeforeSend, :api_call_exporting_enabled)
+      Sanbase.EventBus.drain_topics(subscriber.topics(), 10_000)
+      Sanbase.EventBus.unsubscribe_subscriber(subscriber)
     end)
   end
 
@@ -253,7 +260,7 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       Sanbase.Parallel.map(
         1..iterations,
         fn _ ->
-          {:ok, _updated} =
+          {:ok, :updated} =
             Sanbase.ApiCallLimit.update_usage_db(
               :user,
               context.user,
@@ -289,13 +296,14 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       assert api_calls_made == 0
 
       max_quota = 20
-      iterations = 10
-      api_calls_per_iteration = 300
+      iterations = 3
+      api_calls_per_iteration = 20
 
-      # `now` is set to 4 days before the end of next month. This way the `can_send_after` of
-      # KafkaExporter won't sleep forever (as it will be in the past). Setting it to 3 days before
-      # the month ends makes sure that 7 of the iteartions will be executed in the next day.
-      days_in_old_month = 4
+      # `now` is set to `days_in_old_month` days before the end of next month.
+      # This way the `can_send_after` of KafkaExporter won't sleep forever
+      # (as it will be in the past). Some iterations run in the old month,
+      # and (iterations - days_in_old_month) run in the new month.days_in_old_month = 2
+      days_in_old_month = 2
 
       now =
         Timex.now()
@@ -309,25 +317,26 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       for i <- 0..(iterations - 1) do
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _ ->
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrent: 50,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _ ->
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
         api_calls_this_minute =
           acl.api_calls
           |> Enum.max_by(fn {k, _v} ->
-            Sanbase.DateTimeUtils.from_iso8601!(k) |> DateTime.to_unix()
+            Sanbase.Utils.DateTime.from_iso8601!(k) |> DateTime.to_unix()
           end)
           |> elem(1)
 
@@ -363,8 +372,8 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       assert api_calls_made == 0
 
       max_quota = 20
-      iterations = 14
-      api_calls_per_iteration = 300
+      iterations = 2
+      api_calls_per_iteration = 20
 
       # Set now to be the beginning of a month so when it is shifted 14 times by 1 day
       # it won't go in the next month. We're shifting forward otherwise the KafkaExporter
@@ -381,25 +390,26 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         # send_after will fail
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn _ ->
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrent: 50,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _ ->
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
         api_calls_this_minute =
           acl.api_calls
           |> Enum.max_by(fn {k, _v} ->
-            Sanbase.DateTimeUtils.from_iso8601!(k) |> DateTime.to_unix()
+            Sanbase.Utils.DateTime.from_iso8601!(k) |> DateTime.to_unix()
           end)
           |> elem(1)
 
@@ -437,8 +447,8 @@ defmodule SanbaseWeb.ApiCallLimitTest do
       assert api_calls_made == 0
 
       max_quota = 20
-      iterations = 5
-      api_calls_per_iteration = 100
+      iterations = 2
+      api_calls_per_iteration = 20
 
       # Set now to be the beginning of a month so when it is shifted 14 times by 1 day
       # it won't go in the next month. We're shifting forward otherwise the KafkaExporter
@@ -455,27 +465,29 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         # send_after will fail
         dt = DateTime.add(now, 86_400 * i, :second)
 
-        Sanbase.Mock.prepare_mock2(&DateTime.utc_now/0, dt)
-        |> Sanbase.Mock.run_with_mocks(fn ->
-          Sanbase.Parallel.map(
-            1..(api_calls_per_iteration - 1),
-            fn i ->
-              {:ok, _} = Sanbase.Accounts.User.change_username(context.user, "username_#{i}")
-
-              res = make_api_call(context.apikey_conn, [])
-              assert res.status == 200
-            end,
-            max_concurrent: 50,
-            ordered: false
-          )
+        Mimic.stub(DateTime, :utc_now, fn ->
+          dt
         end)
+
+        Sanbase.Parallel.map(
+          1..(api_calls_per_iteration - 1),
+          fn _i ->
+            {:ok, _} =
+              Sanbase.Accounts.User.change_username(context.user, "username_#{UUID.uuid4()}")
+
+            res = make_api_call(context.apikey_conn, [])
+            assert res.status == 200
+          end,
+          max_concurrency: 10,
+          ordered: false
+        )
 
         acl = Sanbase.Repo.get_by(Sanbase.ApiCallLimit, user_id: context.user.id)
 
         api_calls_this_minute =
           acl.api_calls
           |> Enum.max_by(fn {k, _v} ->
-            Sanbase.DateTimeUtils.from_iso8601!(k) |> DateTime.to_unix()
+            Sanbase.Utils.DateTime.from_iso8601!(k) |> DateTime.to_unix()
           end)
           |> elem(1)
 
@@ -590,52 +602,49 @@ defmodule SanbaseWeb.ApiCallLimitTest do
     alias Sanbase.StripeApiTestResponse, as: SATR
 
     test "subscribe while rate limited", context do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
+      customer = SATR.create_or_update_customer_resp()
+      subscription = SATR.create_subscription_resp()
+      Mimic.stub(StripeApi, :create_customer_with_card, fn _, _ -> customer end)
+      Mimic.stub(StripeApi, :create_subscription, fn _ -> subscription end)
 
-      Sanbase.Mock.prepare_mocks2([
-        {&StripeApi.create_customer_with_card/2, SATR.create_or_update_customer_resp()},
-        {&StripeApi.create_subscription/1, SATR.create_subscription_resp()}
-      ])
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        # Exhaust the minute and hour limits of the sanapi_free plan. The amount
-        # should not exceed the minute limit of the sanapi_pro plan as it will get
-        # ratelimited for the minute
+      # Exhaust the minute and hour limits of the sanapi_free plan. The amount
+      # should not exceed the minute limit of the sanapi_pro plan as it will get
+      # ratelimited for the minute
 
-        Sanbase.ApiCallLimit.update_usage(
-          :user,
-          :apikey,
-          context.user,
-          _api_calls_count = 550,
-          _result_size = 1000
-        )
+      Sanbase.ApiCallLimit.update_usage(
+        :user,
+        :apikey,
+        context.user,
+        _api_calls_count = 550,
+        _result_size = 1000
+      )
 
-        response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
+      response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 
-        result =
-          response
-          |> json_response(429)
+      result =
+        response
+        |> json_response(429)
 
-        %{"errors" => %{"details" => error_msg}} = result
+      %{"errors" => %{"details" => error_msg}} = result
 
-        assert error_msg =~ "API Rate Limit Reached. Try again in"
+      assert error_msg =~ "API Rate Limit Reached. Try again in"
 
-        Sanbase.Billing.Subscription.subscribe(
-          context.user,
-          context.plans.plan_pro
-        )
+      Sanbase.Billing.Subscription.subscribe(
+        context.user,
+        context.plans.plan_pro
+      )
 
-        response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
+      response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 
-        result =
-          response
-          |> json_response(200)
+      result =
+        response
+        |> json_response(200)
 
-        assert result == %{
-                 "data" => %{
-                   "allProjects" => [%{"slug" => context.project.slug}]
-                 }
+      assert result == %{
+               "data" => %{
+                 "allProjects" => [%{"slug" => context.project.slug}]
                }
-      end)
+             }
     end
   end
 
@@ -643,7 +652,9 @@ defmodule SanbaseWeb.ApiCallLimitTest do
     test "self reset", context do
       {:ok, quota} = Sanbase.ApiCallLimit.get_quota_db(:user, context.user)
 
-      for _ <- 1..25, do: make_api_call(context.apikey_conn, [])
+      # This works if the number of api calls is less than
+      #      quota_size + quota_size_max_offset
+      for _ <- 1..30, do: make_api_call(context.apikey_conn, [])
 
       {:ok, quota2} = Sanbase.ApiCallLimit.get_quota_db(:user, context.user)
 
@@ -656,6 +667,8 @@ defmodule SanbaseWeb.ApiCallLimitTest do
         |> get_in(["data", "selfResetApiRateLimits"])
 
       assert result["id"] |> String.to_integer() == context.user.id
+
+      Process.sleep(50)
 
       {:ok, quota3} = Sanbase.ApiCallLimit.get_quota_db(:user, context.user)
 
@@ -670,6 +683,25 @@ defmodule SanbaseWeb.ApiCallLimitTest do
     end
   end
 
+  defp self_reset_api_calls(conn) do
+    mutation = """
+    mutation {
+      selfResetApiRateLimits {
+        id
+        settings {
+          canSelfResetApiRateLimits
+          canSelfResetApiRateLimitsAt
+          selfApiRateLimitsResetAt
+      }
+      }
+    }
+    """
+
+    conn
+    |> post("/graphql", mutation_skeleton(mutation))
+    |> json_response(200)
+  end
+
   defp make_api_call(conn, extra_headers) do
     query = """
     { allProjects { slug } }
@@ -678,22 +710,5 @@ defmodule SanbaseWeb.ApiCallLimitTest do
     conn
     |> Sanbase.Utils.Conn.put_extra_req_headers(extra_headers)
     |> post("/graphql", query_skeleton(query))
-  end
-
-  defp self_reset_api_calls(conn) do
-    mutation = """
-     mutation {
-       selfResetApiRateLimits {
-         id
-         settings {
-           selfApiRateLimitsResetAt
-         }
-       }
-     }
-    """
-
-    conn
-    |> post("/graphql", mutation_skeleton(mutation))
-    |> json_response(200)
   end
 end

@@ -1,10 +1,13 @@
 defmodule Sanbase.ExternalServices.ProjectInfoTest do
   use Sanbase.DataCase, async: false
 
+  import Sanbase.MimicHelpers, only: [called?: 3]
+
   import ExUnit.CaptureLog
   import Sanbase.Factory
 
   alias Sanbase.ExternalServices.ProjectInfo
+  alias Sanbase.InternalServices.Ethauth
   alias Sanbase.Project
   alias Sanbase.Model.Ico
   alias Sanbase.Repo
@@ -154,6 +157,104 @@ defmodule Sanbase.ExternalServices.ProjectInfoTest do
            end) =~ "has already been taken"
   end
 
+  test "from_project sets the infrastructure code" do
+    project = insert(:random_erc20_project)
+
+    assert ProjectInfo.from_project(project).infrastructure_code == "ETH"
+  end
+
+  test "fetch_from_ethereum_node fetches data for ethereum contracts" do
+    project_info = %ProjectInfo{
+      slug: "santiment",
+      main_contract_address: "0x7c5a0ce9267ed19b22f8cae653f198e3e8daf098",
+      infrastructure_code: "ETH"
+    }
+
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
+    end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    project_info = ProjectInfo.fetch_from_ethereum_node(project_info)
+
+    assert project_info.total_supply == 83_000_000
+    assert project_info.token_decimals == 18
+  end
+
+  test "fetch_from_ethereum_node fetches data when the infrastructure is not set" do
+    project_info = %ProjectInfo{
+      slug: "santiment",
+      main_contract_address: "0x7c5a0ce9267ed19b22f8cae653f198e3e8daf098",
+      infrastructure_code: nil
+    }
+
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
+    end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    project_info = ProjectInfo.fetch_from_ethereum_node(project_info)
+
+    assert project_info.total_supply == 83_000_000
+    assert project_info.token_decimals == 18
+  end
+
+  test "fetch_from_ethereum_node skips contracts that are not ethereum addresses" do
+    project_info = %ProjectInfo{
+      slug: "some-solana-project",
+      main_contract_address: "HNg5PYJmtqcmzXrv6S9zP1CDKk5BgDuyFBxbvNApump",
+      infrastructure_code: nil
+    }
+
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
+    end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    log =
+      capture_log(fn ->
+        assert ProjectInfo.fetch_from_ethereum_node(project_info) == project_info
+      end)
+
+    assert log =~ "Skip fetching on-chain data for some-solana-project"
+    refute called?(Ethauth, :total_supply, [:_])
+    refute called?(Ethauth, :token_decimals, [:_])
+  end
+
+  test "fetch_from_ethereum_node skips contracts on non-ethereum infrastructure" do
+    project_info = %ProjectInfo{
+      slug: "some-bnb-project",
+      main_contract_address: "0x7c5a0ce9267ed19b22f8cae653f198e3e8daf098",
+      infrastructure_code: "BNB"
+    }
+
+    Mimic.stub(Ethauth, :total_supply, fn _ ->
+      {:ok, 83_000_000}
+    end)
+
+    Mimic.stub(Ethauth, :token_decimals, fn _ ->
+      {:ok, 18}
+    end)
+
+    log =
+      capture_log(fn ->
+        assert ProjectInfo.fetch_from_ethereum_node(project_info) == project_info
+      end)
+
+    assert log =~ "Skip fetching on-chain data for some-bnb-project"
+    refute called?(Ethauth, :total_supply, [:_])
+    refute called?(Ethauth, :token_decimals, [:_])
+  end
+
   test "updating the project info of a project with a contract address" do
     first_contract = build(:contract_address, address: "0xCURRENT", label: "main")
     second_contract = build(:contract_address, address: "0xNEW")
@@ -177,5 +278,50 @@ defmodule Sanbase.ExternalServices.ProjectInfoTest do
 
     assert contract1.label == "main"
     assert contract2.label != "main"
+  end
+
+  test "updating the project info does not remove the main label of an existing contract" do
+    contract =
+      build(:contract_address,
+        address: "0xMAIN",
+        label: "main",
+        decimals: 8,
+        description: "Manually set"
+      )
+
+    project = insert(:random_project, contract_addresses: [contract])
+
+    # Mirror the scraper flow. Running it multiple times must not flip the
+    # label on and off
+    project =
+      Enum.reduce(1..3, project, fn _, project ->
+        project_info = ProjectInfo.from_project(project)
+        assert project_info.main_contract_address == "0xMAIN"
+
+        {:ok, project} =
+          ProjectInfo.update_project(%{project_info | token_decimals: 18}, project)
+
+        project
+      end)
+
+    assert [contract] = project.contract_addresses
+    assert contract.label == "main"
+    assert contract.decimals == 8
+    assert contract.description == "Manually set"
+  end
+
+  test "updating the project info does not change the label of an existing contract" do
+    contract = build(:contract_address, address: "0xOLD", label: "old_contract", decimals: nil)
+    project = insert(:random_project, contract_addresses: [contract])
+
+    project_info = ProjectInfo.from_project(project)
+    assert project_info.main_contract_address == "0xOLD"
+
+    {:ok, project} = ProjectInfo.update_project(%{project_info | token_decimals: 18}, project)
+
+    assert [contract] = project.contract_addresses
+    assert contract.label == "old_contract"
+    # Missing decimals are still filled in
+    assert contract.decimals == 18
   end
 end

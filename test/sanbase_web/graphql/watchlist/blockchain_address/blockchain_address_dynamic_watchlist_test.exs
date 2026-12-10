@@ -7,7 +7,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
   setup do
     user = insert(:user)
 
-    insert(:infrastructure, %{code: "ETH"})
+    committed_infrastructure("ETH")
     conn = setup_jwt_auth(build_conn(), user)
 
     %{conn: conn, user: user}
@@ -110,47 +110,45 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
 
       top_addresses_result = Enum.slice(top_addresses_result(), 0, 2)
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.Balance.current_balance_top_addresses/2,
+      Mimic.stub(Sanbase.Balance, :current_balance_top_addresses, fn _, _ ->
         {:ok, top_addresses_result}
-      )
-      |> Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.Label.get_address_labels/2,
-        {:ok, labels_result()}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result = do_execute_mutation(conn, create_watchlist_query(function: function))
-
-        user_list = result["data"]["createWatchlist"]
-
-        assert user_list["name"] == "My list"
-        assert user_list["type"] == "BLOCKCHAIN_ADDRESS"
-        assert user_list["color"] == "BLACK"
-        assert user_list["isPublic"] == false
-        assert user_list["user"]["id"] == user.id |> to_string()
-
-        assert length(user_list["listItems"]) == 2
-
-        assert %{
-                 "blockchainAddress" => %{
-                   "address" => "0x4269cba223b56458d72bdce36afbe48996d78f24",
-                   "infrastructure" => "ETH",
-                   "labels" => [
-                     %{"name" => "CEX Trader", "origin" => "santiment"}
-                   ]
-                 }
-               } in user_list["listItems"]
-
-        assert %{
-                 "blockchainAddress" => %{
-                   "address" => "0xa5409ec958c83c3f309868babaca7c86dcb077c1",
-                   "infrastructure" => "ETH",
-                   "labels" => [
-                     %{"name" => "CEX Trader", "origin" => "santiment"}
-                   ]
-                 }
-               } in user_list["listItems"]
       end)
+
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
+        {:ok, labels_result()}
+      end)
+
+      result = do_execute_mutation(conn, create_watchlist_query(function: function))
+
+      user_list = result["data"]["createWatchlist"]
+
+      assert user_list["name"] == "My list"
+      assert user_list["type"] == "BLOCKCHAIN_ADDRESS"
+      assert user_list["color"] == "BLACK"
+      assert user_list["isPublic"] == false
+      assert user_list["user"]["id"] == user.id |> to_string()
+
+      assert length(user_list["listItems"]) == 2
+
+      assert %{
+               "blockchainAddress" => %{
+                 "address" => "0x4269cba223b56458d72bdce36afbe48996d78f24",
+                 "infrastructure" => "ETH",
+                 "labels" => [
+                   %{"name" => "CEX Trader", "origin" => "santiment"}
+                 ]
+               }
+             } in user_list["listItems"]
+
+      assert %{
+               "blockchainAddress" => %{
+                 "address" => "0xa5409ec958c83c3f309868babaca7c86dcb077c1",
+                 "infrastructure" => "ETH",
+                 "labels" => [
+                   %{"name" => "decentralized_exchange", "origin" => "santiment"}
+                 ]
+               }
+             } in user_list["listItems"]
     end
 
     test "dynamic watchlist for selector with filtersCombinator OR", context do
@@ -190,60 +188,55 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 2)
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Balance,
-        :current_balance_top_addresses,
-        mock_fun
-      )
-      |> Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.Label.get_address_labels/2,
+      Mimic.stub(Sanbase.Balance, :current_balance_top_addresses, mock_fun)
+
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
         {:ok, labels_result()}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result = do_execute_mutation(conn, create_watchlist_query(function: function))
-
-        user_list = result["data"]["createWatchlist"]
-
-        assert user_list["name"] == "My list"
-        assert user_list["type"] == "BLOCKCHAIN_ADDRESS"
-        assert user_list["color"] == "BLACK"
-        assert user_list["isPublic"] == false
-        assert user_list["user"]["id"] == user.id |> to_string()
-
-        assert length(user_list["listItems"]) == 4
-
-        assert %{
-                 "blockchainAddress" => %{
-                   "address" => "0x4269cba223b56458d72bdce36afbe48996d78f24",
-                   "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
-                 }
-               } in user_list["listItems"]
-
-        assert %{
-                 "blockchainAddress" => %{
-                   "address" => "0x7125160a07a753b988839b004673c668012dd631",
-                   "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
-                 }
-               } in user_list["listItems"]
-
-        assert %{
-                 "blockchainAddress" => %{
-                   "address" => "0xa5409ec958c83c3f309868babaca7c86dcb077c1",
-                   "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
-                 }
-               } in user_list["listItems"]
-
-        assert %{
-                 "blockchainAddress" => %{
-                   "address" => "0xeb2629a2734e272bcc07bda959863f316f4bd4cf",
-                   "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
-                 }
-               } in user_list["listItems"]
       end)
+
+      result = do_execute_mutation(conn, create_watchlist_query(function: function))
+
+      user_list = result["data"]["createWatchlist"]
+
+      assert user_list["name"] == "My list"
+      assert user_list["type"] == "BLOCKCHAIN_ADDRESS"
+      assert user_list["color"] == "BLACK"
+      assert user_list["isPublic"] == false
+      assert user_list["user"]["id"] == user.id |> to_string()
+
+      assert length(user_list["listItems"]) == 4
+
+      assert %{
+               "blockchainAddress" => %{
+                 "address" => "0x4269cba223b56458d72bdce36afbe48996d78f24",
+                 "infrastructure" => "ETH",
+                 "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+               }
+             } in user_list["listItems"]
+
+      assert %{
+               "blockchainAddress" => %{
+                 "address" => "0x7125160a07a753b988839b004673c668012dd631",
+                 "infrastructure" => "ETH",
+                 "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+               }
+             } in user_list["listItems"]
+
+      assert %{
+               "blockchainAddress" => %{
+                 "address" => "0xa5409ec958c83c3f309868babaca7c86dcb077c1",
+                 "infrastructure" => "ETH",
+                 "labels" => [%{"name" => "decentralized_exchange", "origin" => "santiment"}]
+               }
+             } in user_list["listItems"]
+
+      assert %{
+               "blockchainAddress" => %{
+                 "address" => "0xeb2629a2734e272bcc07bda959863f316f4bd4cf",
+                 "infrastructure" => "ETH",
+                 "labels" => [%{"name" => "centralized_exchange", "origin" => "santiment"}]
+               }
+             } in user_list["listItems"]
     end
 
     test "dynamic watchlist for selector with filtersCombinator AND", context do
@@ -285,28 +278,23 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
         ]
         |> Sanbase.Mock.wrap_consecutives(arity: 2)
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Balance,
-        :current_balance_top_addresses,
-        mock_fun
-      )
-      |> Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.Label.get_address_labels/2,
+      Mimic.stub(Sanbase.Balance, :current_balance_top_addresses, mock_fun)
+
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
         {:ok, labels_result()}
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        result = do_execute_mutation(conn, create_watchlist_query(function: function))
-
-        user_list = result["data"]["createWatchlist"]
-
-        assert user_list["name"] == "My list"
-        assert user_list["type"] == "BLOCKCHAIN_ADDRESS"
-        assert user_list["color"] == "BLACK"
-        assert user_list["isPublic"] == false
-        assert user_list["user"]["id"] == user.id |> to_string()
-
-        assert length(user_list["listItems"]) == 0
       end)
+
+      result = do_execute_mutation(conn, create_watchlist_query(function: function))
+
+      user_list = result["data"]["createWatchlist"]
+
+      assert user_list["name"] == "My list"
+      assert user_list["type"] == "BLOCKCHAIN_ADDRESS"
+      assert user_list["color"] == "BLACK"
+      assert user_list["isPublic"] == false
+      assert user_list["user"]["id"] == user.id |> to_string()
+
+      assert length(user_list["listItems"]) == 0
     end
   end
 
@@ -336,13 +324,13 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
         }
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
-        {:ok, %{rows: addresses_by_labels_result()}}
-      )
-      |> Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.Label.get_address_labels/2,
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
         {:ok, labels_result()}
+      end)
+
+      Sanbase.Mock.prepare_mock2(
+        &Sanbase.ClickhouseRepo.query/3,
+        {:ok, %{rows: addresses_by_labels_result()}}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = do_execute_mutation(conn, create_watchlist_query(function: function))
@@ -371,7 +359,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
                  "blockchainAddress" => %{
                    "address" => "0xa5409ec958c83c3f309868babaca7c86dcb077c1",
                    "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+                   "labels" => [%{"name" => "decentralized_exchange", "origin" => "santiment"}]
                  }
                } in user_list["listItems"]
 
@@ -379,7 +367,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
                  "blockchainAddress" => %{
                    "address" => "0xeb2629a2734e272bcc07bda959863f316f4bd4cf",
                    "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+                   "labels" => [%{"name" => "centralized_exchange", "origin" => "santiment"}]
                  }
                } in user_list["listItems"]
       end)
@@ -409,13 +397,13 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
         }
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
-        {:ok, %{rows: addresses_by_labels_result()}}
-      )
-      |> Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.Label.get_address_labels/2,
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
         {:ok, labels_result()}
+      end)
+
+      Sanbase.Mock.prepare_mock2(
+        &Sanbase.ClickhouseRepo.query/3,
+        {:ok, %{rows: addresses_by_labels_result()}}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = do_execute_mutation(conn, create_watchlist_query(function: function))
@@ -436,7 +424,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
                  "blockchainAddress" => %{
                    "address" => "0xeb2629a2734e272bcc07bda959863f316f4bd4cf",
                    "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+                   "labels" => [%{"name" => "centralized_exchange", "origin" => "santiment"}]
                  }
                } in user_list["listItems"]
       end)
@@ -464,13 +452,13 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
         }
       }
 
-      Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
-        {:ok, %{rows: addresses_by_labels_result()}}
-      )
-      |> Sanbase.Mock.prepare_mock2(
-        &Sanbase.Clickhouse.Label.get_address_labels/2,
+      Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _, _ ->
         {:ok, labels_result()}
+      end)
+
+      Sanbase.Mock.prepare_mock2(
+        &Sanbase.ClickhouseRepo.query/3,
+        {:ok, %{rows: addresses_by_labels_result()}}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
         result = do_execute_mutation(conn, create_watchlist_query(function: function))
@@ -499,7 +487,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
                  "blockchainAddress" => %{
                    "address" => "0xa5409ec958c83c3f309868babaca7c86dcb077c1",
                    "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+                   "labels" => [%{"name" => "decentralized_exchange", "origin" => "santiment"}]
                  }
                } in user_list["listItems"]
 
@@ -507,7 +495,7 @@ defmodule SanbaseWeb.Graphql.BlockchainAddressDynamicWatchlistTest do
                  "blockchainAddress" => %{
                    "address" => "0xeb2629a2734e272bcc07bda959863f316f4bd4cf",
                    "infrastructure" => "ETH",
-                   "labels" => [%{"name" => "CEX Trader", "origin" => "santiment"}]
+                   "labels" => [%{"name" => "centralized_exchange", "origin" => "santiment"}]
                  }
                } in user_list["listItems"]
       end)

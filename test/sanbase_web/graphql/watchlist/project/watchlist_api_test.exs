@@ -1,11 +1,9 @@
 defmodule SanbaseWeb.Graphql.WatchlistApiTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.TestHelpers
 
   alias Sanbase.UserList
-  alias Sanbase.Timeline.TimelineEvent
-  alias Sanbase.Repo
 
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
@@ -39,7 +37,7 @@ defmodule SanbaseWeb.Graphql.WatchlistApiTest do
 
       result = get_watchlist_votes(conn, watchlist.id)
       assert result["votedAt"] == vote["votedAt"]
-      voted_at = vote["votedAt"] |> Sanbase.DateTimeUtils.from_iso8601!()
+      voted_at = vote["votedAt"] |> Sanbase.Utils.DateTime.from_iso8601!()
       assert Sanbase.TestUtils.datetime_close_to(voted_at, Timex.now(), seconds: 2)
       assert vote["votes"] == result["votes"]
       assert vote["votes"] == %{"currentUserVotes" => 1, "totalVoters" => 1, "totalVotes" => 1}
@@ -397,6 +395,18 @@ defmodule SanbaseWeb.Graphql.WatchlistApiTest do
     assert user_lists["user"]["id"] == user.id |> to_string()
   end
 
+  test "fetch public watchlists without a logged in user returns an error" do
+    query = query("fetchPublicWatchlists")
+
+    result =
+      build_conn()
+      |> post("/graphql", query_skeleton(query, "fetchPublicWatchlists"))
+      |> json_response(200)
+
+    [error] = result["errors"]
+    assert error["message"] =~ "Only logged in users"
+  end
+
   test "fetch all public watchlists", %{user: user, user2: user2, conn: conn} do
     {:ok, _} = UserList.create_user_list(user, %{name: "My Test List", is_public: true})
     {:ok, _} = UserList.create_user_list(user2, %{name: "My Test List", is_public: true})
@@ -474,10 +484,6 @@ defmodule SanbaseWeb.Graphql.WatchlistApiTest do
           id: watchlist.id,
           list_items: [%{project_id: project.id}]
         })
-
-      assert_receive({_, {:ok, %TimelineEvent{}}})
-
-      assert TimelineEvent |> Repo.all() |> length() == 1
 
       query = query("watchlist(id: #{watchlist.id})")
 

@@ -18,7 +18,7 @@ defmodule Sanbase.Alert.History.MetricHistory do
         }
 
   defimpl Sanbase.Alert.History, for: [MetricTriggerSettings, DailyMetricTriggerSettings] do
-    import Sanbase.DateTimeUtils, only: [str_to_days: 1]
+    import Sanbase.Utils.DateTime, only: [str_to_days: 1]
 
     alias Sanbase.Alert.History.ResultBuilder
     alias Sanbase.Alert.History.MetricHistory
@@ -32,6 +32,10 @@ defmodule Sanbase.Alert.History.MetricHistory do
     @spec historical_trigger_points(map(), String.t()) ::
             {:ok, list(MetricHistory.historical_trigger_points_type())}
             | {:error, String.t()}
+    def historical_trigger_points(%{metric: metric}, _) when not is_binary(metric) do
+      {:error, "Metric must be a string. Got #{inspect(metric)} instead."}
+    end
+
     def historical_trigger_points(%{target: target} = settings, cooldown)
         when has_binary_key?(target, :slug) or has_binary_key?(target, :text) do
       %{metric: metric, time_window: time_window} = settings

@@ -6,6 +6,8 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
 
   alias Sanbase.Accounts.Apikey
 
+  @moduletag capture_log: true
+
   setup do
     contract = "0x132123"
     # Both projects use the have same contract address for easier testing.
@@ -146,7 +148,7 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
     """
 
     Sanbase.Mock.prepare_mock2(
-      &Sanbase.ClickhouseRepo.query/2,
+      &Sanbase.ClickhouseRepo.query/3,
       {:ok, result}
     )
     |> Sanbase.Mock.run_with_mocks(fn ->
@@ -196,7 +198,54 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
     """
 
     Sanbase.Mock.prepare_mock2(
-      &Sanbase.ClickhouseRepo.query/2,
+      &Sanbase.ClickhouseRepo.query/3,
+      {:ok, result}
+    )
+    |> Sanbase.Mock.run_with_mocks(fn ->
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      assert Map.has_key?(result, "data") && !Map.has_key?(result, "error")
+    end)
+  end
+
+  test "returns success when sansheets user with new User-Agent and API key is Pro" do
+    %{user: user} = insert(:subscription_pro_sanbase, user: insert(:user))
+    {:ok, apikey} = Apikey.generate_apikey(user)
+
+    conn =
+      setup_apikey_auth(build_conn(), apikey)
+      |> put_req_header("user-agent", "Sansheets/1.0")
+
+    from = ~U[2019-01-01 00:00:00Z]
+    to = ~U[2019-01-02 00:00:00Z]
+
+    result = %{
+      rows: [
+        [DateTime.to_unix(from), 100],
+        [DateTime.to_unix(to), 150]
+      ]
+    }
+
+    query = """
+     {
+      getMetric(metric: "daily_active_addresses") {
+        timeseriesData(
+          slug: "santiment",
+          from: "#{from}",
+          to: "#{to}",
+          interval: "1d") {
+          datetime
+          value
+        }
+      }
+    }
+    """
+
+    Sanbase.Mock.prepare_mock2(
+      &Sanbase.ClickhouseRepo.query/3,
       {:ok, result}
     )
     |> Sanbase.Mock.run_with_mocks(fn ->
@@ -219,6 +268,41 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
         "user-agent",
         "Mozilla/5.0 (compatible; Google-Apps-Script)"
       )
+
+    query = """
+     {
+      getMetric(metric: "social_volume_telegram") {
+        timeseriesData(
+          slug: "santiment",
+          from: "#{Timex.shift(Timex.now(), days: -10)}",
+          to: "#{Timex.now()}",
+          interval: "1d") {
+          datetime
+          value
+        }
+      }
+    }
+    """
+
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(401)
+
+    assert result["errors"]["details"] ==
+             """
+             You need to upgrade Sanbase Pro in order to use SanSheets.
+             If you already have Sanbase Pro, please make sure that a correct API key is provided.
+             """
+  end
+
+  test "returns error when sansheets user with new User-Agent and API key is not Pro" do
+    user = insert(:user, email: "b@example.com")
+    {:ok, apikey} = Apikey.generate_apikey(user)
+
+    conn =
+      setup_apikey_auth(build_conn(), apikey)
+      |> put_req_header("user-agent", "Sansheets/1.0")
 
     query = """
      {
@@ -330,7 +414,7 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
       Sanbase.Metric.Registry.refresh_stored_terms()
 
       Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
+        &Sanbase.ClickhouseRepo.query/3,
         {:ok, context.mock_result}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
@@ -353,7 +437,7 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
       Sanbase.Metric.Registry.refresh_stored_terms()
 
       Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
+        &Sanbase.ClickhouseRepo.query/3,
         {:ok, context.mock_result}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
@@ -426,7 +510,7 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
       Sanbase.Metric.Registry.refresh_stored_terms()
 
       Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
+        &Sanbase.ClickhouseRepo.query/3,
         {:ok, context.mock_result}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
@@ -449,7 +533,7 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
       Sanbase.Metric.Registry.refresh_stored_terms()
 
       Sanbase.Mock.prepare_mock2(
-        &Sanbase.ClickhouseRepo.query/2,
+        &Sanbase.ClickhouseRepo.query/3,
         {:ok, context.mock_result}
       )
       |> Sanbase.Mock.run_with_mocks(fn ->
@@ -461,6 +545,182 @@ defmodule SanbaseWeb.Graphql.AccessControlMiddlewareTest do
         assert Map.has_key?(result, "data")
         refute Map.has_key?(result, "errors")
       end)
+    end
+  end
+
+  describe "experimental metric versions (alpha metric_access_level only)" do
+    @experimental_version "Experimental (Weighted Age)"
+    @metric_name "daily_active_addresses"
+
+    test "alpha user sees Experimental versions in availableVersions" do
+      alpha_user = insert(:user, metric_access_level: "alpha")
+      conn = setup_jwt_auth(build_conn(), alpha_user)
+
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ ->
+        {:ok, ["1.0", @experimental_version]}
+      end)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}") {
+          metadata{ availableVersions { version } }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      versions =
+        result
+        |> get_in(["data", "getMetric", "metadata", "availableVersions"])
+        |> Enum.map(& &1["version"])
+        |> Enum.sort()
+
+      assert "1.0" in versions
+      assert @experimental_version in versions
+    end
+
+    test "non-alpha user does not see Experimental versions in availableVersions" do
+      beta_user = insert(:user, metric_access_level: "beta")
+      conn = setup_jwt_auth(build_conn(), beta_user)
+
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ ->
+        {:ok, ["1.0", @experimental_version]}
+      end)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}") {
+          metadata{ availableVersions { version } }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      versions =
+        result
+        |> get_in(["data", "getMetric", "metadata", "availableVersions"])
+        |> Enum.map(& &1["version"])
+
+      assert "1.0" in versions
+      refute @experimental_version in versions
+    end
+
+    test "released user does not see Experimental versions in availableVersions" do
+      released_user = insert(:user, metric_access_level: "released")
+      conn = setup_jwt_auth(build_conn(), released_user)
+
+      Mimic.stub(Sanbase.Metric, :available_versions, fn _ ->
+        {:ok, ["1.0", @experimental_version]}
+      end)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}") {
+          metadata{ availableVersions { version } }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      versions =
+        result
+        |> get_in(["data", "getMetric", "metadata", "availableVersions"])
+        |> Enum.map(& &1["version"])
+
+      assert "1.0" in versions
+      refute @experimental_version in versions
+    end
+
+    test "alpha user can query getMetric with Experimental version" do
+      alpha_user = insert(:user, metric_access_level: "alpha")
+      conn = setup_jwt_auth(build_conn(), alpha_user)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}", version: "#{@experimental_version}") {
+          metadata { metric }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      assert Map.has_key?(result, "data")
+      refute Map.has_key?(result, "errors")
+      assert get_in(result, ["data", "getMetric", "metadata", "metric"]) == @metric_name
+    end
+
+    test "non-alpha user cannot query getMetric with Experimental version" do
+      beta_user = insert(:user, metric_access_level: "beta")
+      conn = setup_jwt_auth(build_conn(), beta_user)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}", version: "#{@experimental_version}") {
+          metadata { metric }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      assert %{
+               "errors" => [
+                 %{
+                   "message" => error_message
+                 }
+               ]
+             } = result
+
+      assert error_message ==
+               "The requested version is Experimental and only users with alpha access can access it."
+    end
+
+    test "released user cannot query getMetric with Experimental version" do
+      released_user = insert(:user, metric_access_level: "released")
+      conn = setup_jwt_auth(build_conn(), released_user)
+
+      query = """
+      {
+        getMetric(metric: "#{@metric_name}", version: "#{@experimental_version}") {
+          metadata { metric }
+        }
+      }
+      """
+
+      result =
+        conn
+        |> post("/graphql", query_skeleton(query))
+        |> json_response(200)
+
+      assert %{
+               "errors" => [
+                 %{
+                   "message" => error_message
+                 }
+               ]
+             } = result
+
+      assert error_message ==
+               "The requested version is Experimental and only users with alpha access can access it."
     end
   end
 end

@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.StripeWebhookTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
   import Mox
   import Sanbase.Factory
   import Sanbase.TestHelpers
@@ -18,19 +17,32 @@ defmodule SanbaseWeb.StripeWebhookTest do
   setup :set_mox_from_context
   setup :verify_on_exit!
 
-  setup_with_mocks([
-    {StripeApi, [],
-     [
-       retrieve_subscription: fn stripe_id ->
-         StripeApiTestResponse.retrieve_subscription_resp(stripe_id: stripe_id)
-       end
-     ]},
-    {Sanbase.Messaging.Discord, [],
-     [
-       send_notification: fn _, _, _ -> :ok end,
-       encode!: fn _, _ -> "{}" end
-     ]}
-  ]) do
+  setup_all do
+    subscriber = Sanbase.EventBus.BillingEventSubscriber
+    Sanbase.EventBus.subscribe_subscriber(subscriber)
+
+    on_exit(fn ->
+      Sanbase.EventBus.drain_topics(subscriber.topics(), 10_000)
+      Sanbase.EventBus.unsubscribe_subscriber(subscriber)
+    end)
+  end
+
+  setup do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [],
+       [
+         retrieve_subscription: fn stripe_id ->
+           StripeApiTestResponse.retrieve_subscription_resp(stripe_id: stripe_id)
+         end
+       ]},
+      {Sanbase.Messaging.Discord, [],
+       [
+         send_notification: fn _, _, _ -> :ok end,
+         encode!: fn _, _ -> "{}" end
+       ]},
+      {Sentry, [], [capture_message: fn _, _ -> {:ok, ""} end]}
+    ])
+
     clean_task_supervisor_children()
 
     user = insert(:user)
@@ -49,33 +61,31 @@ defmodule SanbaseWeb.StripeWebhookTest do
       self = self()
       ref = make_ref()
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Messaging.Discord,
-        :send_notification,
-        fn _, _, payload ->
-          send(self, {ref, payload})
-          :ok
-        end
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        response = post_stripe_webhook(:charge_failed)
+      # The setup stubs encode!/2; this test reads the real payload
+      Sanbase.MimicHelpers.stub_original(Sanbase.Messaging.Discord, :encode!, 2)
 
-        assert_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
-
-        assert StripeEvent |> Repo.all() |> hd() |> Map.get(:event_id) ==
-                 Jason.decode!(payload) |> Map.get("id")
-
-        assert response.status == 200
-
-        assert_receive({^ref, msg}, 1000)
-
-        assert msg =~ "⛔ Failed card charge for $529"
-
-        assert msg =~
-                 "Details: Your card was declined. The bank did not return any further details with this decline."
-
-        assert msg =~ "Event: https://dashboard.stripe.com/events/evt_1Eud0qCA0hGU8IEVdOgcTrft"
+      Mimic.stub(Sanbase.Messaging.Discord, :send_notification, fn _, _, payload ->
+        send(self, {ref, payload})
+        :ok
       end)
+
+      response = post_stripe_webhook(:charge_failed)
+
+      assert_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+
+      assert StripeEvent |> Repo.all() |> hd() |> Map.get(:event_id) ==
+               Jason.decode!(payload) |> Map.get("id")
+
+      assert response.status == 200
+
+      assert_receive({^ref, msg}, 1000)
+
+      assert msg =~ "⛔ Failed card charge for $529"
+
+      assert msg =~
+               "Details: Your card was declined. The bank did not return any further details with this decline."
+
+      assert msg =~ "Event: https://dashboard.stripe.com/events/evt_1Eud0qCA0hGU8IEVdOgcTrft"
     end
   end
 
@@ -94,32 +104,30 @@ defmodule SanbaseWeb.StripeWebhookTest do
       self = self()
       ref = make_ref()
 
-      Sanbase.Mock.prepare_mock(
-        Sanbase.Messaging.Discord,
-        :send_notification,
-        fn _, _, payload ->
-          send(self, {ref, payload})
-          :ok
-        end
-      )
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        response = post_stripe_webhook(:payment_succeded)
+      # The setup stubs encode!/2; this test reads the real payload
+      Sanbase.MimicHelpers.stub_original(Sanbase.Messaging.Discord, :encode!, 2)
 
-        assert_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
-
-        assert StripeEvent |> Repo.all() |> hd() |> Map.get(:event_id) ==
-                 Jason.decode!(payload) |> Map.get("id")
-
-        assert response.status == 200
-
-        assert_receive({^ref, msg}, 1000)
-
-        assert msg =~ "🎉 New payment for $95 for Sanapi by Santiment / ESSENTIAL by"
-        assert msg =~ "@santiment.net"
-        assert msg =~ "Coupon name: TestSanCoupon"
-        assert msg =~ "Coupon id: CVXvPaMG"
-        assert msg =~ "Coupon percent off: 20"
+      Mimic.stub(Sanbase.Messaging.Discord, :send_notification, fn _, _, payload ->
+        send(self, {ref, payload})
+        :ok
       end)
+
+      response = post_stripe_webhook(:payment_succeded)
+
+      assert_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+
+      assert StripeEvent |> Repo.all() |> hd() |> Map.get(:event_id) ==
+               Jason.decode!(payload) |> Map.get("id")
+
+      assert response.status == 200
+
+      assert_receive({^ref, msg}, 1000)
+
+      assert msg =~ "🎉 New payment for $95 for Sanapi by Santiment / ESSENTIAL by"
+      assert msg =~ "@santiment.net"
+      assert msg =~ "Coupon name: TestSanCoupon"
+      assert msg =~ "Coupon id: CVXvPaMG"
+      assert msg =~ "Coupon percent off: 20"
     end
 
     test "when event with this id exists - return 200 and don't process", context do
@@ -137,7 +145,10 @@ defmodule SanbaseWeb.StripeWebhookTest do
 
       response = post_stripe_webhook(:payment_succeded)
 
-      refute_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+      # The controller handles the request in the test process and returns 200
+      # for a known event without starting the processing task, so nothing can
+      # arrive later
+      refute_received({_, {:ok, %StripeEvent{is_processed: true}}})
       assert response.status == 200
     end
 
@@ -154,35 +165,54 @@ defmodule SanbaseWeb.StripeWebhookTest do
           )
           |> post("/stripe_webhook", payload)
 
-        refute_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
+        # Rejected before the controller, so no processing task was started
+        refute_received({_, {:ok, %StripeEvent{is_processed: true}}})
         refute response.status == 200
         assert response.resp_body =~ "Request signature not verified"
       end)
+
+      assert [["Stripe webhook signature is not valid", opts]] =
+               Sanbase.MimicHelpers.calls(Sentry, :capture_message, 2)
+
+      assert opts[:fingerprint] == ["stripe_webhook", "signature_invalid"]
+    end
+
+    test "a request without a signature is rejected and not reported" do
+      capture_log(fn ->
+        response =
+          build_conn()
+          |> put_req_header("content-type", "application/json")
+          |> post("/stripe_webhook", payment_succeded_json())
+
+        assert response.status == 400
+      end)
+
+      refute Sanbase.MimicHelpers.called?(Sentry, :capture_message, [:_, :_])
     end
 
     test "return 200 and leave unprocessed when event is persisted in db, but error occurs while processing" do
-      with_mocks([
+      Sanbase.MimicHelpers.stub_mocks([
         {StripeApi, [],
          [
            retrieve_subscription: fn _ ->
              {:error, %Stripe.Error{message: "test error", source: "ala", code: "bala"}}
            end
          ]}
-      ]) do
-        capture_log(fn ->
-          response = post_stripe_webhook(:payment_succeded)
+      ])
 
-          refute_receive({_, {:ok, %StripeEvent{is_processed: true}}}, 1000)
-          assert response.status == 200
-        end)
-      end
+      capture_log(fn ->
+        response = post_stripe_webhook(:payment_succeded)
+
+        # The processing task replies with the error instead of a processed event
+        assert_receive({_, {:error, _}}, 1000)
+        refute_received({_, {:ok, %StripeEvent{is_processed: true}}})
+        assert response.status == 200
+      end)
     end
   end
 
   describe "customer.subscription.created event" do
     test "successfully create subscription" do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
-
       {:ok, %Stripe.Subscription{customer: stripe_customer_id}} =
         StripeApiTestResponse.retrieve_subscription_resp()
 
@@ -236,6 +266,15 @@ defmodule SanbaseWeb.StripeWebhookTest do
       assert from(s in Subscription, where: s.user_id == ^user.id)
              |> Repo.all()
              |> length() == 0
+
+      assert [["Stripe webhook event not processed: customer_missing", opts]] =
+               Sanbase.MimicHelpers.calls(Sentry, :capture_message, 2)
+
+      assert opts[:fingerprint] == [
+               "stripe_webhook_unprocessed",
+               "customer.subscription.created",
+               "customer_missing"
+             ]
     end
 
     test "when plan does not exist - subscription is not created" do
@@ -269,6 +308,62 @@ defmodule SanbaseWeb.StripeWebhookTest do
     end
   end
 
+  describe "invoice events not connected to a known subscription" do
+    test "invoice.upcoming for a subscription that is not in the DB is processed" do
+      event =
+        invoice_event("invoice.upcoming", %{
+          "subscription" => "sub_not_in_db",
+          "next_payment_attempt" => 1_700_000_000,
+          "amount_due" => 1000
+        })
+
+      assert {:ok, %StripeEvent{is_processed: true}} = create_and_handle(event)
+    end
+
+    test "invoice.payment_succeeded without a subscription is processed without Stripe calls" do
+      event =
+        invoice_event("invoice.payment_succeeded", %{
+          "subscription" => nil,
+          "total" => 5000,
+          "starting_balance" => 0
+        })
+
+      test_pid = self()
+
+      # The setup stubs encode!/2; this test reads the real payload
+      Sanbase.MimicHelpers.stub_original(Sanbase.Messaging.Discord, :encode!, 2)
+
+      Mimic.stub(Sanbase.Messaging.Discord, :send_notification, fn _, _, msg ->
+        send(test_pid, {:discord, msg})
+        :ok
+      end)
+
+      assert {:ok, %StripeEvent{is_processed: true}} = create_and_handle(event)
+      refute Sanbase.MimicHelpers.called?(StripeApi, :retrieve_subscription, [:_])
+
+      # The payment is still announced, like for any other paid invoice
+      assert_receive {:discord, msg}, 1000
+      assert msg =~ "New payment for $50"
+    end
+  end
+
+  defp invoice_event(type, object) do
+    %{
+      "id" => "evt_#{System.unique_integer([:positive])}",
+      "type" => type,
+      "data" => %{"object" => Map.put(object, "id", "in_test")}
+    }
+  end
+
+  defp create_and_handle(event) do
+    {:ok, _} = StripeEvent.create(event)
+
+    case event |> StripeEvent.handle_event_async() |> Task.yield(5000) do
+      {:ok, result} -> result
+      other -> other
+    end
+  end
+
   defp post_stripe_webhook(event) do
     payload =
       case event do
@@ -285,10 +380,19 @@ defmodule SanbaseWeb.StripeWebhookTest do
           charge_failed_json()
       end
 
-    build_conn()
-    |> put_req_header("content-type", "application/json")
-    |> put_req_header("stripe-signature", signature_header(payload, secret()))
-    |> post("/stripe_webhook", payload)
+    # stripity_stripe 3.2.0 emits a runtime `map.field` deprecation warning to
+    # stderr from Stripe.Converter while decoding the event. It's dependency
+    # internal and can't be fixed here, so swallow that stderr noise to keep the
+    # test output clean.
+    {conn, _stderr} =
+      ExUnit.CaptureIO.with_io(:stderr, fn ->
+        build_conn()
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("stripe-signature", signature_header(payload, secret()))
+        |> post("/stripe_webhook", payload)
+      end)
+
+    conn
   end
 
   defp signature_header(payload, secret) do

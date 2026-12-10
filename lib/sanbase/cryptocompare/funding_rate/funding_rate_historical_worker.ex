@@ -18,7 +18,7 @@ defmodule Sanbase.Cryptocompare.FundingRate.HistoricalWorker do
   use Oban.Worker,
     queue: @queue,
     max_attempts: 20,
-    unique: [period: 60 * 86_400]
+    unique: [period: 7 * 86_400]
 
   alias Sanbase.Utils.Config
   alias Sanbase.Cryptocompare.FundingRatePoint
@@ -43,7 +43,7 @@ defmodule Sanbase.Cryptocompare.FundingRate.HistoricalWorker do
     do: Sanbase.Cryptocompare.FundingRate.HistoricalScheduler
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args}) do
+  def perform(%Oban.Job{args: args, attempt: attempt}) do
     %{"market" => market, "instrument" => instrument, "timestamp" => timestamp} = args
 
     opts = [
@@ -51,11 +51,17 @@ defmodule Sanbase.Cryptocompare.FundingRate.HistoricalWorker do
       instrument: instrument,
       limit: Map.get(args, "limit", @default_limit),
       timestamp: timestamp,
-      queue: @queue
+      queue: @queue,
+      module: __MODULE__
     ]
 
     case Handler.get_data(@url, &process_json_response/1, opts) do
       {:ok, _, []} ->
+        Logger.info(
+          "[Cryptocompare FundingRate] Empty data for #{market}/#{instrument} " <>
+            "at timestamp #{timestamp}. Data may not be available."
+        )
+
         :ok
 
       {:ok, min_timestamp, data} ->
@@ -63,11 +69,22 @@ defmodule Sanbase.Cryptocompare.FundingRate.HistoricalWorker do
         :ok
 
       {:error, :first_timestamp_reached} ->
-        # This is the earliest record; do not return error and do not schedule another jobs
-        :ok
+        {:cancel, "No data available before this timestamp"}
+
+      {:snooze, seconds} ->
+        Logger.info(
+          "[Cryptocompare FundingRate] Rate limited for #{market}/#{instrument}. " <>
+            "Snoozing job for #{seconds}s."
+        )
+
+        {:snooze, seconds}
 
       {:error, error} ->
-        {:error, error}
+        Handler.handle_job_error(
+          error,
+          attempt,
+          "[Cryptocompare FundingRate] #{market}/#{instrument}"
+        )
     end
   end
 
@@ -91,25 +108,36 @@ defmodule Sanbase.Cryptocompare.FundingRate.HistoricalWorker do
   end
 
   defp process_json_response(http_response_body) do
-    data =
-      http_response_body
-      |> Jason.decode!()
-      |> get_in(["Data"])
-      |> Enum.map(fn map ->
-        %{
-          timestamp: map["TIMESTAMP"],
-          market: map["MARKET"],
-          instrument: map["INSTRUMENT"],
-          mapped_instrument: map["MAPPED_INSTRUMENT"],
-          quote_currency: map["QUOTE_CURRENCY"],
-          settlement_currency: map["SETTLEMENT_CURRENCY"],
-          contract_currency: map["CONTRACT_CURRENCY"],
-          close: map["CLOSE"]
-        }
-      end)
+    case Jason.decode(http_response_body) do
+      {:ok, %{"Data" => data_list}} when is_list(data_list) ->
+        data =
+          Enum.map(data_list, fn map ->
+            %{
+              timestamp: map["TIMESTAMP"],
+              market: map["MARKET"],
+              instrument: map["INSTRUMENT"],
+              mapped_instrument: map["MAPPED_INSTRUMENT"],
+              quote_currency: map["QUOTE_CURRENCY"],
+              settlement_currency: map["SETTLEMENT_CURRENCY"],
+              contract_currency: map["CONTRACT_CURRENCY"],
+              close: map["CLOSE"]
+            }
+          end)
 
-    # Create a new job with `first_timetamp`
-    {:ok, data}
+        {:ok, data}
+
+      {:ok, %{"Response" => "Error", "Message" => message}} ->
+        {:error, "API error: #{message}"}
+
+      {:ok, unexpected} when is_map(unexpected) ->
+        {:error, "Unexpected API response format: #{inspect(Map.keys(unexpected))}"}
+
+      {:ok, unexpected} ->
+        {:error, "Unexpected API response: #{inspect(unexpected)}"}
+
+      {:error, decode_error} ->
+        {:error, "JSON decode error: #{inspect(decode_error)}"}
+    end
   end
 
   defp maybe_schedule_next_job(
@@ -131,7 +159,7 @@ defmodule Sanbase.Cryptocompare.FundingRate.HistoricalWorker do
         "instrument" => args["instrument"],
         "schedule_next_job" => true,
         "timestamp" => min_timestamp,
-        "limit" => @default_limit
+        "limit" => Map.get(args, "limit", @default_limit)
       }
       |> Sanbase.Cryptocompare.FundingRate.HistoricalWorker.new()
 

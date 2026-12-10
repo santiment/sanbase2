@@ -47,8 +47,15 @@ defmodule Sanbase.SocialData.SocialDominance do
   def social_dominance(%{slug: slug}, from, to, interval, source) do
     case social_dominance_request(%{slug: slug}, from, to, interval, source) do
       {:ok, %{status_code: 200, body: body}} ->
-        {:ok, result} = Jason.decode(body)
-        social_dominance_result(result)
+        case Jason.decode(body) do
+          {:ok, result} ->
+            social_dominance_result(result)
+
+          {:error, error} ->
+            error_result(
+              "Cannot decode social dominance response for project with slug #{inspect(slug)}: #{Exception.message(error)}"
+            )
+        end
 
       {:ok, %{status_code: status}} ->
         warn_result(
@@ -66,13 +73,13 @@ defmodule Sanbase.SocialData.SocialDominance do
     words = List.wrap(word_or_words) |> Enum.reject(&(&1 == "***"))
     %{from: from, to: to, interval: interval, source: source} = social_dominance_args()
 
-    with {:ok, words_volume} <-
+    with {:ok, [_ | _] = words_volume} <-
            SocialData.social_volume(%{words: words}, from, to, interval, source, opts),
-         {:ok, total_volume} <- SocialData.social_volume(%{text: "*"}, from, to, interval, source) do
+         {:ok, [_ | _] = total_volume} <-
+           SocialData.social_volume(%{text: "*"}, from, to, interval, source) do
       compute_dominance_per_word_value(words_volume, total_volume)
     else
-      {:ok, []} -> {:ok, nil}
-      _error -> {:ok, nil}
+      _ -> {:ok, nil}
     end
   end
 
@@ -155,7 +162,7 @@ defmodule Sanbase.SocialData.SocialDominance do
     result =
       Enum.map(map, fn {datetime, value} ->
         %{
-          datetime: Sanbase.DateTimeUtils.from_iso8601!(datetime),
+          datetime: Sanbase.Utils.DateTime.from_iso8601!(datetime),
           dominance: value
         }
       end)

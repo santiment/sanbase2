@@ -13,6 +13,8 @@ defmodule Sanbase.Metric do
   by aggregating data fetched by multiple modules.
   """
 
+  require Logger
+
   import Sanbase.Metric.MetricReplace,
     only: [maybe_replace_metric: 2, maybe_replace_metrics: 2]
 
@@ -23,12 +25,13 @@ defmodule Sanbase.Metric do
   alias Sanbase.Metric.Helper
 
   alias Sanbase.Clickhouse.MetricAdapter.Registry
+  alias Sanbase.Metric.AvailableMetricsCircuitBreaker, as: CircuitBreaker
 
   @compile inline: [
              execute_if_aggregation_valid: 3,
              get_module: 1,
              get_module: 2,
-             combine_metrics_in_modules: 2
+             combine_metrics_in_modules: 4
            ]
 
   @type datetime :: DateTime.t()
@@ -50,6 +53,20 @@ defmodule Sanbase.Metric do
   @type available_metrics_with_nocache_result ::
           {:ok, list(metric)} | {:nocache, {:ok, list(metric)}}
 
+  @default_version "1.0"
+  def default_version(), do: @default_version
+
+  # Per-module timeout for the available-metrics fan-out. Modules run in parallel, so this
+  # bounds latency at the slowest module. Kept under the resolver's wait budget so one slow
+  # module yields a partial `:nocache` result instead of failing the request.
+  @available_metrics_module_timeout 20_000
+
+  # An explicit multi-minute TTL (plus jitter) lets each module's list outlive the
+  # rehydrating-cache refreshes instead of expiring on the 5-minute default, so a refresh
+  # recomputes only stale modules and the refresh waves do not align.
+  @available_metrics_module_cache_ttl 1200
+  @available_metrics_module_cache_jitter 300
+
   @doc ~s"""
   Check if `metric` is a valid metric name.
   """
@@ -61,6 +78,13 @@ defmodule Sanbase.Metric do
     end
   end
 
+  @doc ~s"""
+  Specify which selectors are required for a given metric. If a required selector
+  is not provided, the API call should return an error without attempting to compute
+  the result.
+  """
+  @spec required_selectors(metric) ::
+          {:ok, Type.required_selectors_result()} | {:error, String.t()}
   def required_selectors(metric) do
     case metric in Helper.metrics_mapset() do
       true -> {:ok, Map.get(Helper.required_selectors_map(), metric, [])}
@@ -68,12 +92,30 @@ defmodule Sanbase.Metric do
     end
   end
 
+  @doc ~s"""
+  Returns false if the metric is not deprecated.
+  Otherwise returns {:error, string} where the string explains since
+  when the metric is deprecated.
+
+  The function is intended to be used in a with pipe:
+    ...
+    false <- hard_deprecated?(metric)
+    ...
+    ... do
+     # do something
+    else
+      {:error, error_message} ->
+        {:error, error_message}
+    end
+  """
+  @spec hard_deprecated?(metric) ::
+          false | {:error, String.t()}
   def hard_deprecated?(metric) do
     now = DateTime.utc_now()
     hard_deprecate_after = Map.get(Helper.deprecated_metrics_map(), metric)
 
     # The metric is deprecated if `hard_deprecate_after` is nil
-    # or if the the date is in the future
+    # or if the date is in the future
     case hard_deprecate_after do
       nil ->
         false
@@ -96,19 +138,67 @@ defmodule Sanbase.Metric do
     Registry.hidden_metrics_mapset()
   end
 
+  defp get_metrics_by_status(statuses) when is_list(statuses) do
+    cache_key = {__MODULE__, :get_metrics_by_statuses, statuses} |> Sanbase.Cache.hash()
+
+    {:ok, metrics_mapset} =
+      Sanbase.Cache.get_or_store(cache_key, fn ->
+        # Get all the alpha and beta metrics from the registry
+        # This is precomputed and fast
+
+        registry_mapset =
+          Enum.reduce(statuses, MapSet.new(), fn status, acc ->
+            MapSet.union(acc, MapSet.new(Registry.metrics_by_status(status)))
+          end)
+
+        # Few metrics live outside the registry, so per-metric metadata is cheap enough.
+        others_mapset =
+          Enum.reduce(
+            Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter],
+            MapSet.new(),
+            fn module, acc ->
+              experimental_metrics =
+                module.available_metrics()
+                |> Enum.filter(fn metric ->
+                  {:ok, m} = module.metadata(metric)
+                  m.status in statuses
+                end)
+
+              MapSet.union(acc, MapSet.new(experimental_metrics))
+            end
+          )
+
+        {:ok, MapSet.union(registry_mapset, others_mapset)}
+      end)
+
+    metrics_mapset
+  end
+
+  @doc ~s"""
+  The union of all alpha and beta status metrics. These metrics are still
+  not released for all users
+  """
   @spec experimental_metrics() :: MapSet.t()
   def experimental_metrics() do
-    Registry.alpha_metrics() |> MapSet.union(Registry.beta_metrics())
+    get_metrics_by_status(["alpha", "beta"])
   end
 
+  @doc ~s"""
+  Metrics with alpha status are not released for all users.
+  They are available only to users with alpha access level.
+  """
   @spec alpha_metrics() :: MapSet.t()
   def alpha_metrics() do
-    Registry.alpha_metrics()
+    get_metrics_by_status(["alpha"])
   end
 
+  @doc ~s"""
+  Metrics with beta status are not released for all users.
+  They are available only to users with alpha or beta access level.
+  """
   @spec beta_metrics() :: MapSet.t()
   def beta_metrics() do
-    Registry.beta_metrics()
+    get_metrics_by_status(["beta"])
   end
 
   @doc ~s"""
@@ -119,7 +209,7 @@ defmodule Sanbase.Metric do
   Active Addresses at 18:00 contains only for 3/4 of the day. The value for a given
   day becomes constant only when the next day starts.
   """
-  @spec has_incomplete_data?(Sanbase.Metric.Behaviour.metric()) :: boolean()
+  @spec has_incomplete_data?(metric()) :: boolean()
   def has_incomplete_data?(metric) do
     case get_module(metric) do
       nil ->
@@ -130,6 +220,8 @@ defmodule Sanbase.Metric do
     end
   end
 
+  @spec broken_data(metric(), selector(), DateTime.t(), DateTime.t()) ::
+          Type.broken_data_result()
   def broken_data(metric, selector, from, to) do
     metric = maybe_replace_metric(metric, selector)
 
@@ -162,21 +254,23 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :timeseries)
 
       module when is_atom(module) ->
-        aggregation = Keyword.get(opts, :aggregation, nil)
+        with :ok <- check_metric_data_type(metric, :timeseries) do
+          aggregation = Keyword.get(opts, :aggregation, nil)
 
-        fun = fn ->
-          module.timeseries_data(
-            metric,
-            selector,
-            from,
-            to,
-            interval,
-            opts
-          )
-          |> maybe_round_floats(:timeseries_data)
+          fun = fn ->
+            module.timeseries_data(
+              metric,
+              selector,
+              from,
+              to,
+              interval,
+              opts
+            )
+            |> maybe_round_floats(:timeseries_data)
+          end
+
+          execute_if_aggregation_valid(fun, metric, aggregation)
         end
-
-        execute_if_aggregation_valid(fun, metric, aggregation)
     end
   end
 
@@ -200,23 +294,25 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :timeseries)
 
       module when is_atom(module) ->
-        aggregation = Keyword.get(opts, :aggregation, nil)
+        with :ok <- check_metric_data_type(metric, :timeseries) do
+          aggregation = Keyword.get(opts, :aggregation, nil)
 
-        fun = fn ->
-          module.timeseries_data_per_slug(
-            metric,
-            selector,
-            from,
-            to,
-            interval,
-            opts
-          )
-          |> maybe_round_floats(:timeseries_data_per_slug)
+          fun = fn ->
+            module.timeseries_data_per_slug(
+              metric,
+              selector,
+              from,
+              to,
+              interval,
+              opts
+            )
+            |> maybe_round_floats(:timeseries_data_per_slug)
+          end
+
+          execute_if_aggregation_valid(fun, metric, aggregation)
+          |> maybe_sort(:datetime, :asc)
+          |> maybe_apply_function(&sort_data_field_by_slug_asc/1)
         end
-
-        execute_if_aggregation_valid(fun, metric, aggregation)
-        |> maybe_sort(:datetime, :asc)
-        |> maybe_apply_function(&sort_data_field_by_slug_asc/1)
     end
   end
 
@@ -237,22 +333,49 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :timeseries)
 
       module when is_atom(module) ->
-        aggregation = Keyword.get(opts, :aggregation, nil)
+        with :ok <- check_metric_data_type(metric, :timeseries) do
+          aggregation = Keyword.get(opts, :aggregation, nil)
 
-        fun = fn ->
-          module.aggregated_timeseries_data(
-            metric,
-            selector,
-            from,
-            to,
-            opts
-          )
-          |> maybe_round_floats(:aggregated_timeseries_data)
+          fun = fn ->
+            module.aggregated_timeseries_data(
+              metric,
+              selector,
+              from,
+              to,
+              opts
+            )
+            |> maybe_round_floats(:aggregated_timeseries_data)
+          end
+
+          execute_if_aggregation_valid(fun, metric, aggregation)
         end
-
-        execute_if_aggregation_valid(fun, metric, aggregation)
     end
   end
+
+  @single_threshold_operators [
+    :less_than,
+    :less_than_or_equal_to,
+    :greater_than,
+    :greater_than_or_equal_to,
+    :percent_up,
+    :percent_down
+  ]
+
+  @channel_operators [
+    :inside_channel,
+    :outside_channel,
+    :inside_channel_inclusive,
+    :inside_channel_exclusive,
+    :outside_channel_inclusive,
+    :outside_channel_exclusive
+  ]
+
+  # The operator and threshold shapes the SQL comparison builders support
+  defguardp is_valid_filter_comparison(operation, threshold)
+            when (operation in @single_threshold_operators and is_number(threshold)) or
+                   (operation in @channel_operators and is_list(threshold) and
+                      length(threshold) == 2 and is_number(hd(threshold)) and
+                      is_number(hd(tl(threshold))))
 
   @doc ~s"""
   Get a list of all slugs that satisfy a given filter
@@ -268,6 +391,11 @@ defmodule Sanbase.Metric do
           Type.slugs_by_filter_result()
   def slugs_by_filter(metric, from, to, operation, threshold, opts \\ [])
 
+  @percent_filter_modules [
+    Sanbase.Clickhouse.MetricAdapter,
+    Sanbase.Price.MetricAdapter
+  ]
+
   def slugs_by_filter(metric, from, to, operation, threshold, opts) do
     # In case of metrics like social_dominance_total that can be fetched
     # from 2 modules, make sure that the module that supports slug is preferred
@@ -277,21 +405,33 @@ defmodule Sanbase.Metric do
       nil ->
         metric_not_available_error(metric, type: :timeseries)
 
+      _module when not is_valid_filter_comparison(operation, threshold) ->
+        {:error,
+         "The #{inspect(operation)} operator with threshold #{inspect(threshold)} " <>
+           "is not supported for the metric #{metric}."}
+
       module when is_atom(module) ->
-        aggregation = Keyword.get(opts, :aggregation, nil)
+        if operation in [:percent_up, :percent_down] and
+             module not in @percent_filter_modules do
+          {:error,
+           "The #{operation} operator is not supported for the metric #{metric}. " <>
+             "Use greater_than or less_than instead."}
+        else
+          aggregation = Keyword.get(opts, :aggregation, nil)
 
-        fun = fn ->
-          module.slugs_by_filter(
-            metric,
-            from,
-            to,
-            operation,
-            threshold,
-            opts
-          )
+          fun = fn ->
+            module.slugs_by_filter(
+              metric,
+              from,
+              to,
+              operation,
+              threshold,
+              opts
+            )
+          end
+
+          execute_if_aggregation_valid(fun, metric, aggregation)
         end
-
-        execute_if_aggregation_valid(fun, metric, aggregation)
     end
   end
 
@@ -349,14 +489,16 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :histogram)
 
       module when is_atom(module) ->
-        module.histogram_data(
-          metric,
-          selector,
-          from,
-          to,
-          interval,
-          limit
-        )
+        with :ok <- check_metric_data_type(metric, :histogram) do
+          module.histogram_data(
+            metric,
+            selector,
+            from,
+            to,
+            interval,
+            limit
+          )
+        end
     end
   end
 
@@ -377,19 +519,21 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :table)
 
       module when is_atom(module) ->
-        aggregation = Keyword.get(opts, :aggregation, nil)
+        with :ok <- check_metric_data_type(metric, :table) do
+          aggregation = Keyword.get(opts, :aggregation, nil)
 
-        fun = fn ->
-          module.table_data(
-            metric,
-            selector,
-            from,
-            to,
-            opts
-          )
+          fun = fn ->
+            module.table_data(
+              metric,
+              selector,
+              from,
+              to,
+              opts
+            )
+          end
+
+          execute_if_aggregation_valid(fun, metric, aggregation)
         end
-
-        execute_if_aggregation_valid(fun, metric, aggregation)
     end
   end
 
@@ -405,6 +549,17 @@ defmodule Sanbase.Metric do
       module when is_atom(module) ->
         module.human_readable_name(metric)
     end
+  end
+
+  @doc ~s"""
+  Get the list of tag names attached to a given metric.
+
+  Tags are a controlled-vocabulary labeling mechanism used, among other things,
+  to expose a curated subset of metrics on bundle subscription plans.
+  """
+  @spec tags(metric) :: {:ok, [String.t()]}
+  def tags(metric) do
+    {:ok, Sanbase.Metric.Tag.tags_for_metric(metric)}
   end
 
   @doc ~s"""
@@ -484,7 +639,7 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :timeseries)
 
       module when is_atom(module) ->
-        module.first_datetime(metric, selector)
+        module.first_datetime(metric, selector, opts)
     end
   end
 
@@ -502,7 +657,7 @@ defmodule Sanbase.Metric do
         metric_not_available_error(metric, type: :timeseries)
 
       module when is_atom(module) ->
-        module.last_datetime_computed_at(metric, selector)
+        module.last_datetime_computed_at(metric, selector, opts)
     end
   end
 
@@ -513,15 +668,26 @@ defmodule Sanbase.Metric do
   def available_slugs(metric, opts \\ [])
 
   def available_slugs(metric, opts) do
+    available_slugs_among(metric, opts, Sanbase.Project.List.projects_slugs())
+  end
+
+  @doc ~s"""
+  Get the group slugs (`total_market`, `crypto_market`, etc.) that have data for
+  a given metric. These are not projects, so `available_slugs/2` does not return them.
+  """
+  @spec available_group_slugs(metric, opts) :: Type.available_slugs_result()
+  def available_group_slugs(metric, opts \\ []) do
+    available_slugs_among(metric, opts, Sanbase.AvailableSlugs.group_slugs())
+  end
+
+  defp available_slugs_among(metric, opts, supported_slugs) do
     case get_module(metric, opts: opts) do
       nil ->
         metric_not_available_error(metric, type: :timeseries)
 
       module when is_atom(module) ->
-        case module.available_slugs(metric) do
+        case module.available_slugs(metric, opts) do
           {:ok, slugs} ->
-            supported_slugs = Sanbase.Project.List.projects_slugs()
-
             slugs =
               MapSet.intersection(MapSet.new(slugs), MapSet.new(supported_slugs))
               |> Enum.to_list()
@@ -530,6 +696,38 @@ defmodule Sanbase.Metric do
 
           error ->
             error
+        end
+    end
+  end
+
+  @doc ~s"""
+  Return the slugs of visible non-crypto assets that have data for `metric`.
+
+  Dispatches to the metric's adapter: price metrics check the `available_metrics`
+  table by metric name, ClickHouse metrics via the registry. Adapters that do not
+  implement the optional callback (most of them) yield no slugs.
+  """
+  @spec available_non_crypto_asset_slugs(metric, opts) :: Type.available_slugs_result()
+  def available_non_crypto_asset_slugs(metric, opts \\ []) do
+    # Resolve the adapter first, so an unknown metric errors instead of returning [].
+    case get_module(metric, opts: opts) do
+      nil ->
+        metric_not_available_error(metric, type: :timeseries)
+
+      module when is_atom(module) ->
+        # Only price / clickhouse adapters implement this; the rest yield none.
+        if Map.get(
+             Helper.implemented_optional_functions(),
+             {module, :available_non_crypto_asset_slugs, 3},
+             false
+           ) do
+          # TEMPORARY: the Postgres non-crypto slugs are the candidate set checked
+          # against `available_metrics`. Needed until non-crypto assets land in
+          # ClickHouse `asset_metadata` and the slugs can come from there directly.
+          slugs = Sanbase.NonCryptoAsset.slugs()
+          module.available_non_crypto_asset_slugs(metric, slugs, opts)
+        else
+          {:ok, []}
         end
     end
   end
@@ -568,6 +766,62 @@ defmodule Sanbase.Metric do
     end
   end
 
+  @spec available_versions(metric) :: {:ok, list(String.t())} | {:error, String.t()}
+  def available_versions(metric) do
+    case get_module(metric) do
+      nil ->
+        metric_not_available_error(metric)
+
+      module when is_atom(module) ->
+        if Map.fetch!(Helper.implemented_optional_functions(), {module, :available_versions, 1}) do
+          module.available_versions(metric)
+        else
+          {:ok, ["1.0"]}
+        end
+    end
+  end
+
+  @doc ~s"""
+  The scope of the metric's versions. The scope decides the names of the versions
+  (Sanbase.Metric.VersionAlias) and who can access them
+  (Sanbase.Billing.Plan.MetricVersionAccess). Unknown metrics are in the "global" scope.
+  """
+  @spec version_scope(metric) :: String.t()
+  def version_scope(metric) do
+    case get_module(metric) do
+      nil ->
+        "global"
+
+      module when is_atom(module) ->
+        if Map.fetch!(Helper.implemented_optional_functions(), {module, :version_scope, 1}),
+          do: module.version_scope(metric),
+          else: "global"
+    end
+  end
+
+  def available_versions() do
+    known_versions =
+      Helper.metric_modules()
+      |> Enum.map(fn module ->
+        if Map.fetch!(Helper.implemented_optional_functions(), {module, :available_versions, 0}) do
+          case module.available_versions() do
+            {:ok, versions_map} -> versions_map
+            {:error, _} -> %{}
+          end
+        end
+      end)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.reduce(%{}, &Map.merge/2)
+
+    versions_map =
+      available_metrics()
+      |> Map.new(fn metric ->
+        {metric, Map.get(known_versions, metric, ["1.0"])}
+      end)
+
+    {:ok, versions_map}
+  end
+
   @doc ~s"""
   Get all available aggregations
   """
@@ -601,10 +855,8 @@ defmodule Sanbase.Metric do
           filter_metrics_by_min_interval(Helper.metrics(), filter_interval, &>=/2)
       end
 
-    hidden = hidden_metrics()
-
     metrics
-    |> Enum.reject(&(&1 in hidden))
+    |> Enum.reject(&(&1 in hidden_metrics()))
   end
 
   @doc ~s"""
@@ -628,93 +880,106 @@ defmodule Sanbase.Metric do
     {:ok, metrics}
   end
 
+  def available_metrics_for_selector(selector, _opts)
+      when not is_map(selector) or
+             (not (is_map_key(selector, :slug) and selector.slug != nil) and
+                not (is_map_key(selector, :contract_address) and
+                       selector.contract_address != nil)) do
+    {:error,
+     Sanbase.Metric.Utils.unsupported_selector_error(
+       if(is_map(selector), do: selector, else: %{}),
+       "The selector must have one of the following fields: slug, contractAddress, address"
+     )}
+  end
+
   def available_metrics_for_selector(selector, opts) do
+    # The adapters match `%{contract_address: _}` before `%{slug: _}`, so a null
+    # contract address next to a slug must not reach them.
+    selector =
+      Map.reject(selector, fn {k, v} -> k in [:slug, :contract_address] and is_nil(v) end)
+
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
-    parallel_opts = [ordered: false, max_concurrency: 8, timeout: 60_000]
+    lookback_days = Keyword.get(opts, :lookback_days)
+    # `ordered: true` so each result zips back to its module even on `{:exit, :timeout}`
+    # (exit reasons carry no module reference). Without `on_timeout: :kill_task` a task
+    # timeout crashes the caller; with it the slow task dies and the batch completes.
+    parallel_opts = [
+      ordered: true,
+      max_concurrency: 10,
+      timeout: @available_metrics_module_timeout,
+      on_timeout: :kill_task
+    ]
 
     parallel_fun = fn module ->
       cache_key =
         {__MODULE__, :available_metrics_for_selector_in_module, module, selector,
-         user_metric_access_level}
+         user_metric_access_level, lookback_days}
         |> Sanbase.Cache.hash()
 
-      Sanbase.Cache.get_or_store(cache_key, fn ->
-        module.available_metrics(selector)
-        |> maybe_remove_experimental_metrics(user_metric_access_level)
+      ttl =
+        @available_metrics_module_cache_ttl +
+          :erlang.phash2({module, selector}, @available_metrics_module_cache_jitter)
+
+      breaker_id = {module, selector, user_metric_access_level, lookback_days}
+
+      # CircuitBreaker.call runs INSIDE the compute function on purpose: the get_or_store
+      # lock serializes computations of the same key, so once one caller trips the breaker
+      # the next re-checks it after acquiring the lock and cannot probe the failing
+      # upstream again. A cached value bypasses both.
+      Sanbase.Cache.get_or_store({cache_key, ttl}, fn ->
+        CircuitBreaker.call(breaker_id, fn ->
+          module.available_metrics(selector, opts)
+          |> maybe_remove_experimental_metrics(user_metric_access_level)
+        end)
       end)
     end
 
-    metrics_in_modules =
-      Sanbase.Parallel.map(Helper.metric_modules(), parallel_fun, parallel_opts)
+    modules = Helper.metric_modules()
+    results = Sanbase.Parallel.map(modules, parallel_fun, parallel_opts)
+    tagged_results = Enum.zip(modules, results)
 
-    combine_metrics_in_modules(metrics_in_modules, selector)
+    # Failures that could not report themselves inside parallel_fun (a task killed on
+    # timeout surfaces only as `{:exit, :timeout}`) are scored here instead.
+    _ =
+      CircuitBreaker.record_uncaught_failures(
+        tagged_results,
+        selector,
+        user_metric_access_level,
+        lookback_days
+      )
+
+    combine_metrics_in_modules(
+      tagged_results,
+      selector,
+      user_metric_access_level,
+      lookback_days
+    )
   end
 
   @doc ~s"""
-  Get the available timeseries metrics for a given slug.
-  The result is a subset of available_metrics_for_slug/1
+  Keep only the timeseries metrics from a full available-metrics list.
+
+  The three `only_*` helpers derive a data-type subset from the combined
+  available-metrics list so callers can compute all subsets from a single
+  (cached) list instead of recomputing the fan-out per data type.
   """
-  @spec available_timeseries_metrics_for_slug(any, Keyword.t()) ::
-          available_metrics_with_nocache_result
-  def available_timeseries_metrics_for_slug(selector, opts \\ []) do
-    available_metrics =
-      Sanbase.Cache.get_or_store(
-        {__MODULE__, :available_metrics_for_slug, selector} |> Sanbase.Cache.hash(),
-        fn -> available_metrics_for_selector(selector, opts) end
-      )
-
-    case available_metrics do
-      {:nocache, {:ok, metrics}} ->
-        {:nocache, {:ok, metrics -- (Helper.histogram_metrics() ++ Helper.table_metrics())}}
-
-      {:ok, metrics} ->
-        {:ok, metrics -- (Helper.histogram_metrics() ++ Helper.table_metrics())}
-    end
-  end
+  @spec only_timeseries_metrics(list(metric)) :: list(metric)
+  def only_timeseries_metrics(metrics),
+    do: metrics -- (Helper.histogram_metrics() ++ Helper.table_metrics())
 
   @doc ~s"""
-  Get the available histogram metrics for a given slug.
-  The result is a subset of available_metrics_for_slug/1
+  Keep only the histogram metrics from a full available-metrics list.
   """
-  @spec available_histogram_metrics_for_slug(any, Keyword.t()) ::
-          available_metrics_with_nocache_result
-  def available_histogram_metrics_for_slug(selector, opts \\ []) do
-    available_metrics =
-      Sanbase.Cache.get_or_store(
-        {__MODULE__, :available_metrics_for_slug, selector} |> Sanbase.Cache.hash(),
-        fn -> available_metrics_for_selector(selector, opts) end
-      )
-
-    case available_metrics do
-      {:nocache, {:ok, metrics}} ->
-        {:nocache, {:ok, metrics -- (Helper.timeseries_metrics() ++ Helper.table_metrics())}}
-
-      {:ok, metrics} ->
-        {:ok, metrics -- (Helper.timeseries_metrics() ++ Helper.table_metrics())}
-    end
-  end
+  @spec only_histogram_metrics(list(metric)) :: list(metric)
+  def only_histogram_metrics(metrics),
+    do: metrics -- (Helper.timeseries_metrics() ++ Helper.table_metrics())
 
   @doc ~s"""
-  Get the available table metrics for a given slug.
-  The result is a subset of available_metrics_for_slug/1
+  Keep only the table metrics from a full available-metrics list.
   """
-  @spec available_table_metrics_for_slug(any, Keyword.t()) ::
-          available_metrics_with_nocache_result
-  def available_table_metrics_for_slug(selector, opts \\ []) do
-    available_metrics =
-      Sanbase.Cache.get_or_store(
-        {__MODULE__, :available_metrics_for_slug, selector} |> Sanbase.Cache.hash(),
-        fn -> available_metrics_for_selector(selector, opts) end
-      )
-
-    case available_metrics do
-      {:nocache, {:ok, metrics}} ->
-        {:nocache, {:ok, metrics -- (Helper.timeseries_metrics() ++ Helper.histogram_metrics())}}
-
-      {:ok, metrics} ->
-        {:ok, metrics -- (Helper.timeseries_metrics() ++ Helper.histogram_metrics())}
-    end
-  end
+  @spec only_table_metrics(list(metric)) :: list(metric)
+  def only_table_metrics(metrics),
+    do: metrics -- (Helper.timeseries_metrics() ++ Helper.histogram_metrics())
 
   @doc ~s"""
   Get all available timeseries metrics
@@ -795,6 +1060,32 @@ defmodule Sanbase.Metric do
 
   # Private functions
 
+  # The metric -> module dispatch ignores data type, so without this check a histogram
+  # metric requested as timeseries fails deep in the SQL generation.
+  defp check_metric_data_type(metric, expected_type) do
+    case Map.get(Helper.metric_to_data_types_map(), metric) do
+      nil ->
+        # The metric is not part of any data type list. Do not error here,
+        # but let the called module handle it.
+        :ok
+
+      data_types ->
+        if expected_type in data_types do
+          :ok
+        else
+          actual_type = List.first(data_types)
+
+          {:error,
+           "The metric '#{metric}' is a #{actual_type} metric, not a #{expected_type} metric. " <>
+             "Use the #{data_type_fetch_field(actual_type)} field to fetch it."}
+        end
+    end
+  end
+
+  defp data_type_fetch_field(:timeseries), do: "timeseriesData"
+  defp data_type_fetch_field(:histogram), do: "histogramData"
+  defp data_type_fetch_field(:table), do: "tableData"
+
   defp metric_not_available_error(metric, opts \\ [])
 
   defp metric_not_available_error(metric, opts) do
@@ -815,21 +1106,22 @@ defmodule Sanbase.Metric do
     }
   end
 
-  # Find the metric name from the mapset which is closest to the given metric.
-  # The found metric must have a jaro distance bigger than 0.8
+  # The closest metric name in the mapset, if its jaro distance is above 0.8. An empty
+  # mapset yields no suggestion (Enum.max_by/2 raises on an empty enum).
   defp find_closest(mapset, metric) do
-    closest = Enum.max_by(mapset, &String.jaro_distance(metric, &1))
+    if Enum.empty?(mapset) do
+      nil
+    else
+      closest = Enum.max_by(mapset, &String.jaro_distance(metric, &1))
 
-    if String.jaro_distance(metric, closest) > 0.8 do
-      closest
+      if String.jaro_distance(metric, closest) > 0.8 do
+        closest
+      end
     end
   end
 
-  # Returns {closest_metric_type, closest_metric}
-  # The metrics of the same type are with highest priority.
-  # If a metric of type timeseries is mistyped, then if there is a metric of
-  # the same type with a jaro distance > 0.8 it is returned. If multiple
-  # metrics have jaro distance > 0.8, the one with the highest one is returned
+  # Returns {closest_metric_type, closest_metric}, preferring metrics of the same type
+  # with a jaro distance > 0.8; the highest one wins.
   defp maybe_get_close_metric(metric, type) do
     timeseries = find_closest(Helper.timeseries_metrics_mapset(), metric)
     histogram = find_closest(Helper.histogram_metrics_mapset(), metric)
@@ -898,9 +1190,19 @@ defmodule Sanbase.Metric do
         source = Keyword.get(metric_opts, :source) || Map.get(selector, :source)
 
         cond do
-          source == "cryptocompare" -> Sanbase.PricePair.MetricAdapter
-          metric == "price_eth" and source != "cryptocompare" -> Sanbase.Clickhouse.MetricAdapter
-          true -> metric_to_single_module(metric, opts)
+          # Hyperliquid quotes a book, not a computed price: `hyperliquid_bbo_prices`,
+          # price_usd only.
+          source == "hyperliquid" and metric == "price_usd" ->
+            Sanbase.Hyperliquid.Bbo.MetricAdapter
+
+          source == "cryptocompare" ->
+            Sanbase.PricePair.MetricAdapter
+
+          metric == "price_eth" and source != "cryptocompare" ->
+            Sanbase.Clickhouse.MetricAdapter
+
+          true ->
+            metric_to_single_module(metric, opts)
         end
 
       true ->
@@ -933,23 +1235,21 @@ defmodule Sanbase.Metric do
             Sanbase.PricePair.MetricAdapter
 
           true ->
-            # The modules are not arbitrarily ordered. The first module is the one that appears last
-            # in the @modules module attribute in the Helper module. They are ordered in such a way
-            # that when multiple modules expose the same function, the one listed later should
-            # be preferred if the metric can be fetched from two places.
+            # The first module here is the one listed last in the Helper module's
+            # @modules attribute - on a duplicated metric, the later-listed one wins.
             module1
         end
     end
   end
 
   defp filter_metrics_by_min_interval(metrics, interval, compare_fun) do
-    interval_to_sec = Sanbase.DateTimeUtils.str_to_sec(interval)
+    interval_to_sec = Sanbase.Utils.DateTime.str_to_sec(interval)
 
     metrics
     |> Enum.filter(fn metric ->
       {:ok, %{min_interval: min_interval}} = metadata(metric)
 
-      min_interval_sec = Sanbase.DateTimeUtils.str_to_sec(min_interval)
+      min_interval_sec = Sanbase.Utils.DateTime.str_to_sec(min_interval)
 
       compare_fun.(min_interval_sec, interval_to_sec)
     end)
@@ -970,31 +1270,66 @@ defmodule Sanbase.Metric do
     end
   end
 
-  defp combine_metrics_in_modules(metrics_in_modules, selector) do
-    # Combine the results of the different metric modules. In case any of the
-    # metric modules returned an :error tuple, wrap the result in a :nocache
-    # tuple so the next attempt to fetch the data will try to fetch the metrics
-    # again.
+  defp combine_metrics_in_modules(tagged_results, selector, access_level, lookback_days) do
+    # A module that did not return `{:ok, _}` (error, open circuit, killed task)
+    # contributes its last-known-good list instead of nothing, so a transient failure
+    # never drops a module's metrics. The batch is tagged `:nocache` whenever any module
+    # was not fresh, so the RehydratingCache keeps retrying until they recover.
     hidden = hidden_metrics()
 
     available_metrics =
-      Enum.flat_map(metrics_in_modules, fn
-        {:ok, metrics} -> metrics
-        _ -> []
+      tagged_results
+      |> Enum.flat_map(fn
+        {_module, {:ok, metrics}} ->
+          metrics
+
+        {module, _failure} ->
+          CircuitBreaker.last_good({module, selector, access_level, lookback_days})
       end)
       |> maybe_replace_metrics(selector)
       |> Enum.uniq()
       |> Enum.reject(&(&1 in hidden))
       |> Enum.sort()
 
-    has_errors? =
-      metrics_in_modules
-      |> Enum.any?(&(not match?({:ok, _}, &1)))
+    failed_modules =
+      Enum.reject(tagged_results, fn {_module, result} -> match?({:ok, _}, result) end)
 
-    case has_errors? do
-      true -> {:nocache, {:ok, available_metrics}}
-      false -> {:ok, available_metrics}
+    case failed_modules do
+      [] ->
+        {:ok, available_metrics}
+
+      _ ->
+        log_failed_modules(failed_modules, selector)
+        {:nocache, {:ok, available_metrics}}
     end
+  end
+
+  defp log_failed_modules(failed_modules, selector) do
+    failures =
+      failed_modules
+      |> Enum.map_join("; ", fn
+        {module, {:error, {:circuit_open, reason}}} ->
+          "#{inspect(module)} -> known-failing, circuit open (#{inspect(reason)})"
+
+        {module, result} ->
+          "#{inspect(module)} -> #{inspect(result)}"
+      end)
+
+    # A retry where every failure is an open circuit carries nothing new - the real
+    # failure was logged when the breaker tripped - and :nocache results are retried every
+    # run tick, so it would repeat several times a minute per key during an outage.
+    only_open? =
+      Enum.all?(failed_modules, fn {_module, result} ->
+        match?({:error, {:circuit_open, _}}, result)
+      end)
+
+    level = if only_open?, do: :debug, else: :warning
+
+    Logger.log(
+      level,
+      "available_metrics_for_selector: #{length(failed_modules)} module(s) failed " <>
+        "for selector=#{inspect(selector)} failures=[#{failures}]"
+    )
   end
 
   defp sort_data_field_by_slug_asc(list) do
@@ -1009,16 +1344,9 @@ defmodule Sanbase.Metric do
     is_soft_deprecated = Map.get(Helper.soft_deprecated_metrics_map(), metric)
     is_deprecated = is_struct(hard_deprecate_after, DateTime) or is_soft_deprecated
 
-    status =
-      case Sanbase.Clickhouse.MetricAdapter.Registry.by_name(metric) do
-        %{status: status} -> status
-        _ -> "released"
-      end
-
     metadata
     |> Map.put(:is_deprecated, is_deprecated)
     |> Map.put(:hard_deprecate_after, hard_deprecate_after)
-    |> Map.put(:status, status)
   end
 
   defp maybe_round_floats({:error, error}, _), do: {:error, error}

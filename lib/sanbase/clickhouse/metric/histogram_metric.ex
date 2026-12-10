@@ -1,5 +1,5 @@
 defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
-  import Sanbase.DateTimeUtils, only: [str_to_sec: 1]
+  import Sanbase.Utils.DateTime, only: [str_to_sec: 1]
   import Sanbase.Clickhouse.MetricAdapter.HistogramSqlQuery
   import Sanbase.Utils.Transform, only: [maybe_unwrap_ok_value: 1]
   import Sanbase.Metric.SqlQuery.Helper, only: [asset_id_filter: 2]
@@ -96,12 +96,15 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
       when metric in @eth2_datetime_staking_pools_integer_valuation_list do
     query_struct = histogram_data_query(metric, slug, from, to, interval, limit)
 
+    # Ch returns groupArray((label, value)) AS groupArr
+    # which is transformed to list of tuples in Elixir
     ClickhouseRepo.query_transform(query_struct, fn [timestamp, value] ->
       %{
         datetime: DateTime.from_unix!(timestamp),
         value:
-          Enum.map(value, fn [pool, int] ->
-            %{staking_pool: pool, valuation: int}
+          Enum.map(value, fn {pool, valuation} ->
+            # ClickHouse round() returns a float, the GraphQL field is an integer
+            %{staking_pool: pool, valuation: Sanbase.Math.to_integer(valuation)}
           end)
       }
     end)
@@ -143,7 +146,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
 
   def last_datetime_computed_at("age_distribution", selector, _opts) do
     sql = """
-    SELECT max(dt)
+    SELECT toUnixTimestamp(maxOrNull(dt))
     FROM distribution_deltas_5min
     WHERE #{asset_id_filter(selector, argument_name: "selector")}
     """
@@ -152,8 +155,12 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
       selector: asset_filter_value(selector)
     }
 
+    # maxOrNull: with no rows max(dt) is the epoch, not no data
     Sanbase.Clickhouse.Query.new(sql, params)
-    |> ClickhouseRepo.query_transform(fn [timestamp] -> DateTime.from_unix!(timestamp) end)
+    |> ClickhouseRepo.query_transform(fn
+      [nil] -> nil
+      [timestamp] -> DateTime.from_unix!(timestamp)
+    end)
     |> maybe_unwrap_ok_value()
   end
 
@@ -167,7 +174,10 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
              %{slug: slug},
              opts
            ) do
-      {:ok, Enum.min([dt1, dt2], DateTime)}
+      # Without data for either metric the histogram has no data
+      if is_nil(dt1) or is_nil(dt2),
+        do: {:ok, nil},
+        else: {:ok, Enum.min([dt1, dt2], DateTime)}
     end
   end
 
@@ -182,15 +192,15 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
     |> maybe_unwrap_ok_value()
   end
 
-  def available_slugs("age_distribution") do
-    Sanbase.Clickhouse.MetricAdapter.available_slugs("age_distribution")
+  def available_slugs("age_distribution", opts) do
+    Sanbase.Clickhouse.MetricAdapter.available_slugs("age_distribution", opts)
   end
 
-  def available_slugs(metric) when metric in @spent_coins_cost_histograms do
-    Metric.available_slugs("price_usd")
+  def available_slugs(metric, opts) when metric in @spent_coins_cost_histograms do
+    Metric.available_slugs("price_usd", opts)
   end
 
-  def available_slugs(metric) when metric in @eth2_metrics do
+  def available_slugs(metric, _opts) when metric in @eth2_metrics do
     {:ok, ["ethereum"]}
   end
 

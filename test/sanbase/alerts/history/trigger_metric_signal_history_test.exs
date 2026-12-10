@@ -1,18 +1,13 @@
 defmodule Sanbase.Alert.TriggerMetricHistoryTest do
-  use Sanbase.DataCase, async: false
+  use Sanbase.DataCase, async: true
 
   import Sanbase.Factory
-  import Sanbase.TestHelpers
 
   alias Sanbase.Alert.UserTrigger
 
-  setup_all_with_mocks([
-    {Sanbase.Metric, [:passthrough], [timeseries_data: fn _, _, _, _, _ -> {:ok, resp()} end]}
-  ]) do
-    []
-  end
-
   setup do
+    Mimic.stub(Sanbase.Metric, :timeseries_data, fn _, _, _, _, _ -> {:ok, resp()} end)
+
     project = insert(:random_erc20_project)
 
     [project: project]

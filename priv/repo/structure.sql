@@ -2,12 +2,15 @@
 -- PostgreSQL database dump
 --
 
--- Dumped from database version 15.1 (Homebrew)
--- Dumped by pg_dump version 15.1 (Homebrew)
+\restrict UBJaEJNfiMRvr2rvtiri7iN2VC38wqdNDzMdpAWUINgTY9dg3DlM2z4F2FK9IRC
+
+-- Dumped from database version 17.10 (Homebrew)
+-- Dumped by pg_dump version 17.10 (Homebrew)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
+SET transaction_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
@@ -31,6 +34,20 @@ COMMENT ON EXTENSION citext IS 'data type for case-insensitive character strings
 
 
 --
+-- Name: vector; Type: EXTENSION; Schema: -; Owner: -
+--
+
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+
+
+--
+-- Name: EXTENSION vector; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access methods';
+
+
+--
 -- Name: color; Type: TYPE; Schema: public; Owner: -
 --
 
@@ -42,16 +59,6 @@ CREATE TYPE public.color AS ENUM (
     'yellow',
     'grey',
     'black'
-);
-
-
---
--- Name: lang; Type: TYPE; Schema: public; Owner: -
---
-
-CREATE TYPE public.lang AS ENUM (
-    'en',
-    'jp'
 );
 
 
@@ -110,25 +117,13 @@ CREATE TYPE public.notification_step AS ENUM (
 
 CREATE TYPE public.oban_job_state AS ENUM (
     'available',
+    'suspended',
     'scheduled',
     'executing',
     'retryable',
     'completed',
     'discarded',
     'cancelled'
-);
-
-
---
--- Name: question_type; Type: TYPE; Schema: public; Owner: -
---
-
-CREATE TYPE public.question_type AS ENUM (
-    'single_select',
-    'multiple_select',
-    'open_text',
-    'open_number',
-    'boolean'
 );
 
 
@@ -215,61 +210,83 @@ END;
 $$;
 
 
---
--- Name: movefinishedobanjobs(character varying, bigint); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.movefinishedobanjobs(queue_arg character varying, limit_arg bigint) RETURNS bigint
-    LANGUAGE plpgsql
-    AS $_$
- DECLARE
-   rows_count numeric;
- BEGIN
-   WITH finished_job_ids_cte AS (
-     SELECT id from oban_jobs
-     WHERE queue = $1 AND completed_at IS NOT NULL
-     LIMIT $2
-   ),
-   moved_rows AS (
-     DELETE FROM oban_jobs a
-     WHERE a.id IN (SELECT id FROM finished_job_ids_cte)
-     RETURNING a.queue, a.worker, a.args, a.inserted_at, a.completed_at
-   )
-   INSERT INTO finished_oban_jobs(queue, worker, args, inserted_at, completed_at)
-   SELECT * FROM moved_rows;
-
-   GET DIAGNOSTICS rows_count = ROW_COUNT;
-   RETURN rows_count;
- END;
- $_$;
-
-
---
--- Name: oban_jobs_notify(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.oban_jobs_notify() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-  channel text;
-  notice json;
-BEGIN
-  IF NEW.state = 'available' THEN
-    channel = 'public.oban_insert';
-    notice = json_build_object('queue', NEW.queue);
-
-    PERFORM pg_notify(channel, notice::text);
-  END IF;
-
-  RETURN NULL;
-END;
-$$;
-
-
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
+
+--
+-- Name: academy_article_chunks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.academy_article_chunks (
+    id bigint NOT NULL,
+    article_id bigint NOT NULL,
+    chunk_index integer NOT NULL,
+    heading text,
+    content text NOT NULL,
+    embedding public.vector(1536) NOT NULL,
+    is_stale boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: academy_article_chunks_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.academy_article_chunks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: academy_article_chunks_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.academy_article_chunks_id_seq OWNED BY public.academy_article_chunks.id;
+
+
+--
+-- Name: academy_articles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.academy_articles (
+    id bigint NOT NULL,
+    github_path text NOT NULL,
+    academy_url text NOT NULL,
+    title text NOT NULL,
+    content_sha character varying(255) NOT NULL,
+    is_stale boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    index_version integer DEFAULT 0 NOT NULL,
+    suggested_questions character varying(255)[] DEFAULT ARRAY[]::character varying[] NOT NULL,
+    questions_content_sha character varying(255)
+);
+
+
+--
+-- Name: academy_articles_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.academy_articles_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: academy_articles_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.academy_articles_id_seq OWNED BY public.academy_articles.id;
+
 
 --
 -- Name: access_attempts; Type: TABLE; Schema: public; Owner: -
@@ -367,7 +384,16 @@ CREATE TABLE public.ai_context (
     thread_name character varying(255),
     votes jsonb DEFAULT '{}'::jsonb,
     route jsonb DEFAULT '{}'::jsonb,
-    function_called character varying(255)
+    function_called character varying(255),
+    status character varying(255) DEFAULT 'ok'::character varying,
+    qa_engine character varying(255),
+    v2_fallback boolean DEFAULT false,
+    rephrased_question text,
+    tools_used character varying(255)[] DEFAULT ARRAY[]::character varying[],
+    langfuse_trace_id character varying(255),
+    delivery_status character varying(255),
+    delivery_error text,
+    tool_issues character varying(255)[] DEFAULT ARRAY[]::character varying[]
 );
 
 
@@ -435,6 +461,58 @@ ALTER SEQUENCE public.ai_gen_code_id_seq OWNED BY public.ai_gen_code.id;
 
 
 --
+-- Name: ai_review_issue_turns; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ai_review_issue_turns (
+    issue_id bigint NOT NULL,
+    ai_context_id bigint NOT NULL,
+    inserted_at timestamp(0) without time zone NOT NULL
+);
+
+
+--
+-- Name: ai_review_issues; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ai_review_issues (
+    id bigint NOT NULL,
+    signature character varying(255) NOT NULL,
+    flag character varying(255) NOT NULL,
+    status character varying(255) DEFAULT 'open'::character varying NOT NULL,
+    occurrences integer DEFAULT 0 NOT NULL,
+    recurrences integer DEFAULT 0 NOT NULL,
+    first_seen_at timestamp(0) without time zone NOT NULL,
+    last_seen_at timestamp(0) without time zone NOT NULL,
+    last_ai_context_id bigint,
+    resolved_at timestamp(0) without time zone,
+    resolved_by_id bigint,
+    resolution_note text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: ai_review_issues_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.ai_review_issues_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: ai_review_issues_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.ai_review_issues_id_seq OWNED BY public.ai_review_issues.id;
+
+
+--
 -- Name: alpha_naratives_emails; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -478,7 +556,8 @@ CREATE TABLE public.api_call_limits (
     api_calls jsonb DEFAULT '{}'::jsonb,
     has_limits_no_matter_plan boolean DEFAULT true,
     api_calls_responses_size_mb jsonb DEFAULT '{}'::jsonb,
-    api_calls_limit_subscription_status character varying(255) DEFAULT 'active'::character varying
+    api_calls_limit_subscription_status character varying(255) DEFAULT 'active'::character varying,
+    resolved_api_call_limits jsonb
 );
 
 
@@ -723,6 +802,244 @@ ALTER SEQUENCE public.blockchain_addresses_id_seq OWNED BY public.blockchain_add
 
 
 --
+-- Name: bundle_package_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bundle_package_snapshots (
+    id bigint NOT NULL,
+    version integer NOT NULL,
+    contents jsonb NOT NULL,
+    notes text,
+    published_at timestamp(0) without time zone NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: bundle_package_snapshots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bundle_package_snapshots_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bundle_package_snapshots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bundle_package_snapshots_id_seq OWNED BY public.bundle_package_snapshots.id;
+
+
+--
+-- Name: bundle_prices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bundle_prices (
+    id bigint NOT NULL,
+    sku character varying(255) NOT NULL,
+    type character varying(255) NOT NULL,
+    "interval" character varying(255) NOT NULL,
+    stripe_price_id character varying(255),
+    amount integer,
+    currency character varying(255) DEFAULT 'USD'::character varying NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: bundle_prices_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bundle_prices_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bundle_prices_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bundle_prices_id_seq OWNED BY public.bundle_prices.id;
+
+
+--
+-- Name: business_client_log_entries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_client_log_entries (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    type character varying(255) NOT NULL,
+    severity character varying(255) DEFAULT 'none'::character varying NOT NULL,
+    note text,
+    author_id bigint,
+    resolved_at timestamp(0) without time zone,
+    resolved_by_id bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: business_client_log_entries_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.business_client_log_entries_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: business_client_log_entries_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.business_client_log_entries_id_seq OWNED BY public.business_client_log_entries.id;
+
+
+--
+-- Name: business_client_overrides; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_client_overrides (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    business boolean NOT NULL,
+    note text,
+    set_by_id bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: business_client_overrides_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.business_client_overrides_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: business_client_overrides_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.business_client_overrides_id_seq OWNED BY public.business_client_overrides.id;
+
+
+--
+-- Name: business_client_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_client_settings (
+    id bigint NOT NULL,
+    key character varying(255) NOT NULL,
+    settings jsonb DEFAULT '{}'::jsonb NOT NULL,
+    updated_by_id bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: business_client_settings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.business_client_settings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: business_client_settings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.business_client_settings_id_seq OWNED BY public.business_client_settings.id;
+
+
+--
+-- Name: business_client_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_client_snapshots (
+    id bigint NOT NULL,
+    month date NOT NULL,
+    user_id bigint,
+    data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: business_client_snapshots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.business_client_snapshots_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: business_client_snapshots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.business_client_snapshots_id_seq OWNED BY public.business_client_snapshots.id;
+
+
+--
+-- Name: business_metrics_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_metrics_snapshots (
+    id bigint NOT NULL,
+    month date NOT NULL,
+    data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: business_metrics_snapshots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.business_metrics_snapshots_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: business_metrics_snapshots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.business_metrics_snapshots_id_seq OWNED BY public.business_metrics_snapshots.id;
+
+
+--
 -- Name: chart_configuration_comments_mapping; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -775,7 +1092,8 @@ CREATE TABLE public.chart_configurations (
     queries jsonb,
     metrics_json jsonb DEFAULT '{}'::jsonb,
     is_deleted boolean DEFAULT false,
-    is_hidden boolean DEFAULT false
+    is_hidden boolean DEFAULT false,
+    ai_description text
 );
 
 
@@ -813,8 +1131,8 @@ CREATE TABLE public.chat_messages (
     sources jsonb[] DEFAULT ARRAY[]::jsonb[],
     suggestions text[] DEFAULT ARRAY[]::text[],
     feedback_type character varying(255),
-    CONSTRAINT valid_feedback_type CHECK ((((feedback_type)::text = ANY ((ARRAY['thumbs_up'::character varying, 'thumbs_down'::character varying])::text[])) OR (feedback_type IS NULL))),
-    CONSTRAINT valid_role CHECK (((role)::text = ANY ((ARRAY['user'::character varying, 'assistant'::character varying])::text[])))
+    CONSTRAINT valid_feedback_type CHECK ((((feedback_type)::text = ANY (ARRAY[('thumbs_up'::character varying)::text, ('thumbs_down'::character varying)::text])) OR (feedback_type IS NULL))),
+    CONSTRAINT valid_role CHECK (((role)::text = ANY (ARRAY[('user'::character varying)::text, ('assistant'::character varying)::text])))
 );
 
 
@@ -858,7 +1176,10 @@ CREATE TABLE public.classified_tweets (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     review_required boolean DEFAULT true NOT NULL,
-    experts_is_prediction boolean
+    experts_is_prediction boolean,
+    prediction_direction character varying(255),
+    base_asset character varying(255),
+    quote_asset character varying(255)
 );
 
 
@@ -900,26 +1221,21 @@ ALTER SEQUENCE public.clickhouse_query_executions_id_seq OWNED BY public.clickho
 
 
 --
--- Name: comment_notifications; Type: TABLE; Schema: public; Owner: -
+-- Name: oauth_clients_scopes; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.comment_notifications (
+CREATE TABLE public.oauth_clients_scopes (
     id bigint NOT NULL,
-    last_insight_comment_id integer,
-    last_timeline_event_comment_id integer,
-    notify_users_map jsonb,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    last_chart_configuration_comment_id integer,
-    last_watchlist_comment_id integer
+    client_id uuid,
+    scope_id uuid
 );
 
 
 --
--- Name: comment_notifications_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+-- Name: clients_scopes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
-CREATE SEQUENCE public.comment_notifications_id_seq
+CREATE SEQUENCE public.clients_scopes_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -928,10 +1244,10 @@ CREATE SEQUENCE public.comment_notifications_id_seq
 
 
 --
--- Name: comment_notifications_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+-- Name: clients_scopes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
 --
 
-ALTER SEQUENCE public.comment_notifications_id_seq OWNED BY public.comment_notifications.id;
+ALTER SEQUENCE public.clients_scopes_id_seq OWNED BY public.oauth_clients_scopes.id;
 
 
 --
@@ -979,12 +1295,13 @@ ALTER SEQUENCE public.comments_id_seq OWNED BY public.comments.id;
 CREATE TABLE public.contract_addresses (
     id bigint NOT NULL,
     address character varying(255) NOT NULL,
-    decimals integer DEFAULT 0,
+    decimals integer,
     label character varying(255),
     description text,
     project_id bigint,
     inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
+    updated_at timestamp without time zone NOT NULL,
+    decimals_scrape_attempted_at timestamp(0) without time zone
 );
 
 
@@ -1125,7 +1442,6 @@ CREATE TABLE public.dashboards (
     name character varying(255) NOT NULL,
     description text,
     is_public boolean DEFAULT false NOT NULL,
-    panels jsonb,
     user_id bigint,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
@@ -1145,7 +1461,6 @@ CREATE TABLE public.dashboards (
 CREATE TABLE public.dashboards_cache (
     id bigint NOT NULL,
     dashboard_id bigint,
-    panels jsonb DEFAULT '{}'::jsonb,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     queries jsonb DEFAULT '{}'::jsonb,
@@ -1173,45 +1488,6 @@ ALTER SEQUENCE public.dashboards_cache_id_seq OWNED BY public.dashboards_cache.i
 
 
 --
--- Name: dashboards_history; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.dashboards_history (
-    id bigint NOT NULL,
-    dashboard_id bigint,
-    user_id bigint,
-    panels jsonb,
-    name character varying(255),
-    description text,
-    is_public boolean,
-    message text,
-    hash text,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    parameters jsonb DEFAULT '{}'::jsonb
-);
-
-
---
--- Name: dashboards_history_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.dashboards_history_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: dashboards_history_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.dashboards_history_id_seq OWNED BY public.dashboards_history.id;
-
-
---
 -- Name: dashboards_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1231,6 +1507,47 @@ ALTER SEQUENCE public.dashboards_id_seq OWNED BY public.dashboards.id;
 
 
 --
+-- Name: deep_research_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.deep_research_sessions (
+    id uuid NOT NULL,
+    user_id bigint NOT NULL,
+    title text NOT NULL,
+    model_tier character varying(255) NOT NULL,
+    thread_id character varying(255),
+    is_public boolean DEFAULT false NOT NULL,
+    inserted_at timestamp(0) without time zone NOT NULL,
+    updated_at timestamp(0) without time zone NOT NULL
+);
+
+
+--
+-- Name: deep_research_turns; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.deep_research_turns (
+    id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    question text NOT NULL,
+    report text,
+    error text,
+    clarification text[] DEFAULT ARRAY[]::text[],
+    phase character varying(255) DEFAULT 'planning'::character varying NOT NULL,
+    model_tier character varying(255),
+    timeline jsonb[] DEFAULT ARRAY[]::jsonb[],
+    sources jsonb[] DEFAULT ARRAY[]::jsonb[],
+    started_at timestamp without time zone NOT NULL,
+    finished_at timestamp without time zone,
+    inserted_at timestamp(0) without time zone NOT NULL,
+    updated_at timestamp(0) without time zone NOT NULL,
+    usage jsonb,
+    CONSTRAINT valid_phase CHECK (((phase)::text = ANY (ARRAY[('idle'::character varying)::text, ('queued'::character varying)::text, ('planning'::character varying)::text, ('researching'::character varying)::text, ('writing'::character varying)::text, ('awaiting_user'::character varying)::text, ('paused'::character varying)::text, ('completed'::character varying)::text, ('failed'::character varying)::text, ('cancelled'::character varying)::text])))
+);
+
+
+--
 -- Name: disagreement_tweets_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -1247,48 +1564,6 @@ CREATE SEQUENCE public.disagreement_tweets_id_seq
 --
 
 ALTER SEQUENCE public.disagreement_tweets_id_seq OWNED BY public.classified_tweets.id;
-
-
---
--- Name: discord_dashboards; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.discord_dashboards (
-    id bigint NOT NULL,
-    panel_id character varying(255),
-    name character varying(255),
-    channel character varying(255),
-    guild character varying(255),
-    user_id bigint,
-    dashboard_id bigint,
-    pinned boolean DEFAULT false,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    discord_user_id character varying(255),
-    discord_user_handle character varying(255),
-    discord_message_id character varying(255),
-    channel_name character varying(255),
-    guild_name character varying(255)
-);
-
-
---
--- Name: discord_dashboards_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.discord_dashboards_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: discord_dashboards_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.discord_dashboards_id_seq OWNED BY public.discord_dashboards.id;
 
 
 --
@@ -1320,6 +1595,71 @@ CREATE SEQUENCE public.ecosystems_id_seq
 --
 
 ALTER SEQUENCE public.ecosystems_id_seq OWNED BY public.ecosystems.id;
+
+
+--
+-- Name: email_exclusion_list; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_exclusion_list (
+    id bigint NOT NULL,
+    email character varying(255) NOT NULL,
+    reason text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: email_exclusion_list_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.email_exclusion_list_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: email_exclusion_list_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.email_exclusion_list_id_seq OWNED BY public.email_exclusion_list.id;
+
+
+--
+-- Name: email_list_consents; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_list_consents (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    list character varying(255) NOT NULL,
+    subscribed boolean NOT NULL,
+    source character varying(255) NOT NULL,
+    inserted_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: email_list_consents_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.email_list_consents_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: email_list_consents_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.email_list_consents_id_seq OWNED BY public.email_list_consents.id;
 
 
 --
@@ -1355,14 +1695,38 @@ ALTER SEQUENCE public.eth_accounts_id_seq OWNED BY public.eth_accounts.id;
 
 
 --
--- Name: eth_coin_circulation; Type: TABLE; Schema: public; Owner: -
+-- Name: eth_login_challenges; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.eth_coin_circulation (
-    "timestamp" timestamp without time zone NOT NULL,
-    contract_address character varying(255) NOT NULL,
-    "_-1d" double precision
+CREATE TABLE public.eth_login_challenges (
+    id bigint NOT NULL,
+    address character varying(255) NOT NULL,
+    nonce character varying(255) NOT NULL,
+    message text NOT NULL,
+    expires_at timestamp(0) without time zone NOT NULL,
+    used_at timestamp(0) without time zone,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
 );
+
+
+--
+-- Name: eth_login_challenges_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.eth_login_challenges_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: eth_login_challenges_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.eth_login_challenges_id_seq OWNED BY public.eth_login_challenges.id;
 
 
 --
@@ -1438,6 +1802,92 @@ ALTER SEQUENCE public.exchange_market_pair_mappings_id_seq OWNED BY public.excha
 
 
 --
+-- Name: faq_entries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.faq_entries (
+    id uuid NOT NULL,
+    question text NOT NULL,
+    answer_markdown text NOT NULL,
+    answer_html text NOT NULL,
+    source_url character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    embedding public.vector(1536),
+    is_deleted boolean DEFAULT false NOT NULL,
+    status character varying(255) DEFAULT 'published'::character varying NOT NULL,
+    origin character varying(255) DEFAULT 'admin'::character varying NOT NULL,
+    internal_notes text,
+    created_by_id bigint,
+    reviewed_by_id bigint,
+    reviewed_at timestamp(0) without time zone
+);
+
+
+--
+-- Name: faq_entries_tags; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.faq_entries_tags (
+    id bigint NOT NULL,
+    faq_entry_id uuid,
+    tag_id bigint
+);
+
+
+--
+-- Name: faq_entries_tags_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.faq_entries_tags_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: faq_entries_tags_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.faq_entries_tags_id_seq OWNED BY public.faq_entries_tags.id;
+
+
+--
+-- Name: feature_toggles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.feature_toggles (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    enabled boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    enabled_at timestamp(0) without time zone
+);
+
+
+--
+-- Name: feature_toggles_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.feature_toggles_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: feature_toggles_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.feature_toggles_id_seq OWNED BY public.feature_toggles.id;
+
+
+--
 -- Name: featured_items; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1504,105 +1954,6 @@ ALTER SEQUENCE public.featured_items_id_seq OWNED BY public.featured_items.id;
 
 
 --
--- Name: finished_oban_jobs; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.finished_oban_jobs (
-    id bigint NOT NULL,
-    queue character varying(255),
-    worker character varying(255),
-    args jsonb,
-    inserted_at timestamp(0) without time zone,
-    completed_at timestamp(0) without time zone
-);
-
-
---
--- Name: finished_oban_jobs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.finished_oban_jobs_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: finished_oban_jobs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.finished_oban_jobs_id_seq OWNED BY public.finished_oban_jobs.id;
-
-
---
--- Name: free_form_json_storage; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.free_form_json_storage (
-    id bigint NOT NULL,
-    key character varying(255),
-    value jsonb DEFAULT '{}'::jsonb,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: free_form_json_storage_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.free_form_json_storage_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: free_form_json_storage_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.free_form_json_storage_id_seq OWNED BY public.free_form_json_storage.id;
-
-
---
--- Name: geoip_data; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.geoip_data (
-    id bigint NOT NULL,
-    ip_address character varying(255) NOT NULL,
-    is_vpn boolean NOT NULL,
-    country_name character varying(255) NOT NULL,
-    country_code character varying(255) NOT NULL,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: geoip_data_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.geoip_data_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: geoip_data_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.geoip_data_id_seq OWNED BY public.geoip_data.id;
-
-
---
 -- Name: github_organizations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1630,44 +1981,6 @@ CREATE SEQUENCE public.github_organizations_id_seq
 --
 
 ALTER SEQUENCE public.github_organizations_id_seq OWNED BY public.github_organizations.id;
-
-
---
--- Name: gpt_router; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.gpt_router (
-    id bigint NOT NULL,
-    question text,
-    route character varying(255),
-    scores jsonb DEFAULT '{}'::jsonb,
-    error text,
-    elapsed_time integer,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    timeframe integer DEFAULT '-1'::integer,
-    sentiment boolean DEFAULT false,
-    projects character varying(255)[] DEFAULT ARRAY[]::character varying[]
-);
-
-
---
--- Name: gpt_router_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.gpt_router_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: gpt_router_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.gpt_router_id_seq OWNED BY public.gpt_router.id;
 
 
 --
@@ -1825,6 +2138,110 @@ ALTER SEQUENCE public.infrastructures_id_seq OWNED BY public.infrastructures.id;
 
 
 --
+-- Name: insight_categories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.insight_categories (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    description text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: insight_categories_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.insight_categories_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: insight_categories_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.insight_categories_id_seq OWNED BY public.insight_categories.id;
+
+
+--
+-- Name: insight_category_mapping; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.insight_category_mapping (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    category_id bigint NOT NULL,
+    source character varying(255) DEFAULT 'ai'::character varying NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: insight_category_mapping_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.insight_category_mapping_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: insight_category_mapping_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.insight_category_mapping_id_seq OWNED BY public.insight_category_mapping.id;
+
+
+--
+-- Name: invoice_archives; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.invoice_archives (
+    id bigint NOT NULL,
+    year integer NOT NULL,
+    month integer NOT NULL,
+    status character varying(255) DEFAULT 'pending'::character varying NOT NULL,
+    s3_key character varying(255),
+    invoice_count integer DEFAULT 0,
+    total_amount integer DEFAULT 0,
+    file_size integer,
+    error_message character varying(255),
+    generated_by bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: invoice_archives_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.invoice_archives_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: invoice_archives_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.invoice_archives_id_seq OWNED BY public.invoice_archives.id;
+
+
+--
 -- Name: latest_coinmarketcap_data; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1977,6 +2394,47 @@ ALTER SEQUENCE public.list_items_id_seq OWNED BY public.list_items.id;
 
 
 --
+-- Name: major_topics; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.major_topics (
+    id bigint NOT NULL,
+    batch_id bigint NOT NULL,
+    ch_id text NOT NULL,
+    topic_id integer NOT NULL,
+    label text NOT NULL,
+    original_label text NOT NULL,
+    top_words text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    is_crypto_relevant boolean DEFAULT true NOT NULL,
+    is_removed boolean DEFAULT false NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    "values" jsonb DEFAULT '[]'::jsonb NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: major_topics_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.major_topics_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: major_topics_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.major_topics_id_seq OWNED BY public.major_topics.id;
+
+
+--
 -- Name: market_segments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2004,6 +2462,53 @@ CREATE SEQUENCE public.market_segments_id_seq
 --
 
 ALTER SEQUENCE public.market_segments_id_seq OWNED BY public.market_segments.id;
+
+
+--
+-- Name: mcp_tool_invocations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_tool_invocations (
+    id bigint NOT NULL,
+    user_id bigint,
+    tool_name character varying(255) NOT NULL,
+    params jsonb DEFAULT '{}'::jsonb,
+    metrics character varying(255)[] DEFAULT ARRAY[]::character varying[],
+    slugs character varying(255)[] DEFAULT ARRAY[]::character varying[],
+    response_size_bytes integer,
+    is_successful boolean NOT NULL,
+    error_message text,
+    duration_ms integer NOT NULL,
+    auth_method character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    user_agent character varying(512),
+    client character varying(32),
+    session_id character varying(128),
+    kind character varying(255) DEFAULT 'tool'::character varying NOT NULL,
+    product_code character varying(16),
+    plan_name character varying(32),
+    server character varying(32) DEFAULT 'mcp'::character varying NOT NULL
+);
+
+
+--
+-- Name: mcp_tool_invocations_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.mcp_tool_invocations_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: mcp_tool_invocations_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.mcp_tool_invocations_id_seq OWNED BY public.mcp_tool_invocations.id;
 
 
 --
@@ -2090,6 +2595,77 @@ ALTER SEQUENCE public.menus_id_seq OWNED BY public.menus.id;
 
 
 --
+-- Name: metric_categories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_categories (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    short_description text,
+    description text,
+    display_order integer,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: metric_categories_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_categories_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_categories_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_categories_id_seq OWNED BY public.metric_categories.id;
+
+
+--
+-- Name: metric_category_mappings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_category_mappings (
+    id bigint NOT NULL,
+    metric_registry_id bigint,
+    module character varying(255),
+    metric character varying(255),
+    category_id bigint NOT NULL,
+    group_id bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    display_order integer,
+    CONSTRAINT only_one_metric_identifier CHECK ((((metric_registry_id IS NOT NULL) AND (module IS NULL) AND (metric IS NULL)) OR ((metric_registry_id IS NULL) AND (module IS NOT NULL) AND (metric IS NOT NULL))))
+);
+
+
+--
+-- Name: metric_category_mappings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_category_mappings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_category_mappings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_category_mappings_id_seq OWNED BY public.metric_category_mappings.id;
+
+
+--
 -- Name: metric_display_order; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2111,7 +2687,9 @@ CREATE TABLE public.metric_display_order (
     type character varying(255) DEFAULT 'metric'::character varying,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    ui_key character varying(255)
+    ui_key character varying(255),
+    short_label character varying(255),
+    status character varying(255) DEFAULT 'live'::character varying NOT NULL
 );
 
 
@@ -2132,6 +2710,41 @@ CREATE SEQUENCE public.metric_display_order_id_seq
 --
 
 ALTER SEQUENCE public.metric_display_order_id_seq OWNED BY public.metric_display_order.id;
+
+
+--
+-- Name: metric_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_groups (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    short_description text,
+    description text,
+    display_order integer,
+    category_id bigint NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: metric_groups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_groups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_groups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_groups_id_seq OWNED BY public.metric_groups.id;
 
 
 --
@@ -2170,7 +2783,11 @@ CREATE TABLE public.metric_registry (
     status character varying(255) DEFAULT 'released'::character varying NOT NULL,
     is_verified boolean DEFAULT true NOT NULL,
     sync_status character varying(255) DEFAULT 'synced'::character varying NOT NULL,
-    last_sync_datetime timestamp(0) without time zone
+    last_sync_datetime timestamp(0) without time zone,
+    stabilization_period character varying(255),
+    can_mutate boolean,
+    allow_early_access boolean DEFAULT false NOT NULL,
+    version_scope character varying(255) DEFAULT 'global'::character varying NOT NULL
 );
 
 
@@ -2301,6 +2918,184 @@ ALTER SEQUENCE public.metric_registry_sync_runs_id_seq OWNED BY public.metric_re
 
 
 --
+-- Name: metric_tag_mappings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_tag_mappings (
+    id bigint NOT NULL,
+    metric_registry_id bigint,
+    module character varying(255),
+    metric character varying(255),
+    tag_id bigint NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    CONSTRAINT only_one_metric_identifier CHECK ((((metric_registry_id IS NOT NULL) AND (module IS NULL) AND (metric IS NULL)) OR ((metric_registry_id IS NULL) AND (module IS NOT NULL) AND (metric IS NOT NULL))))
+);
+
+
+--
+-- Name: metric_tag_mappings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_tag_mappings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_tag_mappings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_tag_mappings_id_seq OWNED BY public.metric_tag_mappings.id;
+
+
+--
+-- Name: metric_tags; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_tags (
+    id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    description text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: metric_tags_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_tags_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_tags_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_tags_id_seq OWNED BY public.metric_tags.id;
+
+
+--
+-- Name: metric_ui_metadata; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_ui_metadata (
+    id bigint NOT NULL,
+    ui_human_readable_name character varying(255),
+    ui_key character varying(255),
+    chart_style character varying(255) DEFAULT 'line'::character varying,
+    unit character varying(255) DEFAULT ''::character varying,
+    args jsonb DEFAULT '{}'::jsonb,
+    show_on_sanbase boolean DEFAULT true,
+    display_order_in_mapping integer,
+    metric_category_mapping_id bigint NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    metric character varying(255),
+    status character varying(255) DEFAULT 'live'::character varying NOT NULL
+);
+
+
+--
+-- Name: metric_ui_metadata_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_ui_metadata_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_ui_metadata_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_ui_metadata_id_seq OWNED BY public.metric_ui_metadata.id;
+
+
+--
+-- Name: metric_version_aliases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_version_aliases (
+    id bigint NOT NULL,
+    scope character varying(255) DEFAULT 'global'::character varying NOT NULL,
+    version_num character varying(255) NOT NULL,
+    version_name character varying(255) NOT NULL,
+    description text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    exposed_in character varying(255) DEFAULT 'all'::character varying NOT NULL,
+    team_only boolean DEFAULT false NOT NULL
+);
+
+
+--
+-- Name: metric_version_aliases_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_version_aliases_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_version_aliases_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_version_aliases_id_seq OWNED BY public.metric_version_aliases.id;
+
+
+--
+-- Name: metric_version_plan_access; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metric_version_plan_access (
+    id bigint NOT NULL,
+    version_alias_id bigint NOT NULL,
+    product character varying(255) NOT NULL,
+    plan character varying(255) NOT NULL,
+    billing_interval character varying(255) DEFAULT 'any'::character varying NOT NULL,
+    accessible_if_trial boolean DEFAULT true NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: metric_version_plan_access_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.metric_version_plan_access_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: metric_version_plan_access_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.metric_version_plan_access_id_seq OWNED BY public.metric_version_plan_access.id;
+
+
+--
 -- Name: metrics; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2402,6 +3197,106 @@ ALTER SEQUENCE public.newsletter_tokens_id_seq OWNED BY public.newsletter_tokens
 
 
 --
+-- Name: node_memory_stats; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.node_memory_stats (
+    id bigint NOT NULL,
+    pod_name character varying(255) NOT NULL,
+    container_type character varying(255) NOT NULL,
+    beam_started_at timestamp(0) without time zone NOT NULL,
+    rss_bytes bigint,
+    vm_total_bytes bigint NOT NULL,
+    vm_processes_bytes bigint NOT NULL,
+    vm_binary_bytes bigint NOT NULL,
+    vm_ets_bytes bigint NOT NULL,
+    vm_code_bytes bigint NOT NULL,
+    alloc_used_bytes bigint,
+    alloc_allocated_bytes bigint,
+    process_count integer NOT NULL,
+    atom_count integer NOT NULL,
+    sample_duration_ms integer NOT NULL,
+    details jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    rss_hwm_bytes bigint
+);
+
+
+--
+-- Name: node_memory_stats_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.node_memory_stats_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: node_memory_stats_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.node_memory_stats_id_seq OWNED BY public.node_memory_stats.id;
+
+
+--
+-- Name: non_crypto_assets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.non_crypto_assets (
+    id bigint NOT NULL,
+    slug character varying(255) NOT NULL,
+    name character varying(255) NOT NULL,
+    ticker character varying(255),
+    asset_type character varying(255) NOT NULL,
+    description text,
+    logo_url character varying(255),
+    website_link character varying(255),
+    is_hidden boolean DEFAULT false NOT NULL,
+    hidden_since timestamp(0) without time zone,
+    hidden_reason text,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    CONSTRAINT valid_asset_type CHECK (((asset_type)::text = ANY (ARRAY[('stock'::character varying)::text, ('commodity'::character varying)::text, ('index'::character varying)::text, ('forex'::character varying)::text, ('fund'::character varying)::text, ('bond'::character varying)::text, ('other'::character varying)::text])))
+);
+
+
+--
+-- Name: non_crypto_assets_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.non_crypto_assets_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: non_crypto_assets_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.non_crypto_assets_id_seq OWNED BY public.non_crypto_assets.id;
+
+
+--
+-- Name: notification_muted_users; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.notification_muted_users (
+    user_id bigint NOT NULL,
+    muted_user_id bigint NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    CONSTRAINT cannot_mute_self CHECK ((user_id <> muted_user_id))
+);
+
+
+--
 -- Name: notification_templates; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2478,6 +3373,85 @@ ALTER SEQUENCE public.notifications_id_seq OWNED BY public.notifications.id;
 
 
 --
+-- Name: oauth_clients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.oauth_clients (
+    id uuid NOT NULL,
+    name character varying(255) DEFAULT ''::character varying NOT NULL,
+    secret character varying(255) NOT NULL,
+    redirect_uris character varying(255)[] DEFAULT ARRAY[]::character varying[] NOT NULL,
+    scope character varying(255),
+    authorize_scope boolean DEFAULT false NOT NULL,
+    supported_grant_types character varying(255)[] DEFAULT ARRAY['client_credentials'::text, 'password'::text, 'authorization_code'::text, 'refresh_token'::text, 'implicit'::text, 'revoke'::text, 'introspect'::text] NOT NULL,
+    authorization_code_ttl integer NOT NULL,
+    access_token_ttl integer NOT NULL,
+    pkce boolean DEFAULT false NOT NULL,
+    public_key text,
+    private_key text NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    id_token_ttl integer DEFAULT 3600,
+    public_refresh_token boolean DEFAULT false NOT NULL,
+    refresh_token_ttl integer DEFAULT 2592000 NOT NULL,
+    public_revoke boolean DEFAULT false NOT NULL,
+    id_token_signature_alg character varying(255) DEFAULT 'RS512'::character varying,
+    confidential boolean DEFAULT false NOT NULL,
+    jwt_public_key text,
+    token_endpoint_auth_methods character varying(255)[] DEFAULT ARRAY['client_secret_basic'::character varying, 'client_secret_post'::character varying] NOT NULL,
+    token_endpoint_jwt_auth_alg character varying(255) DEFAULT 'HS256'::character varying NOT NULL,
+    userinfo_signed_response_alg character varying(255),
+    jwks_uri character varying(255),
+    id_token_kid character varying(255),
+    metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
+    logo_uri character varying(255),
+    trusted_authorities text DEFAULT ''::text NOT NULL,
+    trusted_hosts text[] DEFAULT ARRAY[]::text[] NOT NULL
+);
+
+
+--
+-- Name: oauth_scopes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.oauth_scopes (
+    id uuid NOT NULL,
+    label character varying(255),
+    name character varying(255) DEFAULT ''::character varying,
+    public boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: oauth_tokens; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.oauth_tokens (
+    id uuid NOT NULL,
+    type character varying(255),
+    value character varying(255),
+    refresh_token character varying(255),
+    expires_at integer,
+    redirect_uri character varying(255),
+    state character varying(255),
+    scope character varying(255) DEFAULT ''::character varying,
+    revoked_at timestamp without time zone,
+    code_challenge_hash character varying(255),
+    code_challenge_method character varying(255),
+    client_id uuid,
+    sub character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    nonce character varying(255),
+    previous_token character varying(255),
+    refresh_token_revoked_at timestamp without time zone,
+    previous_code character varying(255)
+);
+
+
+--
 -- Name: oban_jobs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2502,7 +3476,6 @@ CREATE TABLE public.oban_jobs (
     cancelled_at timestamp without time zone,
     CONSTRAINT attempt_range CHECK (((attempt >= 0) AND (attempt <= max_attempts))),
     CONSTRAINT positive_max_attempts CHECK ((max_attempts > 0)),
-    CONSTRAINT priority_range CHECK (((priority >= 0) AND (priority <= 3))),
     CONSTRAINT queue_length CHECK (((char_length(queue) > 0) AND (char_length(queue) < 128))),
     CONSTRAINT worker_length CHECK (((char_length(worker) > 0) AND (char_length(worker) < 128)))
 );
@@ -2512,7 +3485,7 @@ CREATE TABLE public.oban_jobs (
 -- Name: TABLE oban_jobs; Type: COMMENT; Schema: public; Owner: -
 --
 
-COMMENT ON TABLE public.oban_jobs IS '11';
+COMMENT ON TABLE public.oban_jobs IS '14';
 
 
 --
@@ -2663,7 +3636,11 @@ CREATE TABLE public.post_images (
     image_url text NOT NULL,
     content_hash text NOT NULL,
     hash_algorithm text NOT NULL,
-    post_id bigint
+    post_id bigint,
+    image_url_w400 text,
+    image_url_w800 text,
+    image_url_w1200 text,
+    image_url_w2000 text
 );
 
 
@@ -2702,7 +3679,6 @@ CREATE TABLE public.posts (
     short_desc text,
     text text,
     ready_state character varying(255) DEFAULT 'draft'::character varying,
-    discourse_topic_url character varying(255),
     published_at timestamp without time zone,
     is_pulse boolean DEFAULT false,
     is_paywall_required boolean DEFAULT false,
@@ -2714,8 +3690,44 @@ CREATE TABLE public.posts (
     chart_event_datetime timestamp(0) without time zone,
     chart_configuration_for_event_id bigint,
     is_deleted boolean DEFAULT false,
-    is_hidden boolean DEFAULT false
+    is_hidden boolean DEFAULT false,
+    ai_description text
 );
+
+
+--
+-- Name: posts_embeddings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.posts_embeddings (
+    id bigint NOT NULL,
+    post_id bigint NOT NULL,
+    embedding public.vector(1536) NOT NULL,
+    text_chunk text NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    chunk_index integer,
+    CONSTRAINT posts_embeddings_chunk_index_non_negative CHECK (((chunk_index IS NULL) OR (chunk_index >= 0)))
+);
+
+
+--
+-- Name: posts_embeddings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.posts_embeddings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: posts_embeddings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.posts_embeddings_id_seq OWNED BY public.posts_embeddings.id;
 
 
 --
@@ -2765,36 +3777,6 @@ CREATE SEQUENCE public.posts_metrics_id_seq
 --
 
 ALTER SEQUENCE public.posts_metrics_id_seq OWNED BY public.posts_metrics.id;
-
-
---
--- Name: posts_projects; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.posts_projects (
-    id bigint NOT NULL,
-    post_id bigint,
-    project_id bigint
-);
-
-
---
--- Name: posts_projects_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.posts_projects_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: posts_projects_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.posts_projects_id_seq OWNED BY public.posts_projects.id;
 
 
 --
@@ -2860,39 +3842,6 @@ CREATE SEQUENCE public.presigned_s3_urls_id_seq
 --
 
 ALTER SEQUENCE public.presigned_s3_urls_id_seq OWNED BY public.presigned_s3_urls.id;
-
-
---
--- Name: price_migration_tmp; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.price_migration_tmp (
-    id bigint NOT NULL,
-    slug character varying(255) NOT NULL,
-    is_migrated boolean DEFAULT false,
-    progress text,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: price_migration_tmp_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.price_migration_tmp_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: price_migration_tmp_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.price_migration_tmp_id_seq OWNED BY public.price_migration_tmp.id;
 
 
 --
@@ -2983,9 +3932,6 @@ CREATE TABLE public.project (
     team_token_wallet character varying(255),
     market_segment_id bigint,
     infrastructure_id bigint,
-    project_transparency boolean DEFAULT false NOT NULL,
-    project_transparency_description text,
-    project_transparency_status_id bigint,
     token_decimals integer,
     total_supply numeric,
     description text,
@@ -3003,7 +3949,8 @@ CREATE TABLE public.project (
     multichain_project_group_key character varying(255) DEFAULT NULL::character varying,
     deployed_on_ecosystem_id bigint,
     hidden_since timestamp(0) without time zone,
-    hidden_reason text
+    hidden_reason text,
+    telegram_chat_name character varying(255)
 );
 
 
@@ -3224,68 +4171,6 @@ ALTER SEQUENCE public.project_social_volume_query_id_seq OWNED BY public.project
 
 
 --
--- Name: project_transparency_statuses; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.project_transparency_statuses (
-    id bigint NOT NULL,
-    name character varying(255) NOT NULL
-);
-
-
---
--- Name: project_transparency_statuses_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.project_transparency_statuses_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: project_transparency_statuses_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.project_transparency_statuses_id_seq OWNED BY public.project_transparency_statuses.id;
-
-
---
--- Name: promo_coupons; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.promo_coupons (
-    id bigint NOT NULL,
-    email character varying(255) NOT NULL,
-    message text,
-    coupon character varying(255),
-    origin_url character varying(255),
-    lang public.lang
-);
-
-
---
--- Name: promo_coupons_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.promo_coupons_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: promo_coupons_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.promo_coupons_id_seq OWNED BY public.promo_coupons.id;
-
-
---
 -- Name: promo_trials; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3295,7 +4180,8 @@ CREATE TABLE public.promo_trials (
     trial_days integer NOT NULL,
     plans character varying(255)[] NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
+    updated_at timestamp without time zone NOT NULL,
+    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL
 );
 
 
@@ -3316,40 +4202,6 @@ CREATE SEQUENCE public.promo_trials_id_seq
 --
 
 ALTER SEQUENCE public.promo_trials_id_seq OWNED BY public.promo_trials.id;
-
-
---
--- Name: pumpkins; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.pumpkins (
-    id bigint NOT NULL,
-    collected integer DEFAULT 0,
-    coupon character varying(255),
-    user_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    pages character varying(255)[] DEFAULT ARRAY[]::character varying[]
-);
-
-
---
--- Name: pumpkins_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.pumpkins_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: pumpkins_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.pumpkins_id_seq OWNED BY public.pumpkins.id;
 
 
 --
@@ -3429,48 +4281,24 @@ ALTER SEQUENCE public.queries_id_seq OWNED BY public.queries.id;
 
 
 --
--- Name: questionnaire_answers; Type: TABLE; Schema: public; Owner: -
+-- Name: question_answer_logs; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.questionnaire_answers (
-    uuid uuid NOT NULL,
-    user_id bigint NOT NULL,
-    question_uuid uuid NOT NULL,
-    answer jsonb NOT NULL,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: questionnaire_questions; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.questionnaire_questions (
-    uuid uuid NOT NULL,
-    questionnaire_uuid uuid NOT NULL,
-    "order" integer NOT NULL,
-    question character varying(255) NOT NULL,
-    type public.question_type DEFAULT 'open_text'::public.question_type NOT NULL,
-    answer_options jsonb DEFAULT '{}'::jsonb NOT NULL,
-    has_extra_open_text_answer boolean DEFAULT false NOT NULL,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: questionnaires; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.questionnaires (
-    uuid uuid NOT NULL,
-    name character varying(255) NOT NULL,
-    description text,
-    ends_at timestamp(0) without time zone,
+CREATE TABLE public.question_answer_logs (
+    id uuid NOT NULL,
+    question text NOT NULL,
+    answer text NOT NULL,
+    source character varying(255) NOT NULL,
+    is_successful boolean NOT NULL,
+    errors text,
+    user_id bigint,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    is_deleted boolean DEFAULT false
+    question_type character varying(255),
+    reranker character varying(255),
+    context_expansion boolean DEFAULT false NOT NULL,
+    model character varying(255),
+    query_plan jsonb
 );
 
 
@@ -3574,6 +4402,83 @@ CREATE SEQUENCE public.san_burn_credit_transactions_id_seq
 --
 
 ALTER SEQUENCE public.san_burn_credit_transactions_id_seq OWNED BY public.san_burn_credit_transactions.id;
+
+
+--
+-- Name: sanbase_notifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sanbase_notifications (
+    id bigint NOT NULL,
+    type character varying(255) NOT NULL,
+    title text,
+    content text,
+    user_id bigint,
+    entity_id bigint,
+    entity_name text,
+    entity_type character varying(255),
+    is_system_generated boolean DEFAULT false NOT NULL,
+    is_broadcast boolean DEFAULT false NOT NULL,
+    grouping_key character varying(255),
+    json_data jsonb,
+    is_deleted boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    entity_description text,
+    url text
+);
+
+
+--
+-- Name: sanbase_notifications_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sanbase_notifications_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: sanbase_notifications_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sanbase_notifications_id_seq OWNED BY public.sanbase_notifications.id;
+
+
+--
+-- Name: sanbase_notifications_read_status; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sanbase_notifications_read_status (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    notification_id bigint NOT NULL,
+    read_at timestamp(0) without time zone DEFAULT NULL::timestamp without time zone,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: sanbase_notifications_read_status_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.sanbase_notifications_read_status_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: sanbase_notifications_read_status_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.sanbase_notifications_read_status_id_seq OWNED BY public.sanbase_notifications_read_status.id;
 
 
 --
@@ -3707,24 +4612,32 @@ CREATE TABLE public.schema_migrations (
 
 
 --
--- Name: seen_timeline_events; Type: TABLE; Schema: public; Owner: -
+-- Name: ses_email_events; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.seen_timeline_events (
+CREATE TABLE public.ses_email_events (
     id bigint NOT NULL,
-    seen_at timestamp(0) without time zone,
-    user_id bigint,
-    event_id bigint,
+    message_id character varying(255) NOT NULL,
+    email character varying(255) NOT NULL,
+    event_type character varying(255) NOT NULL,
+    bounce_type character varying(255),
+    bounce_sub_type character varying(255),
+    complaint_feedback_type character varying(255),
+    reject_reason character varying(255),
+    delay_type character varying(255),
+    smtp_response character varying(255),
+    "timestamp" timestamp(0) without time zone NOT NULL,
+    raw_data jsonb,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL
 );
 
 
 --
--- Name: seen_timeline_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+-- Name: ses_email_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
-CREATE SEQUENCE public.seen_timeline_events_id_seq
+CREATE SEQUENCE public.ses_email_events_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -3733,10 +4646,10 @@ CREATE SEQUENCE public.seen_timeline_events_id_seq
 
 
 --
--- Name: seen_timeline_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+-- Name: ses_email_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
 --
 
-ALTER SEQUENCE public.seen_timeline_events_id_seq OWNED BY public.seen_timeline_events.id;
+ALTER SEQUENCE public.ses_email_events_id_seq OWNED BY public.ses_email_events.id;
 
 
 --
@@ -3841,45 +4754,6 @@ ALTER SEQUENCE public.short_urls_id_seq OWNED BY public.short_urls.id;
 
 
 --
--- Name: sign_up_trials; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.sign_up_trials (
-    id bigint NOT NULL,
-    user_id bigint,
-    sent_welcome_email boolean DEFAULT false,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    sent_trial_will_end_email boolean DEFAULT false,
-    subscription_id bigint,
-    sent_first_education_email boolean DEFAULT false,
-    sent_second_education_email boolean DEFAULT false,
-    sent_cc_will_be_charged boolean DEFAULT false,
-    sent_trial_finished_without_cc boolean DEFAULT false,
-    is_finished boolean DEFAULT false
-);
-
-
---
--- Name: sign_up_trials_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.sign_up_trials_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: sign_up_trials_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.sign_up_trials_id_seq OWNED BY public.sign_up_trials.id;
-
-
---
 -- Name: signals_historical_activity; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3920,7 +4794,9 @@ CREATE TABLE public.source_slug_mappings (
     id bigint NOT NULL,
     source character varying(255) NOT NULL,
     slug character varying(255) NOT NULL,
-    project_id bigint
+    project_id bigint,
+    non_crypto_asset_id bigint,
+    CONSTRAINT exactly_one_asset_reference CHECK (((project_id IS NULL) <> (non_crypto_asset_id IS NULL)))
 );
 
 
@@ -3944,6 +4820,132 @@ ALTER SEQUENCE public.source_slug_mappings_id_seq OWNED BY public.source_slug_ma
 
 
 --
+-- Name: stripe_credit_balance_transactions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stripe_credit_balance_transactions (
+    id bigint NOT NULL,
+    stripe_transaction_id character varying(255) NOT NULL,
+    stripe_customer_id character varying(255) NOT NULL,
+    user_id bigint,
+    granted_at timestamp(0) without time zone NOT NULL,
+    amount integer DEFAULT 0 NOT NULL,
+    type character varying(255),
+    description text,
+    stripe_invoice_id character varying(255),
+    source character varying(255),
+    synced_at timestamp(0) without time zone NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: stripe_credit_balance_transactions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.stripe_credit_balance_transactions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: stripe_credit_balance_transactions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.stripe_credit_balance_transactions_id_seq OWNED BY public.stripe_credit_balance_transactions.id;
+
+
+--
+-- Name: stripe_credit_invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stripe_credit_invoices (
+    id bigint NOT NULL,
+    stripe_invoice_id character varying(255) NOT NULL,
+    invoice_number character varying(255),
+    stripe_customer_id character varying(255),
+    user_id bigint,
+    customer_email character varying(255),
+    invoiced_at timestamp(0) without time zone NOT NULL,
+    status character varying(255),
+    total integer DEFAULT 0 NOT NULL,
+    amount_paid integer DEFAULT 0 NOT NULL,
+    credit_applied integer DEFAULT 0 NOT NULL,
+    paid_out_of_band boolean DEFAULT false NOT NULL,
+    hosted_invoice_url text,
+    invoice_pdf text,
+    source character varying(255),
+    source_note text,
+    funding_transaction_id character varying(255),
+    synced_at timestamp(0) without time zone NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: stripe_credit_invoices_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.stripe_credit_invoices_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: stripe_credit_invoices_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.stripe_credit_invoices_id_seq OWNED BY public.stripe_credit_invoices.id;
+
+
+--
+-- Name: stripe_credit_sync_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stripe_credit_sync_runs (
+    id bigint NOT NULL,
+    from_date date NOT NULL,
+    to_date date NOT NULL,
+    status character varying(255) DEFAULT 'running'::character varying NOT NULL,
+    invoices_upserted integer DEFAULT 0 NOT NULL,
+    grants_upserted integer DEFAULT 0 NOT NULL,
+    customers_scanned integer DEFAULT 0 NOT NULL,
+    duration_ms integer,
+    error_message text,
+    triggered_by bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: stripe_credit_sync_runs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.stripe_credit_sync_runs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: stripe_credit_sync_runs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.stripe_credit_sync_runs_id_seq OWNED BY public.stripe_credit_sync_runs.id;
+
+
+--
 -- Name: stripe_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3955,6 +4957,170 @@ CREATE TABLE public.stripe_events (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL
 );
+
+
+--
+-- Name: stripe_invoice_lines; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stripe_invoice_lines (
+    id bigint NOT NULL,
+    invoice_id bigint NOT NULL,
+    stripe_line_id character varying(255) NOT NULL,
+    stripe_price_id character varying(255),
+    plan_id bigint,
+    description text,
+    period_start timestamp(0) without time zone,
+    period_end timestamp(0) without time zone,
+    amount integer DEFAULT 0 NOT NULL,
+    amount_excluding_tax integer DEFAULT 0 NOT NULL,
+    quantity integer,
+    proration boolean DEFAULT false NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    discount integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: stripe_invoice_lines_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.stripe_invoice_lines_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: stripe_invoice_lines_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.stripe_invoice_lines_id_seq OWNED BY public.stripe_invoice_lines.id;
+
+
+--
+-- Name: stripe_invoice_sync_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stripe_invoice_sync_runs (
+    id bigint NOT NULL,
+    from_date date NOT NULL,
+    to_date date NOT NULL,
+    status character varying(255) DEFAULT 'running'::character varying NOT NULL,
+    invoices_upserted integer DEFAULT 0 NOT NULL,
+    lines_upserted integer DEFAULT 0 NOT NULL,
+    duration_ms integer,
+    error_message text,
+    triggered_by bigint,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: stripe_invoice_sync_runs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.stripe_invoice_sync_runs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: stripe_invoice_sync_runs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.stripe_invoice_sync_runs_id_seq OWNED BY public.stripe_invoice_sync_runs.id;
+
+
+--
+-- Name: stripe_invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.stripe_invoices (
+    id bigint NOT NULL,
+    stripe_invoice_id character varying(255) NOT NULL,
+    invoice_number character varying(255),
+    stripe_customer_id character varying(255),
+    user_id bigint,
+    customer_email character varying(255),
+    stripe_subscription_id character varying(255),
+    status character varying(255),
+    billing_reason character varying(255),
+    currency character varying(255),
+    invoiced_at timestamp(0) without time zone NOT NULL,
+    paid_at timestamp(0) without time zone,
+    total integer DEFAULT 0 NOT NULL,
+    total_excluding_tax integer DEFAULT 0 NOT NULL,
+    tax integer DEFAULT 0 NOT NULL,
+    amount_paid integer DEFAULT 0 NOT NULL,
+    credit_applied integer DEFAULT 0 NOT NULL,
+    paid_out_of_band boolean DEFAULT false NOT NULL,
+    synced_at timestamp(0) without time zone NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: stripe_invoices_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.stripe_invoices_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: stripe_invoices_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.stripe_invoices_id_seq OWNED BY public.stripe_invoices.id;
+
+
+--
+-- Name: subscription_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.subscription_items (
+    id bigint NOT NULL,
+    subscription_id bigint NOT NULL,
+    stripe_item_id character varying(255),
+    sku character varying(255) NOT NULL,
+    type character varying(255) NOT NULL,
+    quantity integer DEFAULT 1 NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    remove_at timestamp(0) without time zone
+);
+
+
+--
+-- Name: subscription_items_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.subscription_items_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: subscription_items_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.subscription_items_id_seq OWNED BY public.subscription_items.id;
 
 
 --
@@ -4004,7 +5170,9 @@ CREATE TABLE public.subscriptions (
     trial_end timestamp without time zone,
     inserted_at timestamp without time zone,
     updated_at timestamp without time zone,
-    type public.subscription_type DEFAULT 'fiat'::public.subscription_type NOT NULL
+    type public.subscription_type DEFAULT 'fiat'::public.subscription_type NOT NULL,
+    bundle_entitlement jsonb,
+    "grant" jsonb
 );
 
 
@@ -4094,6 +5262,39 @@ ALTER SEQUENCE public.tags_id_seq OWNED BY public.tags.id;
 
 
 --
+-- Name: telegram_bot_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telegram_bot_messages (
+    id bigint NOT NULL,
+    chat_id character varying(255) NOT NULL,
+    message_id bigint NOT NULL,
+    conversation_id character varying(255) NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: telegram_bot_messages_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.telegram_bot_messages_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: telegram_bot_messages_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.telegram_bot_messages_id_seq OWNED BY public.telegram_bot_messages.id;
+
+
+--
 -- Name: telegram_user_tokens; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4106,38 +5307,34 @@ CREATE TABLE public.telegram_user_tokens (
 
 
 --
--- Name: thread_ai_context; Type: TABLE; Schema: public; Owner: -
+-- Name: topic_batches; Type: TABLE; Schema: public; Owner: -
 --
 
-CREATE TABLE public.thread_ai_context (
+CREATE TABLE public.topic_batches (
     id bigint NOT NULL,
-    discord_user character varying(255),
-    guild_id character varying(255),
-    guild_name character varying(255),
-    channel_id character varying(255),
-    channel_name character varying(255),
-    thread_id character varying(255),
-    thread_name character varying(255),
-    question text,
-    answer text,
-    votes_pos integer DEFAULT 0,
-    votes_neg integer DEFAULT 0,
+    source character varying(255) NOT NULL,
+    interval_text character varying(255) NOT NULL,
+    interval_start date NOT NULL,
+    interval_end date NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    type character varying(255),
+    state character varying(255) DEFAULT 'draft'::character varying NOT NULL,
+    published_at timestamp(0) without time zone,
+    published_by_id bigint,
+    fetched_at timestamp(0) without time zone NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    elapsed_time double precision,
-    tokens_request integer,
-    tokens_response integer,
-    tokens_total integer,
-    error_message character varying(255),
-    total_cost double precision
+    publication_scope character varying(255),
+    CONSTRAINT published_topic_batches_require_publication_scope CHECK ((((state)::text <> 'published'::text) OR (publication_scope IS NOT NULL))),
+    CONSTRAINT topic_batches_publication_scope_valid CHECK (((publication_scope IS NULL) OR ((publication_scope)::text = ANY (ARRAY[('daily_only'::character varying)::text, ('weekly_only'::character varying)::text, ('daily_weekly'::character varying)::text]))))
 );
 
 
 --
--- Name: thread_ai_context_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+-- Name: topic_batches_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
-CREATE SEQUENCE public.thread_ai_context_id_seq
+CREATE SEQUENCE public.topic_batches_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -4146,91 +5343,10 @@ CREATE SEQUENCE public.thread_ai_context_id_seq
 
 
 --
--- Name: thread_ai_context_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+-- Name: topic_batches_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
 --
 
-ALTER SEQUENCE public.thread_ai_context_id_seq OWNED BY public.thread_ai_context.id;
-
-
---
--- Name: timeline_event_comments_mapping; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.timeline_event_comments_mapping (
-    id bigint NOT NULL,
-    comment_id bigint,
-    timeline_event_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: timeline_event_comments_mapping_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.timeline_event_comments_mapping_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: timeline_event_comments_mapping_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.timeline_event_comments_mapping_id_seq OWNED BY public.timeline_event_comments_mapping.id;
-
-
---
--- Name: timeline_events; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.timeline_events (
-    id bigint NOT NULL,
-    event_type character varying(255),
-    user_id bigint,
-    post_id bigint,
-    user_list_id bigint,
-    user_trigger_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    payload jsonb,
-    data jsonb,
-    CONSTRAINT only_one_fk CHECK ((((
-CASE
-    WHEN (post_id IS NULL) THEN 0
-    ELSE 1
-END +
-CASE
-    WHEN (user_list_id IS NULL) THEN 0
-    ELSE 1
-END) +
-CASE
-    WHEN (user_trigger_id IS NULL) THEN 0
-    ELSE 1
-END) = 1))
-);
-
-
---
--- Name: timeline_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.timeline_events_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: timeline_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.timeline_events_id_seq OWNED BY public.timeline_events.id;
+ALTER SEQUENCE public.topic_batches_id_seq OWNED BY public.topic_batches.id;
 
 
 --
@@ -4410,7 +5526,8 @@ CREATE TABLE public.user_api_key_tokens (
     user_id bigint,
     token character varying(255) NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
+    updated_at timestamp without time zone NOT NULL,
+    revoked_at timestamp(0) without time zone
 );
 
 
@@ -4535,7 +5652,9 @@ CREATE TABLE public.user_lists (
     type public.watchlist_type DEFAULT 'project'::public.watchlist_type NOT NULL,
     is_screener boolean DEFAULT false,
     is_deleted boolean DEFAULT false,
-    is_hidden boolean DEFAULT false
+    is_hidden boolean DEFAULT false,
+    is_public_updated_at timestamp(0) without time zone,
+    ai_description text
 );
 
 
@@ -4556,6 +5675,41 @@ CREATE SEQUENCE public.user_lists_id_seq
 --
 
 ALTER SEQUENCE public.user_lists_id_seq OWNED BY public.user_lists.id;
+
+
+--
+-- Name: user_onboardings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_onboardings (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    title character varying(255),
+    goal character varying(255),
+    used_tools character varying(255)[] DEFAULT ARRAY[]::character varying[],
+    uses_behaviour_analysis character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: user_onboardings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.user_onboardings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: user_onboardings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.user_onboardings_id_seq OWNED BY public.user_onboardings.id;
 
 
 --
@@ -4774,7 +5928,13 @@ CREATE TABLE public.users (
     description text,
     website_url character varying(255),
     twitter_handle character varying(255),
-    feature_access_level character varying(255) DEFAULT 'released'::character varying NOT NULL
+    feature_access_level character varying(255) DEFAULT 'released'::character varying NOT NULL,
+    available_metrics_lookback_days integer,
+    is_mcp_banned boolean DEFAULT false NOT NULL,
+    mcp_banned_at timestamp(0) without time zone,
+    mcp_banned_reason text,
+    are_activity_traces_hidden boolean DEFAULT false NOT NULL,
+    newsletter_opt_in_pending boolean DEFAULT false NOT NULL
 );
 
 
@@ -4842,22 +6002,17 @@ CREATE TABLE public.votes (
     user_id bigint NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    timeline_event_id bigint,
     count integer DEFAULT 1,
     chart_configuration_id bigint,
     watchlist_id bigint,
     user_trigger_id bigint,
     dashboard_id bigint,
     query_id bigint,
-    CONSTRAINT only_one_fk CHECK ((((((((
+    CONSTRAINT only_one_fk CHECK (((((((
 CASE
     WHEN (post_id IS NULL) THEN 0
     ELSE 1
 END +
-CASE
-    WHEN (timeline_event_id IS NULL) THEN 0
-    ELSE 1
-END) +
 CASE
     WHEN (chart_configuration_id IS NULL) THEN 0
     ELSE 1
@@ -4898,186 +6053,6 @@ CREATE SEQUENCE public.votes_id_seq
 --
 
 ALTER SEQUENCE public.votes_id_seq OWNED BY public.votes.id;
-
-
---
--- Name: wallet_hunters_bounties; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wallet_hunters_bounties (
-    id bigint NOT NULL,
-    title character varying(255),
-    description text,
-    duration character varying(255),
-    proposals_count integer,
-    proposal_reward integer,
-    transaction_id character varying(255),
-    transaction_status character varying(255),
-    hash_digest character varying(255),
-    user_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: wallet_hunters_bounties_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.wallet_hunters_bounties_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: wallet_hunters_bounties_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.wallet_hunters_bounties_id_seq OWNED BY public.wallet_hunters_bounties.id;
-
-
---
--- Name: wallet_hunters_proposals; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wallet_hunters_proposals (
-    id bigint NOT NULL,
-    title text,
-    text text,
-    proposal_id integer,
-    hunter_address character varying(255),
-    user_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    proposed_address character varying(255),
-    user_labels character varying(255)[] DEFAULT ARRAY[]::character varying[],
-    transaction_id character varying(255) NOT NULL,
-    transaction_status character varying(255) DEFAULT 'pending'::character varying NOT NULL,
-    bounty_id bigint
-);
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wallet_hunters_proposals_comments_mapping (
-    id bigint NOT NULL,
-    comment_id bigint,
-    proposal_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.wallet_hunters_proposals_comments_mapping_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.wallet_hunters_proposals_comments_mapping_id_seq OWNED BY public.wallet_hunters_proposals_comments_mapping.id;
-
-
---
--- Name: wallet_hunters_proposals_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.wallet_hunters_proposals_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: wallet_hunters_proposals_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.wallet_hunters_proposals_id_seq OWNED BY public.wallet_hunters_proposals.id;
-
-
---
--- Name: wallet_hunters_relays_quota; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wallet_hunters_relays_quota (
-    id bigint NOT NULL,
-    proposals_used integer,
-    user_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    votes_used integer DEFAULT 0,
-    last_voted timestamp(0) without time zone,
-    proposals_earned integer DEFAULT 0
-);
-
-
---
--- Name: wallet_hunters_relays_quota_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.wallet_hunters_relays_quota_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: wallet_hunters_relays_quota_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.wallet_hunters_relays_quota_id_seq OWNED BY public.wallet_hunters_relays_quota.id;
-
-
---
--- Name: wallet_hunters_votes; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.wallet_hunters_votes (
-    id bigint NOT NULL,
-    proposal_id integer,
-    transaction_id character varying(255),
-    transaction_status character varying(255) DEFAULT 'pending'::character varying,
-    user_id bigint,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: wallet_hunters_votes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.wallet_hunters_votes_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: wallet_hunters_votes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.wallet_hunters_votes_id_seq OWNED BY public.wallet_hunters_votes.id;
 
 
 --
@@ -5193,6 +6168,20 @@ ALTER SEQUENCE public.webinars_id_seq OWNED BY public.webinars.id;
 
 
 --
+-- Name: academy_article_chunks id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.academy_article_chunks ALTER COLUMN id SET DEFAULT nextval('public.academy_article_chunks_id_seq'::regclass);
+
+
+--
+-- Name: academy_articles id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.academy_articles ALTER COLUMN id SET DEFAULT nextval('public.academy_articles_id_seq'::regclass);
+
+
+--
 -- Name: access_attempts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5218,6 +6207,13 @@ ALTER TABLE ONLY public.ai_context ALTER COLUMN id SET DEFAULT nextval('public.a
 --
 
 ALTER TABLE ONLY public.ai_gen_code ALTER COLUMN id SET DEFAULT nextval('public.ai_gen_code_id_seq'::regclass);
+
+
+--
+-- Name: ai_review_issues id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_review_issues ALTER COLUMN id SET DEFAULT nextval('public.ai_review_issues_id_seq'::regclass);
 
 
 --
@@ -5284,6 +6280,55 @@ ALTER TABLE ONLY public.blockchain_addresses ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: bundle_package_snapshots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_package_snapshots ALTER COLUMN id SET DEFAULT nextval('public.bundle_package_snapshots_id_seq'::regclass);
+
+
+--
+-- Name: bundle_prices id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_prices ALTER COLUMN id SET DEFAULT nextval('public.bundle_prices_id_seq'::regclass);
+
+
+--
+-- Name: business_client_log_entries id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_log_entries ALTER COLUMN id SET DEFAULT nextval('public.business_client_log_entries_id_seq'::regclass);
+
+
+--
+-- Name: business_client_overrides id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_overrides ALTER COLUMN id SET DEFAULT nextval('public.business_client_overrides_id_seq'::regclass);
+
+
+--
+-- Name: business_client_settings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_settings ALTER COLUMN id SET DEFAULT nextval('public.business_client_settings_id_seq'::regclass);
+
+
+--
+-- Name: business_client_snapshots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_snapshots ALTER COLUMN id SET DEFAULT nextval('public.business_client_snapshots_id_seq'::regclass);
+
+
+--
+-- Name: business_metrics_snapshots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_metrics_snapshots ALTER COLUMN id SET DEFAULT nextval('public.business_metrics_snapshots_id_seq'::regclass);
+
+
+--
 -- Name: chart_configuration_comments_mapping id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5309,13 +6354,6 @@ ALTER TABLE ONLY public.classified_tweets ALTER COLUMN id SET DEFAULT nextval('p
 --
 
 ALTER TABLE ONLY public.clickhouse_query_executions ALTER COLUMN id SET DEFAULT nextval('public.clickhouse_query_executions_id_seq'::regclass);
-
-
---
--- Name: comment_notifications id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_notifications ALTER COLUMN id SET DEFAULT nextval('public.comment_notifications_id_seq'::regclass);
 
 
 --
@@ -5368,20 +6406,6 @@ ALTER TABLE ONLY public.dashboards_cache ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
--- Name: dashboards_history id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboards_history ALTER COLUMN id SET DEFAULT nextval('public.dashboards_history_id_seq'::regclass);
-
-
---
--- Name: discord_dashboards id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.discord_dashboards ALTER COLUMN id SET DEFAULT nextval('public.discord_dashboards_id_seq'::regclass);
-
-
---
 -- Name: ecosystems id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5389,10 +6413,31 @@ ALTER TABLE ONLY public.ecosystems ALTER COLUMN id SET DEFAULT nextval('public.e
 
 
 --
+-- Name: email_exclusion_list id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_exclusion_list ALTER COLUMN id SET DEFAULT nextval('public.email_exclusion_list_id_seq'::regclass);
+
+
+--
+-- Name: email_list_consents id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_list_consents ALTER COLUMN id SET DEFAULT nextval('public.email_list_consents_id_seq'::regclass);
+
+
+--
 -- Name: eth_accounts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.eth_accounts ALTER COLUMN id SET DEFAULT nextval('public.eth_accounts_id_seq'::regclass);
+
+
+--
+-- Name: eth_login_challenges id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.eth_login_challenges ALTER COLUMN id SET DEFAULT nextval('public.eth_login_challenges_id_seq'::regclass);
 
 
 --
@@ -5410,6 +6455,20 @@ ALTER TABLE ONLY public.exchange_market_pair_mappings ALTER COLUMN id SET DEFAUL
 
 
 --
+-- Name: faq_entries_tags id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries_tags ALTER COLUMN id SET DEFAULT nextval('public.faq_entries_tags_id_seq'::regclass);
+
+
+--
+-- Name: feature_toggles id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.feature_toggles ALTER COLUMN id SET DEFAULT nextval('public.feature_toggles_id_seq'::regclass);
+
+
+--
 -- Name: featured_items id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5417,38 +6476,10 @@ ALTER TABLE ONLY public.featured_items ALTER COLUMN id SET DEFAULT nextval('publ
 
 
 --
--- Name: finished_oban_jobs id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.finished_oban_jobs ALTER COLUMN id SET DEFAULT nextval('public.finished_oban_jobs_id_seq'::regclass);
-
-
---
--- Name: free_form_json_storage id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.free_form_json_storage ALTER COLUMN id SET DEFAULT nextval('public.free_form_json_storage_id_seq'::regclass);
-
-
---
--- Name: geoip_data id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.geoip_data ALTER COLUMN id SET DEFAULT nextval('public.geoip_data_id_seq'::regclass);
-
-
---
 -- Name: github_organizations id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.github_organizations ALTER COLUMN id SET DEFAULT nextval('public.github_organizations_id_seq'::regclass);
-
-
---
--- Name: gpt_router id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.gpt_router ALTER COLUMN id SET DEFAULT nextval('public.gpt_router_id_seq'::regclass);
 
 
 --
@@ -5480,6 +6511,27 @@ ALTER TABLE ONLY public.infrastructures ALTER COLUMN id SET DEFAULT nextval('pub
 
 
 --
+-- Name: insight_categories id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.insight_categories ALTER COLUMN id SET DEFAULT nextval('public.insight_categories_id_seq'::regclass);
+
+
+--
+-- Name: insight_category_mapping id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.insight_category_mapping ALTER COLUMN id SET DEFAULT nextval('public.insight_category_mapping_id_seq'::regclass);
+
+
+--
+-- Name: invoice_archives id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.invoice_archives ALTER COLUMN id SET DEFAULT nextval('public.invoice_archives_id_seq'::regclass);
+
+
+--
 -- Name: latest_coinmarketcap_data id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5508,10 +6560,24 @@ ALTER TABLE ONLY public.list_items ALTER COLUMN id SET DEFAULT nextval('public.l
 
 
 --
+-- Name: major_topics id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.major_topics ALTER COLUMN id SET DEFAULT nextval('public.major_topics_id_seq'::regclass);
+
+
+--
 -- Name: market_segments id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.market_segments ALTER COLUMN id SET DEFAULT nextval('public.market_segments_id_seq'::regclass);
+
+
+--
+-- Name: mcp_tool_invocations id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_tool_invocations ALTER COLUMN id SET DEFAULT nextval('public.mcp_tool_invocations_id_seq'::regclass);
 
 
 --
@@ -5529,10 +6595,31 @@ ALTER TABLE ONLY public.menus ALTER COLUMN id SET DEFAULT nextval('public.menus_
 
 
 --
+-- Name: metric_categories id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_categories ALTER COLUMN id SET DEFAULT nextval('public.metric_categories_id_seq'::regclass);
+
+
+--
+-- Name: metric_category_mappings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_category_mappings ALTER COLUMN id SET DEFAULT nextval('public.metric_category_mappings_id_seq'::regclass);
+
+
+--
 -- Name: metric_display_order id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.metric_display_order ALTER COLUMN id SET DEFAULT nextval('public.metric_display_order_id_seq'::regclass);
+
+
+--
+-- Name: metric_groups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_groups ALTER COLUMN id SET DEFAULT nextval('public.metric_groups_id_seq'::regclass);
 
 
 --
@@ -5564,6 +6651,41 @@ ALTER TABLE ONLY public.metric_registry_sync_runs ALTER COLUMN id SET DEFAULT ne
 
 
 --
+-- Name: metric_tag_mappings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_tag_mappings ALTER COLUMN id SET DEFAULT nextval('public.metric_tag_mappings_id_seq'::regclass);
+
+
+--
+-- Name: metric_tags id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_tags ALTER COLUMN id SET DEFAULT nextval('public.metric_tags_id_seq'::regclass);
+
+
+--
+-- Name: metric_ui_metadata id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_ui_metadata ALTER COLUMN id SET DEFAULT nextval('public.metric_ui_metadata_id_seq'::regclass);
+
+
+--
+-- Name: metric_version_aliases id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_version_aliases ALTER COLUMN id SET DEFAULT nextval('public.metric_version_aliases_id_seq'::regclass);
+
+
+--
+-- Name: metric_version_plan_access id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_version_plan_access ALTER COLUMN id SET DEFAULT nextval('public.metric_version_plan_access_id_seq'::regclass);
+
+
+--
 -- Name: metrics id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5585,6 +6707,20 @@ ALTER TABLE ONLY public.newsletter_tokens ALTER COLUMN id SET DEFAULT nextval('p
 
 
 --
+-- Name: node_memory_stats id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.node_memory_stats ALTER COLUMN id SET DEFAULT nextval('public.node_memory_stats_id_seq'::regclass);
+
+
+--
+-- Name: non_crypto_assets id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.non_crypto_assets ALTER COLUMN id SET DEFAULT nextval('public.non_crypto_assets_id_seq'::regclass);
+
+
+--
 -- Name: notification_templates id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5596,6 +6732,13 @@ ALTER TABLE ONLY public.notification_templates ALTER COLUMN id SET DEFAULT nextv
 --
 
 ALTER TABLE ONLY public.notifications ALTER COLUMN id SET DEFAULT nextval('public.notifications_id_seq'::regclass);
+
+
+--
+-- Name: oauth_clients_scopes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_clients_scopes ALTER COLUMN id SET DEFAULT nextval('public.clients_scopes_id_seq'::regclass);
 
 
 --
@@ -5641,17 +6784,17 @@ ALTER TABLE ONLY public.posts ALTER COLUMN id SET DEFAULT nextval('public.posts_
 
 
 --
+-- Name: posts_embeddings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts_embeddings ALTER COLUMN id SET DEFAULT nextval('public.posts_embeddings_id_seq'::regclass);
+
+
+--
 -- Name: posts_metrics id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.posts_metrics ALTER COLUMN id SET DEFAULT nextval('public.posts_metrics_id_seq'::regclass);
-
-
---
--- Name: posts_projects id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.posts_projects ALTER COLUMN id SET DEFAULT nextval('public.posts_projects_id_seq'::regclass);
 
 
 --
@@ -5666,13 +6809,6 @@ ALTER TABLE ONLY public.posts_tags ALTER COLUMN id SET DEFAULT nextval('public.p
 --
 
 ALTER TABLE ONLY public.presigned_s3_urls ALTER COLUMN id SET DEFAULT nextval('public.presigned_s3_urls_id_seq'::regclass);
-
-
---
--- Name: price_migration_tmp id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.price_migration_tmp ALTER COLUMN id SET DEFAULT nextval('public.price_migration_tmp_id_seq'::regclass);
 
 
 --
@@ -5739,31 +6875,10 @@ ALTER TABLE ONLY public.project_social_volume_query ALTER COLUMN id SET DEFAULT 
 
 
 --
--- Name: project_transparency_statuses id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_transparency_statuses ALTER COLUMN id SET DEFAULT nextval('public.project_transparency_statuses_id_seq'::regclass);
-
-
---
--- Name: promo_coupons id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.promo_coupons ALTER COLUMN id SET DEFAULT nextval('public.promo_coupons_id_seq'::regclass);
-
-
---
 -- Name: promo_trials id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.promo_trials ALTER COLUMN id SET DEFAULT nextval('public.promo_trials_id_seq'::regclass);
-
-
---
--- Name: pumpkins id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pumpkins ALTER COLUMN id SET DEFAULT nextval('public.pumpkins_id_seq'::regclass);
 
 
 --
@@ -5802,6 +6917,20 @@ ALTER TABLE ONLY public.san_burn_credit_transactions ALTER COLUMN id SET DEFAULT
 
 
 --
+-- Name: sanbase_notifications id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications ALTER COLUMN id SET DEFAULT nextval('public.sanbase_notifications_id_seq'::regclass);
+
+
+--
+-- Name: sanbase_notifications_read_status id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications_read_status ALTER COLUMN id SET DEFAULT nextval('public.sanbase_notifications_read_status_id_seq'::regclass);
+
+
+--
 -- Name: sanr_emails id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5823,10 +6952,10 @@ ALTER TABLE ONLY public.scheduled_deprecation_notifications ALTER COLUMN id SET 
 
 
 --
--- Name: seen_timeline_events id; Type: DEFAULT; Schema: public; Owner: -
+-- Name: ses_email_events id; Type: DEFAULT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.seen_timeline_events ALTER COLUMN id SET DEFAULT nextval('public.seen_timeline_events_id_seq'::regclass);
+ALTER TABLE ONLY public.ses_email_events ALTER COLUMN id SET DEFAULT nextval('public.ses_email_events_id_seq'::regclass);
 
 
 --
@@ -5851,13 +6980,6 @@ ALTER TABLE ONLY public.short_urls ALTER COLUMN id SET DEFAULT nextval('public.s
 
 
 --
--- Name: sign_up_trials id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.sign_up_trials ALTER COLUMN id SET DEFAULT nextval('public.sign_up_trials_id_seq'::regclass);
-
-
---
 -- Name: signals_historical_activity id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5869,6 +6991,55 @@ ALTER TABLE ONLY public.signals_historical_activity ALTER COLUMN id SET DEFAULT 
 --
 
 ALTER TABLE ONLY public.source_slug_mappings ALTER COLUMN id SET DEFAULT nextval('public.source_slug_mappings_id_seq'::regclass);
+
+
+--
+-- Name: stripe_credit_balance_transactions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_balance_transactions ALTER COLUMN id SET DEFAULT nextval('public.stripe_credit_balance_transactions_id_seq'::regclass);
+
+
+--
+-- Name: stripe_credit_invoices id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_invoices ALTER COLUMN id SET DEFAULT nextval('public.stripe_credit_invoices_id_seq'::regclass);
+
+
+--
+-- Name: stripe_credit_sync_runs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_sync_runs ALTER COLUMN id SET DEFAULT nextval('public.stripe_credit_sync_runs_id_seq'::regclass);
+
+
+--
+-- Name: stripe_invoice_lines id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_lines ALTER COLUMN id SET DEFAULT nextval('public.stripe_invoice_lines_id_seq'::regclass);
+
+
+--
+-- Name: stripe_invoice_sync_runs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_sync_runs ALTER COLUMN id SET DEFAULT nextval('public.stripe_invoice_sync_runs_id_seq'::regclass);
+
+
+--
+-- Name: stripe_invoices id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoices ALTER COLUMN id SET DEFAULT nextval('public.stripe_invoices_id_seq'::regclass);
+
+
+--
+-- Name: subscription_items id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.subscription_items ALTER COLUMN id SET DEFAULT nextval('public.subscription_items_id_seq'::regclass);
 
 
 --
@@ -5900,24 +7071,17 @@ ALTER TABLE ONLY public.tags ALTER COLUMN id SET DEFAULT nextval('public.tags_id
 
 
 --
--- Name: thread_ai_context id; Type: DEFAULT; Schema: public; Owner: -
+-- Name: telegram_bot_messages id; Type: DEFAULT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.thread_ai_context ALTER COLUMN id SET DEFAULT nextval('public.thread_ai_context_id_seq'::regclass);
-
-
---
--- Name: timeline_event_comments_mapping id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_event_comments_mapping ALTER COLUMN id SET DEFAULT nextval('public.timeline_event_comments_mapping_id_seq'::regclass);
+ALTER TABLE ONLY public.telegram_bot_messages ALTER COLUMN id SET DEFAULT nextval('public.telegram_bot_messages_id_seq'::regclass);
 
 
 --
--- Name: timeline_events id; Type: DEFAULT; Schema: public; Owner: -
+-- Name: topic_batches id; Type: DEFAULT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.timeline_events ALTER COLUMN id SET DEFAULT nextval('public.timeline_events_id_seq'::regclass);
+ALTER TABLE ONLY public.topic_batches ALTER COLUMN id SET DEFAULT nextval('public.topic_batches_id_seq'::regclass);
 
 
 --
@@ -5984,6 +7148,13 @@ ALTER TABLE ONLY public.user_lists ALTER COLUMN id SET DEFAULT nextval('public.u
 
 
 --
+-- Name: user_onboardings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_onboardings ALTER COLUMN id SET DEFAULT nextval('public.user_onboardings_id_seq'::regclass);
+
+
+--
 -- Name: user_promo_codes id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -6040,41 +7211,6 @@ ALTER TABLE ONLY public.votes ALTER COLUMN id SET DEFAULT nextval('public.votes_
 
 
 --
--- Name: wallet_hunters_bounties id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_bounties ALTER COLUMN id SET DEFAULT nextval('public.wallet_hunters_bounties_id_seq'::regclass);
-
-
---
--- Name: wallet_hunters_proposals id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals ALTER COLUMN id SET DEFAULT nextval('public.wallet_hunters_proposals_id_seq'::regclass);
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals_comments_mapping ALTER COLUMN id SET DEFAULT nextval('public.wallet_hunters_proposals_comments_mapping_id_seq'::regclass);
-
-
---
--- Name: wallet_hunters_relays_quota id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_relays_quota ALTER COLUMN id SET DEFAULT nextval('public.wallet_hunters_relays_quota_id_seq'::regclass);
-
-
---
--- Name: wallet_hunters_votes id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_votes ALTER COLUMN id SET DEFAULT nextval('public.wallet_hunters_votes_id_seq'::regclass);
-
-
---
 -- Name: watchlist_comments_mapping id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -6093,6 +7229,22 @@ ALTER TABLE ONLY public.webinar_registrations ALTER COLUMN id SET DEFAULT nextva
 --
 
 ALTER TABLE ONLY public.webinars ALTER COLUMN id SET DEFAULT nextval('public.webinars_id_seq'::regclass);
+
+
+--
+-- Name: academy_article_chunks academy_article_chunks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.academy_article_chunks
+    ADD CONSTRAINT academy_article_chunks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: academy_articles academy_articles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.academy_articles
+    ADD CONSTRAINT academy_articles_pkey PRIMARY KEY (id);
 
 
 --
@@ -6125,6 +7277,14 @@ ALTER TABLE ONLY public.ai_context
 
 ALTER TABLE ONLY public.ai_gen_code
     ADD CONSTRAINT ai_gen_code_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ai_review_issues ai_review_issues_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_review_issues
+    ADD CONSTRAINT ai_review_issues_pkey PRIMARY KEY (id);
 
 
 --
@@ -6200,6 +7360,62 @@ ALTER TABLE ONLY public.blockchain_addresses
 
 
 --
+-- Name: bundle_package_snapshots bundle_package_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_package_snapshots
+    ADD CONSTRAINT bundle_package_snapshots_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bundle_prices bundle_prices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_prices
+    ADD CONSTRAINT bundle_prices_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: business_client_log_entries business_client_log_entries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_log_entries
+    ADD CONSTRAINT business_client_log_entries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: business_client_overrides business_client_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_overrides
+    ADD CONSTRAINT business_client_overrides_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: business_client_settings business_client_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_settings
+    ADD CONSTRAINT business_client_settings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: business_client_snapshots business_client_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_snapshots
+    ADD CONSTRAINT business_client_snapshots_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: business_metrics_snapshots business_metrics_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_metrics_snapshots
+    ADD CONSTRAINT business_metrics_snapshots_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: chart_configuration_comments_mapping chart_configuration_comments_mapping_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6240,11 +7456,19 @@ ALTER TABLE ONLY public.clickhouse_query_executions
 
 
 --
--- Name: comment_notifications comment_notifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: oauth_clients clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.comment_notifications
-    ADD CONSTRAINT comment_notifications_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.oauth_clients
+    ADD CONSTRAINT clients_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: oauth_clients_scopes clients_scopes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_clients_scopes
+    ADD CONSTRAINT clients_scopes_pkey PRIMARY KEY (id);
 
 
 --
@@ -6304,19 +7528,27 @@ ALTER TABLE ONLY public.dashboards_cache
 
 
 --
--- Name: dashboards_history dashboards_history_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboards_history
-    ADD CONSTRAINT dashboards_history_pkey PRIMARY KEY (id);
-
-
---
 -- Name: dashboards dashboards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.dashboards
     ADD CONSTRAINT dashboards_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: deep_research_sessions deep_research_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.deep_research_sessions
+    ADD CONSTRAINT deep_research_sessions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: deep_research_turns deep_research_turns_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.deep_research_turns
+    ADD CONSTRAINT deep_research_turns_pkey PRIMARY KEY (id);
 
 
 --
@@ -6328,19 +7560,27 @@ ALTER TABLE ONLY public.classified_tweets
 
 
 --
--- Name: discord_dashboards discord_dashboards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.discord_dashboards
-    ADD CONSTRAINT discord_dashboards_pkey PRIMARY KEY (id);
-
-
---
 -- Name: ecosystems ecosystems_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.ecosystems
     ADD CONSTRAINT ecosystems_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: email_exclusion_list email_exclusion_list_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_exclusion_list
+    ADD CONSTRAINT email_exclusion_list_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: email_list_consents email_list_consents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_list_consents
+    ADD CONSTRAINT email_list_consents_pkey PRIMARY KEY (id);
 
 
 --
@@ -6352,11 +7592,11 @@ ALTER TABLE ONLY public.eth_accounts
 
 
 --
--- Name: eth_coin_circulation eth_coin_circulation_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: eth_login_challenges eth_login_challenges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.eth_coin_circulation
-    ADD CONSTRAINT eth_coin_circulation_pkey PRIMARY KEY ("timestamp", contract_address);
+ALTER TABLE ONLY public.eth_login_challenges
+    ADD CONSTRAINT eth_login_challenges_pkey PRIMARY KEY (id);
 
 
 --
@@ -6376,6 +7616,30 @@ ALTER TABLE ONLY public.exchange_market_pair_mappings
 
 
 --
+-- Name: faq_entries faq_entries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries
+    ADD CONSTRAINT faq_entries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: faq_entries_tags faq_entries_tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries_tags
+    ADD CONSTRAINT faq_entries_tags_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: feature_toggles feature_toggles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.feature_toggles
+    ADD CONSTRAINT feature_toggles_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: featured_items featured_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6384,43 +7648,11 @@ ALTER TABLE ONLY public.featured_items
 
 
 --
--- Name: finished_oban_jobs finished_oban_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.finished_oban_jobs
-    ADD CONSTRAINT finished_oban_jobs_pkey PRIMARY KEY (id);
-
-
---
--- Name: free_form_json_storage free_form_json_storage_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.free_form_json_storage
-    ADD CONSTRAINT free_form_json_storage_pkey PRIMARY KEY (id);
-
-
---
--- Name: geoip_data geoip_data_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.geoip_data
-    ADD CONSTRAINT geoip_data_pkey PRIMARY KEY (id);
-
-
---
 -- Name: github_organizations github_organizations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.github_organizations
     ADD CONSTRAINT github_organizations_pkey PRIMARY KEY (id);
-
-
---
--- Name: gpt_router gpt_router_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.gpt_router
-    ADD CONSTRAINT gpt_router_pkey PRIMARY KEY (id);
 
 
 --
@@ -6464,6 +7696,30 @@ ALTER TABLE ONLY public.infrastructures
 
 
 --
+-- Name: insight_categories insight_categories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.insight_categories
+    ADD CONSTRAINT insight_categories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: insight_category_mapping insight_category_mapping_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.insight_category_mapping
+    ADD CONSTRAINT insight_category_mapping_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: invoice_archives invoice_archives_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.invoice_archives
+    ADD CONSTRAINT invoice_archives_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: latest_coinmarketcap_data latest_coinmarketcap_data_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6496,11 +7752,27 @@ ALTER TABLE ONLY public.list_items
 
 
 --
+-- Name: major_topics major_topics_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.major_topics
+    ADD CONSTRAINT major_topics_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: market_segments market_segments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.market_segments
     ADD CONSTRAINT market_segments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: mcp_tool_invocations mcp_tool_invocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_tool_invocations
+    ADD CONSTRAINT mcp_tool_invocations_pkey PRIMARY KEY (id);
 
 
 --
@@ -6520,11 +7792,35 @@ ALTER TABLE ONLY public.menus
 
 
 --
+-- Name: metric_categories metric_categories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_categories
+    ADD CONSTRAINT metric_categories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metric_category_mappings metric_category_mappings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_category_mappings
+    ADD CONSTRAINT metric_category_mappings_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: metric_display_order metric_display_order_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.metric_display_order
     ADD CONSTRAINT metric_display_order_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metric_groups metric_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_groups
+    ADD CONSTRAINT metric_groups_pkey PRIMARY KEY (id);
 
 
 --
@@ -6560,6 +7856,46 @@ ALTER TABLE ONLY public.metric_registry_sync_runs
 
 
 --
+-- Name: metric_tag_mappings metric_tag_mappings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_tag_mappings
+    ADD CONSTRAINT metric_tag_mappings_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metric_tags metric_tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_tags
+    ADD CONSTRAINT metric_tags_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metric_ui_metadata metric_ui_metadata_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_ui_metadata
+    ADD CONSTRAINT metric_ui_metadata_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metric_version_aliases metric_version_aliases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_version_aliases
+    ADD CONSTRAINT metric_version_aliases_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metric_version_plan_access metric_version_plan_access_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_version_plan_access
+    ADD CONSTRAINT metric_version_plan_access_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: metrics metrics_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6581,6 +7917,38 @@ ALTER TABLE ONLY public.monitored_twitter_handles
 
 ALTER TABLE ONLY public.newsletter_tokens
     ADD CONSTRAINT newsletter_tokens_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: node_memory_stats node_memory_stats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.node_memory_stats
+    ADD CONSTRAINT node_memory_stats_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: non_crypto_assets non_crypto_assets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.non_crypto_assets
+    ADD CONSTRAINT non_crypto_assets_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: oban_jobs non_negative_priority; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.oban_jobs
+    ADD CONSTRAINT non_negative_priority CHECK ((priority >= 0)) NOT VALID;
+
+
+--
+-- Name: notification_muted_users notification_muted_users_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.notification_muted_users
+    ADD CONSTRAINT notification_muted_users_pkey PRIMARY KEY (user_id, muted_user_id);
 
 
 --
@@ -6648,6 +8016,14 @@ ALTER TABLE ONLY public.post_images
 
 
 --
+-- Name: posts_embeddings posts_embeddings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts_embeddings
+    ADD CONSTRAINT posts_embeddings_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: posts_metrics posts_metrics_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6664,14 +8040,6 @@ ALTER TABLE ONLY public.posts
 
 
 --
--- Name: posts_projects posts_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.posts_projects
-    ADD CONSTRAINT posts_projects_pkey PRIMARY KEY (id);
-
-
---
 -- Name: posts_tags posts_tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6685,14 +8053,6 @@ ALTER TABLE ONLY public.posts_tags
 
 ALTER TABLE ONLY public.presigned_s3_urls
     ADD CONSTRAINT presigned_s3_urls_pkey PRIMARY KEY (id);
-
-
---
--- Name: price_migration_tmp price_migration_tmp_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.price_migration_tmp
-    ADD CONSTRAINT price_migration_tmp_pkey PRIMARY KEY (id);
 
 
 --
@@ -6768,35 +8128,11 @@ ALTER TABLE ONLY public.project_social_volume_query
 
 
 --
--- Name: project_transparency_statuses project_transparency_statuses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_transparency_statuses
-    ADD CONSTRAINT project_transparency_statuses_pkey PRIMARY KEY (id);
-
-
---
--- Name: promo_coupons promo_coupons_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.promo_coupons
-    ADD CONSTRAINT promo_coupons_pkey PRIMARY KEY (id);
-
-
---
 -- Name: promo_trials promo_trials_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.promo_trials
     ADD CONSTRAINT promo_trials_pkey PRIMARY KEY (id);
-
-
---
--- Name: pumpkins pumpkins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pumpkins
-    ADD CONSTRAINT pumpkins_pkey PRIMARY KEY (id);
 
 
 --
@@ -6816,27 +8152,11 @@ ALTER TABLE ONLY public.queries
 
 
 --
--- Name: questionnaire_answers questionnaire_answers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: question_answer_logs question_answer_logs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.questionnaire_answers
-    ADD CONSTRAINT questionnaire_answers_pkey PRIMARY KEY (uuid);
-
-
---
--- Name: questionnaire_questions questionnaire_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.questionnaire_questions
-    ADD CONSTRAINT questionnaire_questions_pkey PRIMARY KEY (uuid);
-
-
---
--- Name: questionnaires questionnaires_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.questionnaires
-    ADD CONSTRAINT questionnaires_pkey PRIMARY KEY (uuid);
+ALTER TABLE ONLY public.question_answer_logs
+    ADD CONSTRAINT question_answer_logs_pkey PRIMARY KEY (id);
 
 
 --
@@ -6861,6 +8181,22 @@ ALTER TABLE ONLY public.roles
 
 ALTER TABLE ONLY public.san_burn_credit_transactions
     ADD CONSTRAINT san_burn_credit_transactions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sanbase_notifications sanbase_notifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications
+    ADD CONSTRAINT sanbase_notifications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sanbase_notifications_read_status sanbase_notifications_read_status_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications_read_status
+    ADD CONSTRAINT sanbase_notifications_read_status_pkey PRIMARY KEY (id);
 
 
 --
@@ -6896,11 +8232,19 @@ ALTER TABLE ONLY public.schema_migrations
 
 
 --
--- Name: seen_timeline_events seen_timeline_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: oauth_scopes scopes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.seen_timeline_events
-    ADD CONSTRAINT seen_timeline_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.oauth_scopes
+    ADD CONSTRAINT scopes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ses_email_events ses_email_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ses_email_events
+    ADD CONSTRAINT ses_email_events_pkey PRIMARY KEY (id);
 
 
 --
@@ -6928,14 +8272,6 @@ ALTER TABLE ONLY public.short_urls
 
 
 --
--- Name: sign_up_trials sign_up_trials_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.sign_up_trials
-    ADD CONSTRAINT sign_up_trials_pkey PRIMARY KEY (id);
-
-
---
 -- Name: signals_historical_activity signals_historical_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6952,11 +8288,67 @@ ALTER TABLE ONLY public.source_slug_mappings
 
 
 --
+-- Name: stripe_credit_balance_transactions stripe_credit_balance_transactions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_balance_transactions
+    ADD CONSTRAINT stripe_credit_balance_transactions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stripe_credit_invoices stripe_credit_invoices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_invoices
+    ADD CONSTRAINT stripe_credit_invoices_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stripe_credit_sync_runs stripe_credit_sync_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_sync_runs
+    ADD CONSTRAINT stripe_credit_sync_runs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: stripe_events stripe_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.stripe_events
     ADD CONSTRAINT stripe_events_pkey PRIMARY KEY (event_id);
+
+
+--
+-- Name: stripe_invoice_lines stripe_invoice_lines_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_lines
+    ADD CONSTRAINT stripe_invoice_lines_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stripe_invoice_sync_runs stripe_invoice_sync_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_sync_runs
+    ADD CONSTRAINT stripe_invoice_sync_runs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stripe_invoices stripe_invoices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoices
+    ADD CONSTRAINT stripe_invoices_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: subscription_items subscription_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.subscription_items
+    ADD CONSTRAINT subscription_items_pkey PRIMARY KEY (id);
 
 
 --
@@ -6992,6 +8384,14 @@ ALTER TABLE ONLY public.tags
 
 
 --
+-- Name: telegram_bot_messages telegram_bot_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telegram_bot_messages
+    ADD CONSTRAINT telegram_bot_messages_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: telegram_user_tokens telegram_user_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7000,27 +8400,19 @@ ALTER TABLE ONLY public.telegram_user_tokens
 
 
 --
--- Name: thread_ai_context thread_ai_context_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: oauth_tokens tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.thread_ai_context
-    ADD CONSTRAINT thread_ai_context_pkey PRIMARY KEY (id);
-
-
---
--- Name: timeline_event_comments_mapping timeline_event_comments_mapping_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_event_comments_mapping
-    ADD CONSTRAINT timeline_event_comments_mapping_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.oauth_tokens
+    ADD CONSTRAINT tokens_pkey PRIMARY KEY (id);
 
 
 --
--- Name: timeline_events timeline_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: topic_batches topic_batches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.timeline_events
-    ADD CONSTRAINT timeline_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.topic_batches
+    ADD CONSTRAINT topic_batches_pkey PRIMARY KEY (id);
 
 
 --
@@ -7104,6 +8496,14 @@ ALTER TABLE ONLY public.user_lists
 
 
 --
+-- Name: user_onboardings user_onboardings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_onboardings
+    ADD CONSTRAINT user_onboardings_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: user_promo_codes user_promo_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7176,46 +8576,6 @@ ALTER TABLE ONLY public.votes
 
 
 --
--- Name: wallet_hunters_bounties wallet_hunters_bounties_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_bounties
-    ADD CONSTRAINT wallet_hunters_bounties_pkey PRIMARY KEY (id);
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping wallet_hunters_proposals_comments_mapping_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals_comments_mapping
-    ADD CONSTRAINT wallet_hunters_proposals_comments_mapping_pkey PRIMARY KEY (id);
-
-
---
--- Name: wallet_hunters_proposals wallet_hunters_proposals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals
-    ADD CONSTRAINT wallet_hunters_proposals_pkey PRIMARY KEY (id);
-
-
---
--- Name: wallet_hunters_relays_quota wallet_hunters_relays_quota_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_relays_quota
-    ADD CONSTRAINT wallet_hunters_relays_quota_pkey PRIMARY KEY (id);
-
-
---
--- Name: wallet_hunters_votes wallet_hunters_votes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_votes
-    ADD CONSTRAINT wallet_hunters_votes_pkey PRIMARY KEY (id);
-
-
---
 -- Name: watchlist_comments_mapping watchlist_comments_mapping_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7248,6 +8608,41 @@ ALTER TABLE ONLY public.webinars
 
 
 --
+-- Name: academy_article_chunks_article_id_chunk_index_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX academy_article_chunks_article_id_chunk_index_index ON public.academy_article_chunks USING btree (article_id, chunk_index);
+
+
+--
+-- Name: academy_article_chunks_article_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX academy_article_chunks_article_id_index ON public.academy_article_chunks USING btree (article_id);
+
+
+--
+-- Name: academy_article_chunks_embedding_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX academy_article_chunks_embedding_index ON public.academy_article_chunks USING hnsw (embedding public.vector_cosine_ops) WHERE (is_stale = false);
+
+
+--
+-- Name: academy_articles_academy_url_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX academy_articles_academy_url_index ON public.academy_articles USING btree (academy_url);
+
+
+--
+-- Name: academy_articles_github_path_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX academy_articles_github_path_index ON public.academy_articles USING btree (github_path);
+
+
+--
 -- Name: access_attempts_type_ip_address_inserted_at_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7259,6 +8654,48 @@ CREATE INDEX access_attempts_type_ip_address_inserted_at_index ON public.access_
 --
 
 CREATE INDEX access_attempts_type_user_id_inserted_at_index ON public.access_attempts USING btree (type, user_id, inserted_at);
+
+
+--
+-- Name: ai_context_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ai_context_inserted_at_index ON public.ai_context USING btree (inserted_at);
+
+
+--
+-- Name: ai_context_status_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ai_context_status_index ON public.ai_context USING btree (status) WHERE ((status)::text <> 'ok'::text);
+
+
+--
+-- Name: ai_review_issue_turns_ai_context_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ai_review_issue_turns_ai_context_id_index ON public.ai_review_issue_turns USING btree (ai_context_id);
+
+
+--
+-- Name: ai_review_issue_turns_issue_id_ai_context_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX ai_review_issue_turns_issue_id_ai_context_id_index ON public.ai_review_issue_turns USING btree (issue_id, ai_context_id);
+
+
+--
+-- Name: ai_review_issues_signature_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX ai_review_issues_signature_index ON public.ai_review_issues USING btree (signature);
+
+
+--
+-- Name: ai_review_issues_updated_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ai_review_issues_updated_at_index ON public.ai_review_issues USING btree (updated_at);
 
 
 --
@@ -7353,6 +8790,69 @@ CREATE UNIQUE INDEX blockchain_addresses_address_infrastructure_id_index ON publ
 
 
 --
+-- Name: bundle_package_snapshots_version_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX bundle_package_snapshots_version_index ON public.bundle_package_snapshots USING btree (version);
+
+
+--
+-- Name: bundle_prices_sku_interval_is_active_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX bundle_prices_sku_interval_is_active_index ON public.bundle_prices USING btree (sku, "interval", is_active) WHERE is_active;
+
+
+--
+-- Name: bundle_prices_stripe_price_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX bundle_prices_stripe_price_id_index ON public.bundle_prices USING btree (stripe_price_id);
+
+
+--
+-- Name: business_client_log_entries_resolved_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX business_client_log_entries_resolved_at_index ON public.business_client_log_entries USING btree (resolved_at);
+
+
+--
+-- Name: business_client_log_entries_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX business_client_log_entries_user_id_index ON public.business_client_log_entries USING btree (user_id);
+
+
+--
+-- Name: business_client_overrides_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX business_client_overrides_user_id_index ON public.business_client_overrides USING btree (user_id);
+
+
+--
+-- Name: business_client_settings_key_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX business_client_settings_key_index ON public.business_client_settings USING btree (key);
+
+
+--
+-- Name: business_client_snapshots_month_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX business_client_snapshots_month_user_id_index ON public.business_client_snapshots USING btree (month, user_id);
+
+
+--
+-- Name: business_metrics_snapshots_month_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX business_metrics_snapshots_month_index ON public.business_metrics_snapshots USING btree (month);
+
+
+--
 -- Name: chart_configuration_comments_mapping_chart_configuration_id_ind; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7444,10 +8944,31 @@ CREATE INDEX chats_user_id_updated_at_index ON public.chats USING btree (user_id
 
 
 --
+-- Name: classified_tweets_base_asset_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX classified_tweets_base_asset_index ON public.classified_tweets USING btree (base_asset);
+
+
+--
 -- Name: classified_tweets_experts_is_prediction_index; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX classified_tweets_experts_is_prediction_index ON public.classified_tweets USING btree (experts_is_prediction);
+
+
+--
+-- Name: classified_tweets_prediction_direction_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX classified_tweets_prediction_direction_index ON public.classified_tweets USING btree (prediction_direction);
+
+
+--
+-- Name: classified_tweets_quote_asset_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX classified_tweets_quote_asset_index ON public.classified_tweets USING btree (quote_asset);
 
 
 --
@@ -7521,17 +9042,17 @@ CREATE UNIQUE INDEX dashboards_cache_dashboard_id_parameters_override_hash_index
 
 
 --
--- Name: dashboards_history_dashboard_id_index; Type: INDEX; Schema: public; Owner: -
+-- Name: deep_research_sessions_user_id_updated_at_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX dashboards_history_dashboard_id_index ON public.dashboards_history USING btree (dashboard_id);
+CREATE INDEX deep_research_sessions_user_id_updated_at_index ON public.deep_research_sessions USING btree (user_id, updated_at);
 
 
 --
--- Name: dashboards_history_hash_index; Type: INDEX; Schema: public; Owner: -
+-- Name: deep_research_turns_session_id_position_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX dashboards_history_hash_index ON public.dashboards_history USING btree (hash);
+CREATE UNIQUE INDEX deep_research_turns_session_id_position_index ON public.deep_research_turns USING btree (session_id, "position");
 
 
 --
@@ -7556,20 +9077,6 @@ CREATE UNIQUE INDEX disagreement_tweets_tweet_id_index ON public.classified_twee
 
 
 --
--- Name: discord_dashboards_dashboard_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX discord_dashboards_dashboard_id_index ON public.discord_dashboards USING btree (dashboard_id);
-
-
---
--- Name: discord_dashboards_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX discord_dashboards_user_id_index ON public.discord_dashboards USING btree (user_id);
-
-
---
 -- Name: document_tokens_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7581,6 +9088,20 @@ CREATE INDEX document_tokens_index ON public.posts USING gin (document_tokens);
 --
 
 CREATE UNIQUE INDEX ecosystems_ecosystem_index ON public.ecosystems USING btree (ecosystem);
+
+
+--
+-- Name: email_exclusion_list_email_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX email_exclusion_list_email_index ON public.email_exclusion_list USING btree (email);
+
+
+--
+-- Name: email_list_consents_user_id_list_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX email_list_consents_user_id_list_index ON public.email_list_consents USING btree (user_id, list);
 
 
 --
@@ -7598,6 +9119,27 @@ CREATE UNIQUE INDEX eth_accounts_address_index ON public.eth_accounts USING btre
 
 
 --
+-- Name: eth_login_challenges_address_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX eth_login_challenges_address_index ON public.eth_login_challenges USING btree (address);
+
+
+--
+-- Name: eth_login_challenges_expires_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX eth_login_challenges_expires_at_index ON public.eth_login_challenges USING btree (expires_at);
+
+
+--
+-- Name: eth_login_challenges_nonce_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX eth_login_challenges_nonce_index ON public.eth_login_challenges USING btree (nonce);
+
+
+--
 -- Name: exchange_addresses_address_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7609,6 +9151,55 @@ CREATE UNIQUE INDEX exchange_addresses_address_idx ON public.exchange_addresses 
 --
 
 CREATE UNIQUE INDEX exchange_market_pair_mappings_exchange_source_market_pair_index ON public.exchange_market_pair_mappings USING btree (exchange, source, market_pair);
+
+
+--
+-- Name: faq_entities_embedding_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX faq_entities_embedding_index ON public.faq_entries USING hnsw (embedding public.vector_cosine_ops);
+
+
+--
+-- Name: faq_entries_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX faq_entries_inserted_at_index ON public.faq_entries USING btree (inserted_at);
+
+
+--
+-- Name: faq_entries_question_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX faq_entries_question_index ON public.faq_entries USING btree (question) WHERE (is_deleted = false);
+
+
+--
+-- Name: faq_entries_status_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX faq_entries_status_index ON public.faq_entries USING btree (status);
+
+
+--
+-- Name: faq_entries_tags_faq_entry_id_tag_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX faq_entries_tags_faq_entry_id_tag_id_index ON public.faq_entries_tags USING btree (faq_entry_id, tag_id);
+
+
+--
+-- Name: faq_entries_updated_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX faq_entries_updated_at_index ON public.faq_entries USING btree (updated_at);
+
+
+--
+-- Name: feature_toggles_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX feature_toggles_name_index ON public.feature_toggles USING btree (name);
 
 
 --
@@ -7661,41 +9252,6 @@ CREATE UNIQUE INDEX featured_items_user_trigger_id_index ON public.featured_item
 
 
 --
--- Name: finished_oban_jobs_args_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX finished_oban_jobs_args_index ON public.finished_oban_jobs USING gin (args);
-
-
---
--- Name: finished_oban_jobs_inserted_at_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX finished_oban_jobs_inserted_at_index ON public.finished_oban_jobs USING btree (inserted_at);
-
-
---
--- Name: finished_oban_jobs_queue_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX finished_oban_jobs_queue_index ON public.finished_oban_jobs USING btree (queue);
-
-
---
--- Name: free_form_json_storage_key_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX free_form_json_storage_key_index ON public.free_form_json_storage USING btree (key);
-
-
---
--- Name: geoip_data_ip_address_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX geoip_data_ip_address_index ON public.geoip_data USING btree (ip_address);
-
-
---
 -- Name: github_organizations_project_id_organization_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7728,6 +9284,48 @@ CREATE UNIQUE INDEX ico_currencies_uk ON public.ico_currencies USING btree (ico_
 --
 
 CREATE UNIQUE INDEX infrastructures_code_index ON public.infrastructures USING btree (code);
+
+
+--
+-- Name: insight_categories_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX insight_categories_name_index ON public.insight_categories USING btree (name);
+
+
+--
+-- Name: insight_category_mapping_category_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX insight_category_mapping_category_id_index ON public.insight_category_mapping USING btree (category_id);
+
+
+--
+-- Name: insight_category_mapping_post_id_category_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX insight_category_mapping_post_id_category_id_index ON public.insight_category_mapping USING btree (post_id, category_id);
+
+
+--
+-- Name: insight_category_mapping_post_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX insight_category_mapping_post_id_index ON public.insight_category_mapping USING btree (post_id);
+
+
+--
+-- Name: insight_category_mapping_source_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX insight_category_mapping_source_index ON public.insight_category_mapping USING btree (source);
+
+
+--
+-- Name: invoice_archives_year_month_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX invoice_archives_year_month_index ON public.invoice_archives USING btree (year, month);
 
 
 --
@@ -7766,6 +9364,20 @@ CREATE UNIQUE INDEX list_items_user_list_id_project_id_index ON public.list_item
 
 
 --
+-- Name: major_topics_batch_id_ch_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX major_topics_batch_id_ch_id_index ON public.major_topics USING btree (batch_id, ch_id);
+
+
+--
+-- Name: major_topics_batch_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX major_topics_batch_id_index ON public.major_topics USING btree (batch_id);
+
+
+--
 -- Name: market_segments_name_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7773,10 +9385,129 @@ CREATE UNIQUE INDEX market_segments_name_index ON public.market_segments USING b
 
 
 --
+-- Name: mcp_tool_invocations_client_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_client_index ON public.mcp_tool_invocations USING btree (client);
+
+
+--
+-- Name: mcp_tool_invocations_client_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_client_inserted_at_index ON public.mcp_tool_invocations USING btree (client, inserted_at);
+
+
+--
+-- Name: mcp_tool_invocations_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_inserted_at_index ON public.mcp_tool_invocations USING btree (inserted_at);
+
+
+--
+-- Name: mcp_tool_invocations_kind_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_kind_inserted_at_index ON public.mcp_tool_invocations USING btree (kind, inserted_at);
+
+
+--
+-- Name: mcp_tool_invocations_metrics_gin; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_metrics_gin ON public.mcp_tool_invocations USING gin (metrics);
+
+
+--
+-- Name: mcp_tool_invocations_plan_name_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_plan_name_inserted_at_index ON public.mcp_tool_invocations USING btree (plan_name, inserted_at);
+
+
+--
+-- Name: mcp_tool_invocations_product_code_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_product_code_inserted_at_index ON public.mcp_tool_invocations USING btree (product_code, inserted_at);
+
+
+--
+-- Name: mcp_tool_invocations_session_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_session_id_index ON public.mcp_tool_invocations USING btree (session_id);
+
+
+--
+-- Name: mcp_tool_invocations_tool_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_tool_name_index ON public.mcp_tool_invocations USING btree (tool_name);
+
+
+--
+-- Name: mcp_tool_invocations_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_user_id_index ON public.mcp_tool_invocations USING btree (user_id);
+
+
+--
+-- Name: mcp_tool_invocations_user_id_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_user_id_inserted_at_index ON public.mcp_tool_invocations USING btree (user_id, inserted_at);
+
+
+--
+-- Name: mcp_tool_invocations_user_id_tool_name_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_tool_invocations_user_id_tool_name_inserted_at_index ON public.mcp_tool_invocations USING btree (user_id, tool_name, inserted_at);
+
+
+--
 -- Name: menus_user_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX menus_user_id_index ON public.menus USING btree (user_id);
+
+
+--
+-- Name: metric_categories_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_categories_name_index ON public.metric_categories USING btree (name);
+
+
+--
+-- Name: metric_category_mappings_category_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX metric_category_mappings_category_id_index ON public.metric_category_mappings USING btree (category_id);
+
+
+--
+-- Name: metric_category_mappings_metric_registry_id_category_id_group_i; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_category_mappings_metric_registry_id_category_id_group_i ON public.metric_category_mappings USING btree (metric_registry_id, category_id, group_id) NULLS NOT DISTINCT WHERE (metric_registry_id IS NOT NULL);
+
+
+--
+-- Name: metric_category_mappings_module_metric_category_id_group_id_ind; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_category_mappings_module_metric_category_id_group_id_ind ON public.metric_category_mappings USING btree (module, metric, category_id, group_id) NULLS NOT DISTINCT WHERE ((module IS NOT NULL) AND (metric IS NOT NULL));
+
+
+--
+-- Name: metric_groups_name_category_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_groups_name_category_id_index ON public.metric_groups USING btree (name, category_id);
 
 
 --
@@ -7801,6 +9532,69 @@ CREATE UNIQUE INDEX metric_registry_sync_runs_uuid_sync_type_index ON public.met
 
 
 --
+-- Name: metric_tag_mappings_metric_registry_id_tag_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_tag_mappings_metric_registry_id_tag_id_index ON public.metric_tag_mappings USING btree (metric_registry_id, tag_id) WHERE (metric_registry_id IS NOT NULL);
+
+
+--
+-- Name: metric_tag_mappings_module_metric_tag_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_tag_mappings_module_metric_tag_id_index ON public.metric_tag_mappings USING btree (module, metric, tag_id) WHERE ((module IS NOT NULL) AND (metric IS NOT NULL));
+
+
+--
+-- Name: metric_tag_mappings_tag_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX metric_tag_mappings_tag_id_index ON public.metric_tag_mappings USING btree (tag_id);
+
+
+--
+-- Name: metric_tags_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_tags_name_index ON public.metric_tags USING btree (name);
+
+
+--
+-- Name: metric_ui_metadata_metric_args_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_ui_metadata_metric_args_index ON public.metric_ui_metadata USING btree (metric, args);
+
+
+--
+-- Name: metric_ui_metadata_ui_key_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_ui_metadata_ui_key_index ON public.metric_ui_metadata USING btree (ui_key);
+
+
+--
+-- Name: metric_version_aliases_scope_version_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_version_aliases_scope_version_name_index ON public.metric_version_aliases USING btree (scope, version_name);
+
+
+--
+-- Name: metric_version_aliases_scope_version_num_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_version_aliases_scope_version_num_index ON public.metric_version_aliases USING btree (scope, version_num);
+
+
+--
+-- Name: metric_version_plan_access_unique_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX metric_version_plan_access_unique_index ON public.metric_version_plan_access USING btree (version_alias_id, product, plan, billing_interval);
+
+
+--
 -- Name: metrics_name_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7812,6 +9606,41 @@ CREATE UNIQUE INDEX metrics_name_index ON public.metrics USING btree (name);
 --
 
 CREATE UNIQUE INDEX monitored_twitter_handles_handle_index ON public.monitored_twitter_handles USING btree (handle);
+
+
+--
+-- Name: node_memory_stats_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX node_memory_stats_inserted_at_index ON public.node_memory_stats USING btree (inserted_at);
+
+
+--
+-- Name: node_memory_stats_pod_name_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX node_memory_stats_pod_name_inserted_at_index ON public.node_memory_stats USING btree (pod_name, inserted_at);
+
+
+--
+-- Name: non_crypto_assets_asset_type_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX non_crypto_assets_asset_type_index ON public.non_crypto_assets USING btree (asset_type);
+
+
+--
+-- Name: non_crypto_assets_slug_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX non_crypto_assets_slug_index ON public.non_crypto_assets USING btree (slug);
+
+
+--
+-- Name: notification_muted_users_muted_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX notification_muted_users_muted_user_id_index ON public.notification_muted_users USING btree (muted_user_id);
 
 
 --
@@ -7857,6 +9686,41 @@ CREATE INDEX notifications_status_index ON public.notifications USING btree (sta
 
 
 --
+-- Name: oauth_clients_id_secret_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX oauth_clients_id_secret_index ON public.oauth_clients USING btree (id, secret);
+
+
+--
+-- Name: oauth_scopes_name_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX oauth_scopes_name_index ON public.oauth_scopes USING btree (name);
+
+
+--
+-- Name: oauth_tokens_client_id_refresh_token_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX oauth_tokens_client_id_refresh_token_index ON public.oauth_tokens USING btree (client_id, refresh_token);
+
+
+--
+-- Name: oauth_tokens_client_id_value_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX oauth_tokens_client_id_value_index ON public.oauth_tokens USING btree (client_id, value);
+
+
+--
+-- Name: oauth_tokens_value_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX oauth_tokens_value_index ON public.oauth_tokens USING btree (value);
+
+
+--
 -- Name: oban_jobs_args_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7871,6 +9735,20 @@ CREATE INDEX oban_jobs_meta_index ON public.oban_jobs USING gin (meta);
 
 
 --
+-- Name: oban_jobs_state_cancelled_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX oban_jobs_state_cancelled_at_index ON public.oban_jobs USING btree (state, cancelled_at);
+
+
+--
+-- Name: oban_jobs_state_discarded_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX oban_jobs_state_discarded_at_index ON public.oban_jobs USING btree (state, discarded_at);
+
+
+--
 -- Name: oban_jobs_state_queue_priority_scheduled_at_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7882,6 +9760,13 @@ CREATE INDEX oban_jobs_state_queue_priority_scheduled_at_id_index ON public.oban
 --
 
 CREATE UNIQUE INDEX one_mapping_per_source ON public.source_slug_mappings USING btree (source, project_id);
+
+
+--
+-- Name: one_mapping_per_source_non_crypto_asset; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX one_mapping_per_source_non_crypto_asset ON public.source_slug_mappings USING btree (source, non_crypto_asset_id);
 
 
 --
@@ -7920,6 +9805,20 @@ CREATE INDEX post_images_post_id_index ON public.post_images USING btree (post_i
 
 
 --
+-- Name: posts_embeddings_post_id_chunk_index_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX posts_embeddings_post_id_chunk_index_index ON public.posts_embeddings USING btree (post_id, chunk_index) WHERE (chunk_index IS NOT NULL);
+
+
+--
+-- Name: posts_embeddings_post_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX posts_embeddings_post_id_index ON public.posts_embeddings USING btree (post_id);
+
+
+--
 -- Name: posts_metrics_post_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7931,13 +9830,6 @@ CREATE INDEX posts_metrics_post_id_index ON public.posts_metrics USING btree (po
 --
 
 CREATE UNIQUE INDEX posts_metrics_post_id_metric_id_index ON public.posts_metrics USING btree (post_id, metric_id);
-
-
---
--- Name: posts_projects_post_id_project_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX posts_projects_post_id_project_id_index ON public.posts_projects USING btree (post_id, project_id);
 
 
 --
@@ -8018,13 +9910,6 @@ CREATE UNIQUE INDEX project_market_segments_project_id_market_segment_id_index O
 
 
 --
--- Name: project_project_transparency_status_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX project_project_transparency_status_id_index ON public.project USING btree (project_transparency_status_id);
-
-
---
 -- Name: project_slug_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8036,27 +9921,6 @@ CREATE UNIQUE INDEX project_slug_index ON public.project USING btree (slug);
 --
 
 CREATE UNIQUE INDEX project_social_volume_query_project_id_index ON public.project_social_volume_query USING btree (project_id);
-
-
---
--- Name: project_transparency_statuses_name_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX project_transparency_statuses_name_index ON public.project_transparency_statuses USING btree (name);
-
-
---
--- Name: promo_coupons_email_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX promo_coupons_email_index ON public.promo_coupons USING btree (email);
-
-
---
--- Name: pumpkins_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pumpkins_user_id_index ON public.pumpkins USING btree (user_id);
 
 
 --
@@ -8074,17 +9938,38 @@ CREATE INDEX queries_user_id_index ON public.queries USING btree (user_id);
 
 
 --
--- Name: questionnaire_answers_question_uuid_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX questionnaire_answers_question_uuid_user_id_index ON public.questionnaire_answers USING btree (question_uuid, user_id);
-
-
---
 -- Name: san_burn_credit_transactions_trx_hash_index; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX san_burn_credit_transactions_trx_hash_index ON public.san_burn_credit_transactions USING btree (trx_hash);
+
+
+--
+-- Name: sanbase_notifications_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sanbase_notifications_inserted_at_index ON public.sanbase_notifications USING btree (inserted_at);
+
+
+--
+-- Name: sanbase_notifications_read_status_notification_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sanbase_notifications_read_status_notification_id_index ON public.sanbase_notifications_read_status USING btree (notification_id);
+
+
+--
+-- Name: sanbase_notifications_read_status_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sanbase_notifications_read_status_user_id_index ON public.sanbase_notifications_read_status USING btree (user_id);
+
+
+--
+-- Name: sanbase_notifications_read_status_user_id_notification_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX sanbase_notifications_read_status_user_id_notification_id_index ON public.sanbase_notifications_read_status USING btree (user_id, notification_id);
 
 
 --
@@ -8116,10 +10001,38 @@ CREATE INDEX scheduled_deprecation_notifications_status_index ON public.schedule
 
 
 --
--- Name: seen_timeline_events_user_id_event_id_index; Type: INDEX; Schema: public; Owner: -
+-- Name: ses_email_events_email_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX seen_timeline_events_user_id_event_id_index ON public.seen_timeline_events USING btree (user_id, event_id);
+CREATE INDEX ses_email_events_email_index ON public.ses_email_events USING btree (email);
+
+
+--
+-- Name: ses_email_events_event_type_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ses_email_events_event_type_index ON public.ses_email_events USING btree (event_type);
+
+
+--
+-- Name: ses_email_events_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ses_email_events_inserted_at_index ON public.ses_email_events USING btree (inserted_at);
+
+
+--
+-- Name: ses_email_events_message_id_email_event_type_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX ses_email_events_message_id_email_event_type_index ON public.ses_email_events USING btree (message_id, email, event_type);
+
+
+--
+-- Name: ses_email_events_message_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ses_email_events_message_id_index ON public.ses_email_events USING btree (message_id);
 
 
 --
@@ -8144,20 +10057,6 @@ CREATE UNIQUE INDEX short_urls_short_url_index ON public.short_urls USING btree 
 
 
 --
--- Name: sign_up_trials_subscription_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX sign_up_trials_subscription_id_index ON public.sign_up_trials USING btree (subscription_id);
-
-
---
--- Name: sign_up_trials_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX sign_up_trials_user_id_index ON public.sign_up_trials USING btree (user_id);
-
-
---
 -- Name: signals_historical_activity_user_id_triggered_at_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8169,6 +10068,139 @@ CREATE INDEX signals_historical_activity_user_id_triggered_at_index ON public.si
 --
 
 CREATE INDEX signals_historical_activity_user_trigger_id_index ON public.signals_historical_activity USING btree (user_trigger_id);
+
+
+--
+-- Name: stripe_credit_balance_transactions_granted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_credit_balance_transactions_granted_at_index ON public.stripe_credit_balance_transactions USING btree (granted_at);
+
+
+--
+-- Name: stripe_credit_balance_transactions_stripe_customer_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_credit_balance_transactions_stripe_customer_id_index ON public.stripe_credit_balance_transactions USING btree (stripe_customer_id);
+
+
+--
+-- Name: stripe_credit_balance_transactions_stripe_transaction_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX stripe_credit_balance_transactions_stripe_transaction_id_index ON public.stripe_credit_balance_transactions USING btree (stripe_transaction_id);
+
+
+--
+-- Name: stripe_credit_invoices_invoiced_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_credit_invoices_invoiced_at_index ON public.stripe_credit_invoices USING btree (invoiced_at);
+
+
+--
+-- Name: stripe_credit_invoices_source_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_credit_invoices_source_index ON public.stripe_credit_invoices USING btree (source);
+
+
+--
+-- Name: stripe_credit_invoices_stripe_customer_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_credit_invoices_stripe_customer_id_index ON public.stripe_credit_invoices USING btree (stripe_customer_id);
+
+
+--
+-- Name: stripe_credit_invoices_stripe_invoice_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX stripe_credit_invoices_stripe_invoice_id_index ON public.stripe_credit_invoices USING btree (stripe_invoice_id);
+
+
+--
+-- Name: stripe_credit_sync_runs_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_credit_sync_runs_inserted_at_index ON public.stripe_credit_sync_runs USING btree (inserted_at);
+
+
+--
+-- Name: stripe_invoice_lines_invoice_id_stripe_line_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX stripe_invoice_lines_invoice_id_stripe_line_id_index ON public.stripe_invoice_lines USING btree (invoice_id, stripe_line_id);
+
+
+--
+-- Name: stripe_invoice_lines_period_start_period_end_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_invoice_lines_period_start_period_end_index ON public.stripe_invoice_lines USING btree (period_start, period_end);
+
+
+--
+-- Name: stripe_invoice_lines_plan_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_invoice_lines_plan_id_index ON public.stripe_invoice_lines USING btree (plan_id);
+
+
+--
+-- Name: stripe_invoice_sync_runs_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_invoice_sync_runs_inserted_at_index ON public.stripe_invoice_sync_runs USING btree (inserted_at);
+
+
+--
+-- Name: stripe_invoices_invoiced_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_invoices_invoiced_at_index ON public.stripe_invoices USING btree (invoiced_at);
+
+
+--
+-- Name: stripe_invoices_stripe_customer_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_invoices_stripe_customer_id_index ON public.stripe_invoices USING btree (stripe_customer_id);
+
+
+--
+-- Name: stripe_invoices_stripe_invoice_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX stripe_invoices_stripe_invoice_id_index ON public.stripe_invoices USING btree (stripe_invoice_id);
+
+
+--
+-- Name: stripe_invoices_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_invoices_user_id_index ON public.stripe_invoices USING btree (user_id);
+
+
+--
+-- Name: subscription_items_remove_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX subscription_items_remove_at_index ON public.subscription_items USING btree (remove_at);
+
+
+--
+-- Name: subscription_items_stripe_item_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX subscription_items_stripe_item_id_index ON public.subscription_items USING btree (stripe_item_id);
+
+
+--
+-- Name: subscription_items_subscription_id_sku_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX subscription_items_subscription_id_sku_index ON public.subscription_items USING btree (subscription_id, sku);
 
 
 --
@@ -8186,6 +10218,13 @@ CREATE UNIQUE INDEX tags_name_index ON public.tags USING btree (name);
 
 
 --
+-- Name: telegram_bot_messages_chat_id_message_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX telegram_bot_messages_chat_id_message_id_index ON public.telegram_bot_messages USING btree (chat_id, message_id);
+
+
+--
 -- Name: telegram_user_tokens_token_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8200,52 +10239,31 @@ CREATE UNIQUE INDEX telegram_user_tokens_user_id_index ON public.telegram_user_t
 
 
 --
--- Name: timeline_event_comments_mapping_comment_id_index; Type: INDEX; Schema: public; Owner: -
+-- Name: topic_batches_source_interval_text_version_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX timeline_event_comments_mapping_comment_id_index ON public.timeline_event_comments_mapping USING btree (comment_id);
-
-
---
--- Name: timeline_event_comments_mapping_timeline_event_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX timeline_event_comments_mapping_timeline_event_id_index ON public.timeline_event_comments_mapping USING btree (timeline_event_id);
+CREATE UNIQUE INDEX topic_batches_source_interval_text_version_index ON public.topic_batches USING btree (source, interval_text, version);
 
 
 --
--- Name: timeline_events_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+-- Name: topic_batches_state_interval_start_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX timeline_events_inserted_at_index ON public.timeline_events USING btree (inserted_at);
-
-
---
--- Name: timeline_events_post_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX timeline_events_post_id_index ON public.timeline_events USING btree (post_id);
+CREATE INDEX topic_batches_state_interval_start_index ON public.topic_batches USING btree (state, interval_start);
 
 
 --
--- Name: timeline_events_user_id_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+-- Name: topic_batches_state_publication_scope_interval_start_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX timeline_events_user_id_inserted_at_index ON public.timeline_events USING btree (user_id, inserted_at);
-
-
---
--- Name: timeline_events_user_list_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX timeline_events_user_list_id_index ON public.timeline_events USING btree (user_list_id);
+CREATE INDEX topic_batches_state_publication_scope_interval_start_index ON public.topic_batches USING btree (state, publication_scope, interval_start);
 
 
 --
--- Name: timeline_events_user_trigger_id_index; Type: INDEX; Schema: public; Owner: -
+-- Name: topic_batches_state_published_at_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX timeline_events_user_trigger_id_index ON public.timeline_events USING btree (user_trigger_id);
+CREATE INDEX topic_batches_state_published_at_index ON public.topic_batches USING btree (state, published_at);
 
 
 --
@@ -8361,6 +10379,13 @@ CREATE UNIQUE INDEX user_lists_slug_index ON public.user_lists USING btree (slug
 
 
 --
+-- Name: user_onboardings_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX user_onboardings_user_id_index ON public.user_onboardings USING btree (user_id);
+
+
+--
 -- Name: user_promo_codes_coupon_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8403,6 +10428,13 @@ CREATE UNIQUE INDEX user_uniswap_staking_user_id_index ON public.user_uniswap_st
 
 
 --
+-- Name: users_are_activity_traces_hidden_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX users_are_activity_traces_hidden_index ON public.users USING btree (are_activity_traces_hidden) WHERE (are_activity_traces_hidden = true);
+
+
+--
 -- Name: users_email_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8414,6 +10446,13 @@ CREATE UNIQUE INDEX users_email_index ON public.users USING btree (email);
 --
 
 CREATE UNIQUE INDEX users_email_token_index ON public.users USING btree (email_token);
+
+
+--
+-- Name: users_is_mcp_banned_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX users_is_mcp_banned_index ON public.users USING btree (is_mcp_banned) WHERE (is_mcp_banned = true);
 
 
 --
@@ -8480,13 +10519,6 @@ CREATE UNIQUE INDEX votes_query_id_user_id_index ON public.votes USING btree (qu
 
 
 --
--- Name: votes_timeline_event_id_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX votes_timeline_event_id_user_id_index ON public.votes USING btree (timeline_event_id, user_id);
-
-
---
 -- Name: votes_user_trigger_id_user_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8498,55 +10530,6 @@ CREATE UNIQUE INDEX votes_user_trigger_id_user_id_index ON public.votes USING bt
 --
 
 CREATE UNIQUE INDEX votes_watchlist_id_user_id_index ON public.votes USING btree (watchlist_id, user_id);
-
-
---
--- Name: wallet_hunters_bounties_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX wallet_hunters_bounties_user_id_index ON public.wallet_hunters_bounties USING btree (user_id);
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping_comment_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX wallet_hunters_proposals_comments_mapping_comment_id_index ON public.wallet_hunters_proposals_comments_mapping USING btree (comment_id);
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping_proposal_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX wallet_hunters_proposals_comments_mapping_proposal_id_index ON public.wallet_hunters_proposals_comments_mapping USING btree (proposal_id);
-
-
---
--- Name: wallet_hunters_proposals_proposal_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX wallet_hunters_proposals_proposal_id_index ON public.wallet_hunters_proposals USING btree (proposal_id);
-
-
---
--- Name: wallet_hunters_proposals_transaction_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX wallet_hunters_proposals_transaction_id_index ON public.wallet_hunters_proposals USING btree (transaction_id);
-
-
---
--- Name: wallet_hunters_relays_quota_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX wallet_hunters_relays_quota_user_id_index ON public.wallet_hunters_relays_quota USING btree (user_id);
-
-
---
--- Name: wallet_hunters_votes_user_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX wallet_hunters_votes_user_id_index ON public.wallet_hunters_votes USING btree (user_id);
 
 
 --
@@ -8592,10 +10575,11 @@ CREATE INDEX webinar_registrations_webinar_id_index ON public.webinar_registrati
 
 
 --
--- Name: oban_jobs oban_notify; Type: TRIGGER; Schema: public; Owner: -
+-- Name: academy_article_chunks academy_article_chunks_article_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-CREATE TRIGGER oban_notify AFTER INSERT ON public.oban_jobs FOR EACH ROW EXECUTE FUNCTION public.oban_jobs_notify();
+ALTER TABLE ONLY public.academy_article_chunks
+    ADD CONSTRAINT academy_article_chunks_article_id_fkey FOREIGN KEY (article_id) REFERENCES public.academy_articles(id) ON DELETE CASCADE;
 
 
 --
@@ -8612,6 +10596,38 @@ ALTER TABLE ONLY public.access_attempts
 
 ALTER TABLE ONLY public.ai_gen_code
     ADD CONSTRAINT ai_gen_code_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES public.ai_gen_code(id);
+
+
+--
+-- Name: ai_review_issue_turns ai_review_issue_turns_ai_context_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_review_issue_turns
+    ADD CONSTRAINT ai_review_issue_turns_ai_context_id_fkey FOREIGN KEY (ai_context_id) REFERENCES public.ai_context(id) ON DELETE CASCADE;
+
+
+--
+-- Name: ai_review_issue_turns ai_review_issue_turns_issue_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_review_issue_turns
+    ADD CONSTRAINT ai_review_issue_turns_issue_id_fkey FOREIGN KEY (issue_id) REFERENCES public.ai_review_issues(id) ON DELETE CASCADE;
+
+
+--
+-- Name: ai_review_issues ai_review_issues_last_ai_context_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_review_issues
+    ADD CONSTRAINT ai_review_issues_last_ai_context_id_fkey FOREIGN KEY (last_ai_context_id) REFERENCES public.ai_context(id) ON DELETE SET NULL;
+
+
+--
+-- Name: ai_review_issues ai_review_issues_resolved_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_review_issues
+    ADD CONSTRAINT ai_review_issues_resolved_by_id_fkey FOREIGN KEY (resolved_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -8676,6 +10692,62 @@ ALTER TABLE ONLY public.blockchain_address_user_pairs
 
 ALTER TABLE ONLY public.blockchain_addresses
     ADD CONSTRAINT blockchain_addresses_infrastructure_id_fkey FOREIGN KEY (infrastructure_id) REFERENCES public.infrastructures(id);
+
+
+--
+-- Name: business_client_log_entries business_client_log_entries_author_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_log_entries
+    ADD CONSTRAINT business_client_log_entries_author_id_fkey FOREIGN KEY (author_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_client_log_entries business_client_log_entries_resolved_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_log_entries
+    ADD CONSTRAINT business_client_log_entries_resolved_by_id_fkey FOREIGN KEY (resolved_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_client_log_entries business_client_log_entries_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_log_entries
+    ADD CONSTRAINT business_client_log_entries_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: business_client_overrides business_client_overrides_set_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_overrides
+    ADD CONSTRAINT business_client_overrides_set_by_id_fkey FOREIGN KEY (set_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_client_overrides business_client_overrides_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_overrides
+    ADD CONSTRAINT business_client_overrides_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: business_client_settings business_client_settings_updated_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_settings
+    ADD CONSTRAINT business_client_settings_updated_by_id_fkey FOREIGN KEY (updated_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_client_snapshots business_client_snapshots_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_client_snapshots
+    ADD CONSTRAINT business_client_snapshots_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -8823,22 +10895,6 @@ ALTER TABLE ONLY public.dashboards_cache
 
 
 --
--- Name: dashboards_history dashboards_history_dashboard_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboards_history
-    ADD CONSTRAINT dashboards_history_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES public.dashboards(id);
-
-
---
--- Name: dashboards_history dashboards_history_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboards_history
-    ADD CONSTRAINT dashboards_history_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
 -- Name: dashboards dashboards_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8847,19 +10903,27 @@ ALTER TABLE ONLY public.dashboards
 
 
 --
--- Name: discord_dashboards discord_dashboards_dashboard_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: deep_research_sessions deep_research_sessions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.discord_dashboards
-    ADD CONSTRAINT discord_dashboards_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES public.dashboards(id);
+ALTER TABLE ONLY public.deep_research_sessions
+    ADD CONSTRAINT deep_research_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
--- Name: discord_dashboards discord_dashboards_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: deep_research_turns deep_research_turns_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.discord_dashboards
-    ADD CONSTRAINT discord_dashboards_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+ALTER TABLE ONLY public.deep_research_turns
+    ADD CONSTRAINT deep_research_turns_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.deep_research_sessions(id) ON DELETE CASCADE;
+
+
+--
+-- Name: email_list_consents email_list_consents_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_list_consents
+    ADD CONSTRAINT email_list_consents_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -8876,6 +10940,38 @@ ALTER TABLE ONLY public.eth_accounts
 
 ALTER TABLE ONLY public.exchange_addresses
     ADD CONSTRAINT exchange_addresses_infrastructure_id_fkey FOREIGN KEY (infrastructure_id) REFERENCES public.infrastructures(id);
+
+
+--
+-- Name: faq_entries faq_entries_created_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries
+    ADD CONSTRAINT faq_entries_created_by_id_fkey FOREIGN KEY (created_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: faq_entries faq_entries_reviewed_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries
+    ADD CONSTRAINT faq_entries_reviewed_by_id_fkey FOREIGN KEY (reviewed_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: faq_entries_tags faq_entries_tags_faq_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries_tags
+    ADD CONSTRAINT faq_entries_tags_faq_entry_id_fkey FOREIGN KEY (faq_entry_id) REFERENCES public.faq_entries(id);
+
+
+--
+-- Name: faq_entries_tags faq_entries_tags_tag_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.faq_entries_tags
+    ADD CONSTRAINT faq_entries_tags_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.tags(id);
 
 
 --
@@ -8975,6 +11071,30 @@ ALTER TABLE ONLY public.icos
 
 
 --
+-- Name: insight_category_mapping insight_category_mapping_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.insight_category_mapping
+    ADD CONSTRAINT insight_category_mapping_category_id_fkey FOREIGN KEY (category_id) REFERENCES public.insight_categories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: insight_category_mapping insight_category_mapping_post_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.insight_category_mapping
+    ADD CONSTRAINT insight_category_mapping_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: invoice_archives invoice_archives_generated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.invoice_archives
+    ADD CONSTRAINT invoice_archives_generated_by_fkey FOREIGN KEY (generated_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
 -- Name: linked_users_candidates linked_users_candidates_primary_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9031,6 +11151,22 @@ ALTER TABLE ONLY public.list_items
 
 
 --
+-- Name: major_topics major_topics_batch_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.major_topics
+    ADD CONSTRAINT major_topics_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES public.topic_batches(id) ON DELETE CASCADE;
+
+
+--
+-- Name: mcp_tool_invocations mcp_tool_invocations_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_tool_invocations
+    ADD CONSTRAINT mcp_tool_invocations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
 -- Name: menu_items menu_items_dashboard_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9079,6 +11215,30 @@ ALTER TABLE ONLY public.menus
 
 
 --
+-- Name: metric_category_mappings metric_category_mappings_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_category_mappings
+    ADD CONSTRAINT metric_category_mappings_category_id_fkey FOREIGN KEY (category_id) REFERENCES public.metric_categories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metric_category_mappings metric_category_mappings_group_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_category_mappings
+    ADD CONSTRAINT metric_category_mappings_group_id_fkey FOREIGN KEY (group_id) REFERENCES public.metric_groups(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metric_category_mappings metric_category_mappings_metric_registry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_category_mappings
+    ADD CONSTRAINT metric_category_mappings_metric_registry_id_fkey FOREIGN KEY (metric_registry_id) REFERENCES public.metric_registry(id);
+
+
+--
 -- Name: metric_display_order metric_display_order_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9103,6 +11263,14 @@ ALTER TABLE ONLY public.metric_display_order
 
 
 --
+-- Name: metric_groups metric_groups_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_groups
+    ADD CONSTRAINT metric_groups_category_id_fkey FOREIGN KEY (category_id) REFERENCES public.metric_categories(id) ON DELETE CASCADE;
+
+
+--
 -- Name: metric_registry_change_suggestions metric_registry_change_suggestions_metric_registry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9119,11 +11287,59 @@ ALTER TABLE ONLY public.metric_registry_changelog
 
 
 --
+-- Name: metric_tag_mappings metric_tag_mappings_metric_registry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_tag_mappings
+    ADD CONSTRAINT metric_tag_mappings_metric_registry_id_fkey FOREIGN KEY (metric_registry_id) REFERENCES public.metric_registry(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metric_tag_mappings metric_tag_mappings_tag_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_tag_mappings
+    ADD CONSTRAINT metric_tag_mappings_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.metric_tags(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metric_ui_metadata metric_ui_metadata_metric_category_mapping_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_ui_metadata
+    ADD CONSTRAINT metric_ui_metadata_metric_category_mapping_id_fkey FOREIGN KEY (metric_category_mapping_id) REFERENCES public.metric_category_mappings(id) ON DELETE CASCADE;
+
+
+--
+-- Name: metric_version_plan_access metric_version_plan_access_version_alias_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metric_version_plan_access
+    ADD CONSTRAINT metric_version_plan_access_version_alias_id_fkey FOREIGN KEY (version_alias_id) REFERENCES public.metric_version_aliases(id) ON DELETE CASCADE;
+
+
+--
 -- Name: monitored_twitter_handles monitored_twitter_handles_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.monitored_twitter_handles
     ADD CONSTRAINT monitored_twitter_handles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: notification_muted_users notification_muted_users_muted_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.notification_muted_users
+    ADD CONSTRAINT notification_muted_users_muted_user_id_fkey FOREIGN KEY (muted_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: notification_muted_users notification_muted_users_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.notification_muted_users
+    ADD CONSTRAINT notification_muted_users_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -9140,6 +11356,30 @@ ALTER TABLE ONLY public.notifications
 
 ALTER TABLE ONLY public.notifications
     ADD CONSTRAINT notifications_notification_template_id_fkey FOREIGN KEY (notification_template_id) REFERENCES public.notification_templates(id);
+
+
+--
+-- Name: oauth_clients_scopes oauth_clients_scopes_client_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_clients_scopes
+    ADD CONSTRAINT oauth_clients_scopes_client_id_fkey FOREIGN KEY (client_id) REFERENCES public.oauth_clients(id) ON DELETE CASCADE;
+
+
+--
+-- Name: oauth_clients_scopes oauth_clients_scopes_scope_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_clients_scopes
+    ADD CONSTRAINT oauth_clients_scopes_scope_id_fkey FOREIGN KEY (scope_id) REFERENCES public.oauth_scopes(id) ON DELETE CASCADE;
+
+
+--
+-- Name: oauth_tokens oauth_tokens_client_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.oauth_tokens
+    ADD CONSTRAINT oauth_tokens_client_id_fkey FOREIGN KEY (client_id) REFERENCES public.oauth_clients(id) ON DELETE SET NULL;
 
 
 --
@@ -9171,7 +11411,7 @@ ALTER TABLE ONLY public.post_comments_mapping
 --
 
 ALTER TABLE ONLY public.post_images
-    ADD CONSTRAINT post_images_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE CASCADE;
+    ADD CONSTRAINT post_images_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE SET NULL;
 
 
 --
@@ -9180,6 +11420,14 @@ ALTER TABLE ONLY public.post_images
 
 ALTER TABLE ONLY public.posts
     ADD CONSTRAINT posts_chart_configuration_for_event_id_fkey FOREIGN KEY (chart_configuration_for_event_id) REFERENCES public.chart_configurations(id);
+
+
+--
+-- Name: posts_embeddings posts_embeddings_post_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts_embeddings
+    ADD CONSTRAINT posts_embeddings_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE CASCADE;
 
 
 --
@@ -9204,22 +11452,6 @@ ALTER TABLE ONLY public.posts_metrics
 
 ALTER TABLE ONLY public.posts
     ADD CONSTRAINT posts_price_chart_project_id_fkey FOREIGN KEY (price_chart_project_id) REFERENCES public.project(id);
-
-
---
--- Name: posts_projects posts_projects_post_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.posts_projects
-    ADD CONSTRAINT posts_projects_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id);
-
-
---
--- Name: posts_projects posts_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.posts_projects
-    ADD CONSTRAINT posts_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.project(id);
 
 
 --
@@ -9335,14 +11567,6 @@ ALTER TABLE ONLY public.project_market_segments
 
 
 --
--- Name: project project_project_transparency_status_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project
-    ADD CONSTRAINT project_project_transparency_status_id_fkey FOREIGN KEY (project_transparency_status_id) REFERENCES public.project_transparency_statuses(id);
-
-
---
 -- Name: project_social_volume_query project_social_volume_query_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9356,14 +11580,6 @@ ALTER TABLE ONLY public.project_social_volume_query
 
 ALTER TABLE ONLY public.promo_trials
     ADD CONSTRAINT promo_trials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
--- Name: pumpkins pumpkins_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pumpkins
-    ADD CONSTRAINT pumpkins_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -9391,27 +11607,11 @@ ALTER TABLE ONLY public.queries
 
 
 --
--- Name: questionnaire_answers questionnaire_answers_question_uuid_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: question_answer_logs question_answer_logs_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.questionnaire_answers
-    ADD CONSTRAINT questionnaire_answers_question_uuid_fkey FOREIGN KEY (question_uuid) REFERENCES public.questionnaire_questions(uuid) ON DELETE CASCADE;
-
-
---
--- Name: questionnaire_answers questionnaire_answers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.questionnaire_answers
-    ADD CONSTRAINT questionnaire_answers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
--- Name: questionnaire_questions questionnaire_questions_questionnaire_uuid_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.questionnaire_questions
-    ADD CONSTRAINT questionnaire_questions_questionnaire_uuid_fkey FOREIGN KEY (questionnaire_uuid) REFERENCES public.questionnaires(uuid) ON DELETE CASCADE;
+ALTER TABLE ONLY public.question_answer_logs
+    ADD CONSTRAINT question_answer_logs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -9423,27 +11623,35 @@ ALTER TABLE ONLY public.san_burn_credit_transactions
 
 
 --
+-- Name: sanbase_notifications_read_status sanbase_notifications_read_status_notification_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications_read_status
+    ADD CONSTRAINT sanbase_notifications_read_status_notification_id_fkey FOREIGN KEY (notification_id) REFERENCES public.sanbase_notifications(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sanbase_notifications_read_status sanbase_notifications_read_status_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications_read_status
+    ADD CONSTRAINT sanbase_notifications_read_status_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: sanbase_notifications sanbase_notifications_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sanbase_notifications
+    ADD CONSTRAINT sanbase_notifications_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: schedule_rescrape_prices schedule_rescrape_prices_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.schedule_rescrape_prices
     ADD CONSTRAINT schedule_rescrape_prices_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.project(id);
-
-
---
--- Name: seen_timeline_events seen_timeline_events_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.seen_timeline_events
-    ADD CONSTRAINT seen_timeline_events_event_id_fkey FOREIGN KEY (event_id) REFERENCES public.timeline_events(id);
-
-
---
--- Name: seen_timeline_events seen_timeline_events_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.seen_timeline_events
-    ADD CONSTRAINT seen_timeline_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -9471,22 +11679,6 @@ ALTER TABLE ONLY public.short_urls
 
 
 --
--- Name: sign_up_trials sign_up_trials_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.sign_up_trials
-    ADD CONSTRAINT sign_up_trials_subscription_id_fkey FOREIGN KEY (subscription_id) REFERENCES public.subscriptions(id);
-
-
---
--- Name: sign_up_trials sign_up_trials_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.sign_up_trials
-    ADD CONSTRAINT sign_up_trials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
-
---
 -- Name: signals_historical_activity signals_historical_activity_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9503,11 +11695,83 @@ ALTER TABLE ONLY public.signals_historical_activity
 
 
 --
+-- Name: source_slug_mappings source_slug_mappings_non_crypto_asset_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_slug_mappings
+    ADD CONSTRAINT source_slug_mappings_non_crypto_asset_id_fkey FOREIGN KEY (non_crypto_asset_id) REFERENCES public.non_crypto_assets(id) ON DELETE CASCADE;
+
+
+--
 -- Name: source_slug_mappings source_slug_mappings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.source_slug_mappings
     ADD CONSTRAINT source_slug_mappings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.project(id) ON DELETE CASCADE;
+
+
+--
+-- Name: stripe_credit_balance_transactions stripe_credit_balance_transactions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_balance_transactions
+    ADD CONSTRAINT stripe_credit_balance_transactions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: stripe_credit_invoices stripe_credit_invoices_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_invoices
+    ADD CONSTRAINT stripe_credit_invoices_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: stripe_credit_sync_runs stripe_credit_sync_runs_triggered_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_credit_sync_runs
+    ADD CONSTRAINT stripe_credit_sync_runs_triggered_by_fkey FOREIGN KEY (triggered_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: stripe_invoice_lines stripe_invoice_lines_invoice_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_lines
+    ADD CONSTRAINT stripe_invoice_lines_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.stripe_invoices(id) ON DELETE CASCADE;
+
+
+--
+-- Name: stripe_invoice_lines stripe_invoice_lines_plan_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_lines
+    ADD CONSTRAINT stripe_invoice_lines_plan_id_fkey FOREIGN KEY (plan_id) REFERENCES public.plans(id) ON DELETE SET NULL;
+
+
+--
+-- Name: stripe_invoice_sync_runs stripe_invoice_sync_runs_triggered_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoice_sync_runs
+    ADD CONSTRAINT stripe_invoice_sync_runs_triggered_by_fkey FOREIGN KEY (triggered_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: stripe_invoices stripe_invoices_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.stripe_invoices
+    ADD CONSTRAINT stripe_invoices_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: subscription_items subscription_items_subscription_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.subscription_items
+    ADD CONSTRAINT subscription_items_subscription_id_fkey FOREIGN KEY (subscription_id) REFERENCES public.subscriptions(id) ON DELETE CASCADE;
 
 
 --
@@ -9543,51 +11807,11 @@ ALTER TABLE ONLY public.telegram_user_tokens
 
 
 --
--- Name: timeline_event_comments_mapping timeline_event_comments_mapping_comment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: topic_batches topic_batches_published_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.timeline_event_comments_mapping
-    ADD CONSTRAINT timeline_event_comments_mapping_comment_id_fkey FOREIGN KEY (comment_id) REFERENCES public.comments(id) ON DELETE CASCADE;
-
-
---
--- Name: timeline_event_comments_mapping timeline_event_comments_mapping_timeline_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_event_comments_mapping
-    ADD CONSTRAINT timeline_event_comments_mapping_timeline_event_id_fkey FOREIGN KEY (timeline_event_id) REFERENCES public.timeline_events(id) ON DELETE CASCADE;
-
-
---
--- Name: timeline_events timeline_events_post_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_events
-    ADD CONSTRAINT timeline_events_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE CASCADE;
-
-
---
--- Name: timeline_events timeline_events_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_events
-    ADD CONSTRAINT timeline_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
-
---
--- Name: timeline_events timeline_events_user_list_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_events
-    ADD CONSTRAINT timeline_events_user_list_id_fkey FOREIGN KEY (user_list_id) REFERENCES public.user_lists(id) ON DELETE CASCADE;
-
-
---
--- Name: timeline_events timeline_events_user_trigger_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.timeline_events
-    ADD CONSTRAINT timeline_events_user_trigger_id_fkey FOREIGN KEY (user_trigger_id) REFERENCES public.user_triggers(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.topic_batches
+    ADD CONSTRAINT topic_batches_published_by_id_fkey FOREIGN KEY (published_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -9676,6 +11900,14 @@ ALTER TABLE ONLY public.user_lists
 
 ALTER TABLE ONLY public.user_lists
     ADD CONSTRAINT user_lists_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: user_onboardings user_onboardings_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_onboardings
+    ADD CONSTRAINT user_onboardings_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -9783,14 +12015,6 @@ ALTER TABLE ONLY public.votes
 
 
 --
--- Name: votes votes_timeline_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.votes
-    ADD CONSTRAINT votes_timeline_event_id_fkey FOREIGN KEY (timeline_event_id) REFERENCES public.timeline_events(id) ON DELETE CASCADE;
-
-
---
 -- Name: votes votes_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9812,62 +12036,6 @@ ALTER TABLE ONLY public.votes
 
 ALTER TABLE ONLY public.votes
     ADD CONSTRAINT votes_watchlist_id_fkey FOREIGN KEY (watchlist_id) REFERENCES public.user_lists(id) ON DELETE CASCADE;
-
-
---
--- Name: wallet_hunters_bounties wallet_hunters_bounties_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_bounties
-    ADD CONSTRAINT wallet_hunters_bounties_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
--- Name: wallet_hunters_proposals wallet_hunters_proposals_bounty_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals
-    ADD CONSTRAINT wallet_hunters_proposals_bounty_id_fkey FOREIGN KEY (bounty_id) REFERENCES public.wallet_hunters_bounties(id) ON DELETE CASCADE;
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping wallet_hunters_proposals_comments_mapping_comment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals_comments_mapping
-    ADD CONSTRAINT wallet_hunters_proposals_comments_mapping_comment_id_fkey FOREIGN KEY (comment_id) REFERENCES public.comments(id) ON DELETE CASCADE;
-
-
---
--- Name: wallet_hunters_proposals_comments_mapping wallet_hunters_proposals_comments_mapping_proposal_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals_comments_mapping
-    ADD CONSTRAINT wallet_hunters_proposals_comments_mapping_proposal_id_fkey FOREIGN KEY (proposal_id) REFERENCES public.wallet_hunters_proposals(id) ON DELETE CASCADE;
-
-
---
--- Name: wallet_hunters_proposals wallet_hunters_proposals_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_proposals
-    ADD CONSTRAINT wallet_hunters_proposals_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
--- Name: wallet_hunters_relays_quota wallet_hunters_relays_quota_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_relays_quota
-    ADD CONSTRAINT wallet_hunters_relays_quota_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
-
---
--- Name: wallet_hunters_votes wallet_hunters_votes_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.wallet_hunters_votes
-    ADD CONSTRAINT wallet_hunters_votes_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -9921,6 +12089,8 @@ ALTER TABLE ONLY public.webinar_registrations
 --
 -- PostgreSQL database dump complete
 --
+
+\unrestrict UBJaEJNfiMRvr2rvtiri7iN2VC38wqdNDzMdpAWUINgTY9dg3DlM2z4F2FK9IRC
 
 INSERT INTO public."schema_migrations" (version) VALUES (20171008200815);
 INSERT INTO public."schema_migrations" (version) VALUES (20171008203355);
@@ -10422,3 +12592,138 @@ INSERT INTO public."schema_migrations" (version) VALUES (20250703133723);
 INSERT INTO public."schema_migrations" (version) VALUES (20250703144448);
 INSERT INTO public."schema_migrations" (version) VALUES (20250709132930);
 INSERT INTO public."schema_migrations" (version) VALUES (20250710091509);
+INSERT INTO public."schema_migrations" (version) VALUES (20250711133635);
+INSERT INTO public."schema_migrations" (version) VALUES (20250723114539);
+INSERT INTO public."schema_migrations" (version) VALUES (20250724112853);
+INSERT INTO public."schema_migrations" (version) VALUES (20250805131523);
+INSERT INTO public."schema_migrations" (version) VALUES (20250806103908);
+INSERT INTO public."schema_migrations" (version) VALUES (20250821111317);
+INSERT INTO public."schema_migrations" (version) VALUES (20250825074648);
+INSERT INTO public."schema_migrations" (version) VALUES (20250904142224);
+INSERT INTO public."schema_migrations" (version) VALUES (20250918083815);
+INSERT INTO public."schema_migrations" (version) VALUES (20250918093232);
+INSERT INTO public."schema_migrations" (version) VALUES (20250918110902);
+INSERT INTO public."schema_migrations" (version) VALUES (20250918140930);
+INSERT INTO public."schema_migrations" (version) VALUES (20250919145707);
+INSERT INTO public."schema_migrations" (version) VALUES (20250922144344);
+INSERT INTO public."schema_migrations" (version) VALUES (20250923082048);
+INSERT INTO public."schema_migrations" (version) VALUES (20250926101337);
+INSERT INTO public."schema_migrations" (version) VALUES (20250926101756);
+INSERT INTO public."schema_migrations" (version) VALUES (20250926115345);
+INSERT INTO public."schema_migrations" (version) VALUES (20251013121803);
+INSERT INTO public."schema_migrations" (version) VALUES (20251014144144);
+INSERT INTO public."schema_migrations" (version) VALUES (20251016133413);
+INSERT INTO public."schema_migrations" (version) VALUES (20251017100000);
+INSERT INTO public."schema_migrations" (version) VALUES (20251021133911);
+INSERT INTO public."schema_migrations" (version) VALUES (20251022075448);
+INSERT INTO public."schema_migrations" (version) VALUES (20251023083446);
+INSERT INTO public."schema_migrations" (version) VALUES (20251023114153);
+INSERT INTO public."schema_migrations" (version) VALUES (20251027142731);
+INSERT INTO public."schema_migrations" (version) VALUES (20251027154645);
+INSERT INTO public."schema_migrations" (version) VALUES (20251202143216);
+INSERT INTO public."schema_migrations" (version) VALUES (20251202143217);
+INSERT INTO public."schema_migrations" (version) VALUES (20251215114741);
+INSERT INTO public."schema_migrations" (version) VALUES (20251216081737);
+INSERT INTO public."schema_migrations" (version) VALUES (20260106131955);
+INSERT INTO public."schema_migrations" (version) VALUES (20260106141954);
+INSERT INTO public."schema_migrations" (version) VALUES (20260114173809);
+INSERT INTO public."schema_migrations" (version) VALUES (20260116093636);
+INSERT INTO public."schema_migrations" (version) VALUES (20260216103643);
+INSERT INTO public."schema_migrations" (version) VALUES (20260224120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260225120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140140);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140141);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140142);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140143);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140144);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140145);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140146);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140147);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140148);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140149);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140150);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140151);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140152);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140153);
+INSERT INTO public."schema_migrations" (version) VALUES (20260309140154);
+INSERT INTO public."schema_migrations" (version) VALUES (20260317111739);
+INSERT INTO public."schema_migrations" (version) VALUES (20260319144952);
+INSERT INTO public."schema_migrations" (version) VALUES (20260326120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260327120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260331120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260407090744);
+INSERT INTO public."schema_migrations" (version) VALUES (20260407120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260409120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260409120001);
+INSERT INTO public."schema_migrations" (version) VALUES (20260422120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260427125517);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511101919);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511112644);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511112645);
+INSERT INTO public."schema_migrations" (version) VALUES (20260515075234);
+INSERT INTO public."schema_migrations" (version) VALUES (20260519151900);
+INSERT INTO public."schema_migrations" (version) VALUES (20260521120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260522100000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260526093118);
+INSERT INTO public."schema_migrations" (version) VALUES (20260528120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260529120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260604120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260604130000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260610120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260610120100);
+INSERT INTO public."schema_migrations" (version) VALUES (20260610170000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260612130000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260709120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260720115000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260722120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260722130000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260728132322);
+INSERT INTO public."schema_migrations" (version) VALUES (20260803120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260803141812);
+INSERT INTO public."schema_migrations" (version) VALUES (20260803142534);
+INSERT INTO public."schema_migrations" (version) VALUES (20260803150000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260804120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260804140000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260804145231);
+INSERT INTO public."schema_migrations" (version) VALUES (20260805111145);
+INSERT INTO public."schema_migrations" (version) VALUES (20260805125543);
+INSERT INTO public."schema_migrations" (version) VALUES (20260806120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260810120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260810121347);
+INSERT INTO public."schema_migrations" (version) VALUES (20260810121612);
+INSERT INTO public."schema_migrations" (version) VALUES (20260812120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260813090000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260902130000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260903120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260909120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260910090000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260910091000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260915090000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260917100647);
+INSERT INTO public."schema_migrations" (version) VALUES (20260929125810);
+INSERT INTO public."schema_migrations" (version) VALUES (20260929133621);
+INSERT INTO public."schema_migrations" (version) VALUES (20260929133928);
+INSERT INTO public."schema_migrations" (version) VALUES (20260929141453);
+INSERT INTO public."schema_migrations" (version) VALUES (20261009120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20261013082759);
+INSERT INTO public."schema_migrations" (version) VALUES (20261013082802);
+INSERT INTO public."schema_migrations" (version) VALUES (20261014084021);
+INSERT INTO public."schema_migrations" (version) VALUES (20261014084306);
+INSERT INTO public."schema_migrations" (version) VALUES (20261014084308);
+INSERT INTO public."schema_migrations" (version) VALUES (20261021081454);
+INSERT INTO public."schema_migrations" (version) VALUES (20261022073128);
+INSERT INTO public."schema_migrations" (version) VALUES (20261026082656);
+INSERT INTO public."schema_migrations" (version) VALUES (20261027132948);
+INSERT INTO public."schema_migrations" (version) VALUES (20261027140423);
+INSERT INTO public."schema_migrations" (version) VALUES (20261028145234);
+INSERT INTO public."schema_migrations" (version) VALUES (20261102120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20261102130000);
+INSERT INTO public."schema_migrations" (version) VALUES (20261102134701);
+INSERT INTO public."schema_migrations" (version) VALUES (20261104135841);
+INSERT INTO public."schema_migrations" (version) VALUES (20261105115831);
+INSERT INTO public."schema_migrations" (version) VALUES (20261112100000);
+INSERT INTO public."schema_migrations" (version) VALUES (20261112100001);
+INSERT INTO public."schema_migrations" (version) VALUES (20261117100213);
+INSERT INTO public."schema_migrations" (version) VALUES (20261123161103);
+INSERT INTO public."schema_migrations" (version) VALUES (20261124153353);
+INSERT INTO public."schema_migrations" (version) VALUES (20261204095923);

@@ -2,16 +2,18 @@ defmodule Sanbase.Email.MailjetApiBehaviour do
   @callback subscribe(atom(), String.t() | [String.t()]) :: :ok | {:error, term()}
   @callback unsubscribe(atom(), String.t() | [String.t()]) :: :ok | {:error, term()}
   @callback fetch_list_emails(atom()) :: {:ok, [String.t()]} | {:error, term()}
+  @callback fetch_list_subscribed_emails(atom()) :: {:ok, [String.t()]} | {:error, term()}
   @callback send_campaign(atom(), String.t(), keyword()) :: :ok | {:error, term()}
 end
 
 defmodule Sanbase.Email.MailjetApi do
   @behaviour Sanbase.Email.MailjetApiBehaviour
 
-  require Sanbase.Utils.Config, as: Config
   require Logger
+  alias Sanbase.Utils.Config
 
   @base_url "https://api.mailjet.com/v3/REST/"
+  @default_fetch_page_limit 1000
   @bi_weekly_list_id -1
   @monthly_newsletter_list_id 61_085
   @mailjet_sanr_list_id 10_321_582
@@ -83,7 +85,7 @@ defmodule Sanbase.Email.MailjetApi do
   @spec send_campaign(atom(), String.t(), keyword()) :: :ok | {:error, term()}
   def send_campaign(list_atom, html_content, opts \\ []) do
     campaign_url = @base_url <> "campaigndraft"
-    list_id = @mailjet_lists[list_atom]
+    list_id = resolve_list_id(list_atom)
 
     # Default sender information can be overridden through opts
     title = Keyword.get(opts, :title, "Metric Updates")
@@ -146,7 +148,7 @@ defmodule Sanbase.Email.MailjetApi do
   end
 
   # Helper function to extract draft ID from response
-  defp get_draft_id(data) when is_list(data) and length(data) > 0 do
+  defp get_draft_id(data) when is_list(data) and data != [] do
     case Enum.at(data, 0) do
       %{"ID" => id} when is_integer(id) ->
         id
@@ -198,21 +200,19 @@ defmodule Sanbase.Email.MailjetApi do
   end
 
   def fetch_list_emails(list_atom) do
-    list_id = @mailjet_lists[list_atom]
-    url = @base_url <> "contact"
+    case resolve_list_id(list_atom) do
+      nil ->
+        {:error, :list_not_configured}
 
-    case Req.get!(url,
-           headers: headers(),
-           params: [ContactsList: list_id, limit: 1000]
-         ) do
-      %{status: 200, body: %{"Data" => data}} ->
-        emails = Enum.map(data, & &1["Email"])
-        Logger.info("Successfully fetched #{length(emails)} emails from list #{list_atom}")
-        {:ok, emails}
+      list_id ->
+        case fetch_all_list_emails(list_id, 0, []) do
+          {:ok, emails} ->
+            Logger.info("Successfully fetched #{length(emails)} emails from list #{list_atom}")
+            {:ok, emails}
 
-      %{status: _status} = response ->
-        Logger.error("Error fetching emails from Mailjet list #{list_atom}: #{inspect(response)}")
-        {:error, response.body}
+          {:error, _} = error ->
+            error
+        end
     end
   rescue
     error ->
@@ -223,22 +223,165 @@ defmodule Sanbase.Email.MailjetApi do
       {:error, error}
   end
 
+  @doc """
+  Returns the emails of the contacts that receive the list's campaigns: on the
+  list, not unsubscribed from it and not excluded from all campaigns.
+  """
+  def fetch_list_subscribed_emails(list_atom) do
+    case resolve_list_id(list_atom) do
+      nil ->
+        {:error, :list_not_configured}
+
+      list_id ->
+        with {:ok, contacts} <- fetch_all_pages("contact", ContactsList: list_id),
+             {:ok, recipients} <- fetch_all_pages("listrecipient", ContactsList: list_id) do
+          subscribed_contact_ids =
+            for %{"ContactID" => id, "IsUnsubscribed" => false} <- recipients,
+                into: MapSet.new(),
+                do: id
+
+          emails =
+            for %{"ID" => id, "Email" => email} = contact <- contacts,
+                MapSet.member?(subscribed_contact_ids, id),
+                contact["IsExcludedFromCampaigns"] != true,
+                do: email
+
+          {:ok, emails}
+        end
+    end
+  rescue
+    error ->
+      Logger.error(
+        "Error fetching subscribed emails from Mailjet list #{list_atom}. Reason: #{inspect(error)}"
+      )
+
+      {:error, error}
+  end
+
   # private
 
+  defp fetch_all_list_emails(list_id, offset, acc) do
+    case fetch_page("contact", [ContactsList: list_id], offset) do
+      {:ok, data} ->
+        emails = acc ++ Enum.map(data, & &1["Email"])
+
+        if length(data) < fetch_page_limit(),
+          do: {:ok, emails},
+          else: fetch_all_list_emails(list_id, offset + fetch_page_limit(), emails)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp fetch_all_pages(resource, params, offset \\ 0, acc \\ []) do
+    case fetch_page(resource, params, offset) do
+      {:ok, data} ->
+        acc = acc ++ data
+
+        if length(data) < fetch_page_limit(),
+          do: {:ok, acc},
+          else: fetch_all_pages(resource, params, offset + fetch_page_limit(), acc)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp fetch_page(resource, params, offset) do
+    url = @base_url <> resource
+
+    opts =
+      [
+        headers: headers(),
+        params: params ++ [Limit: fetch_page_limit(), Offset: offset]
+      ] ++ req_options()
+
+    case Req.get!(url, opts) do
+      %{status: 200, body: %{"Data" => data}} ->
+        {:ok, data}
+
+      %{status: _status} = response ->
+        Logger.error(
+          "Error fetching Mailjet #{resource} #{inspect(params)}: #{inspect(response)}"
+        )
+
+        {:error, response.body}
+    end
+  end
+
+  defp fetch_page_limit do
+    case Application.get_env(:sanbase, __MODULE__, [])
+         |> Keyword.get(:fetch_list_page_limit, @default_fetch_page_limit) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> @default_fetch_page_limit
+    end
+  end
+
+  defp req_options do
+    case Application.get_env(:sanbase, __MODULE__, []) |> Keyword.get(:req_options, []) do
+      opts when is_list(opts) -> opts
+      _ -> []
+    end
+  end
+
   defp subscribe_unsubscribe(list_atom, email_or_emails, action) do
-    action_map = %{subscribe: "addnoforce", unsubscribe: "remove"}
+    case resolve_list_id(list_atom) do
+      nil ->
+        Logger.info(
+          "Mailjet list #{inspect(list_atom)} is not configured for this environment; skipping #{action}."
+        )
 
-    contacts =
-      email_or_emails
-      |> List.wrap()
-      |> Enum.map(fn email -> %{"Email" => email} end)
+        :ok
 
-    %{
-      "Contacts" => contacts,
-      "Action" => action_map[action]
-    }
-    |> Jason.encode!()
-    |> manage_subscription(@mailjet_lists[list_atom], action)
+      list_id ->
+        contacts =
+          email_or_emails
+          |> List.wrap()
+          |> Enum.map(fn email -> %{"Email" => email} end)
+
+        %{
+          "Contacts" => contacts,
+          "Action" => mailjet_action(list_atom, action)
+        }
+        |> Jason.encode!()
+        |> manage_subscription(list_id, action)
+    end
+  end
+
+  # Subscriptions to the marketing newsletter list only happen after an explicit
+  # opt-in by the user, so "addforce" is used to re-add contacts that have
+  # previously unsubscribed from it. "addnoforce" leaves such contacts unsubscribed.
+  defp mailjet_action(:marketing_newsletter, :subscribe), do: "addforce"
+  defp mailjet_action(_list_atom, :subscribe), do: "addnoforce"
+  defp mailjet_action(_list_atom, :unsubscribe), do: "remove"
+
+  # Resolves a list atom to its Mailjet list id. Most lists have static ids; the
+  # api_business_onboarding and marketing_newsletter list ids are provided
+  # per-environment via config so that dev/stage never write to the production
+  # list (nil => calls no-op).
+  defp resolve_list_id(:api_business_onboarding),
+    do: configured_list_id(:api_business_onboarding_list_id)
+
+  defp resolve_list_id(:marketing_newsletter),
+    do: configured_list_id(:marketing_newsletter_list_id)
+
+  defp resolve_list_id(list_atom), do: @mailjet_lists[list_atom]
+
+  defp configured_list_id(config_key) do
+    case Config.module_get(__MODULE__, config_key, nil) do
+      id when is_integer(id) ->
+        id
+
+      id when is_binary(id) ->
+        case Integer.parse(id) do
+          {int, _} -> int
+          :error -> nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   defp manage_subscription(body_json, list_id, action) do
@@ -252,12 +395,12 @@ defmodule Sanbase.Email.MailjetApi do
         Logger.info("Email #{action} to Mailjet: #{body_json}")
         :ok
 
-      {:ok, %HTTPoison.Response{} = response} ->
+      {:ok, %HTTPoison.Response{status_code: status, body: body}} ->
         Logger.error(
-          "Error #{action} email to Mailjet: #{inspect(body_json)}}. Response: #{inspect(response)}"
+          "Error #{action} email to Mailjet: #{inspect(body_json)}}. Status: #{status}. Body: #{inspect(body)}"
         )
 
-        {:error, response.body}
+        {:error, body}
 
       {:error, reason} ->
         Logger.error(

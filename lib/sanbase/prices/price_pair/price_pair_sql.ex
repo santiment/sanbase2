@@ -24,7 +24,7 @@ defmodule Sanbase.Price.PricePairSql do
       toUnixTimestamp(intDiv(toUInt32(toDateTime(dt)), {{interval}}) * {{interval}}) AS time,
       #{aggregation(aggregation, "price", "dt")}
     FROM #{@table}
-    PREWHERE
+    WHERE
       #{slug_filter_map(slug_or_slugs, argument_name: "selector")} AND
       quote_asset = {{quote_asset}} AND
       source = {{source}} AND
@@ -58,26 +58,38 @@ defmodule Sanbase.Price.PricePairSql do
         aggregation
       ) do
     sql = """
+    WITH wanted AS
+    (
+      SELECT
+        dictGetString('san_to_cryptocompare_asset_mapping', 'base_asset', tuple(slug)) AS base_asset,
+        slug
+      FROM system.one
+      ARRAY JOIN {{slugs}} AS slug
+      HAVING base_asset != ''
+    )
     SELECT
       toUnixTimestamp(intDiv(toUInt32(toDateTime(dt)), {{interval}}) * {{interval}}) AS time,
-      #{base_asset_to_slug()} AS slug,
+      wanted.slug,
       #{aggregation(aggregation, "price", "dt")}
-    FROM #{@table}
-    PREWHERE
-      #{slug_filter_map(slugs, argument_name: "selector")} AND
+    FROM asset_price_pairs_only
+    INNER JOIN wanted USING (base_asset)
+    WHERE
+      base_asset IN ( SELECT base_asset FROM wanted) AND
       quote_asset = {{quote_asset}} AND
       source = {{source}} AND
       dt >= toDateTime({{from}}) AND
       dt < toDateTime({{to}})
-    GROUP BY time, slug
-    ORDER BY time
+    GROUP BY
+        time,
+        wanted.slug
+    ORDER BY time ASC
     """
 
     {from, to, interval, _span} = timerange_parameters(from, to, interval)
 
     params = %{
       interval: interval,
-      selector: slugs,
+      slugs: slugs,
       quote_asset: quote_asset,
       source: source,
       from: from,
@@ -99,7 +111,7 @@ defmodule Sanbase.Price.PricePairSql do
     SELECT slug, SUM(value), toUInt32(SUM(has_changed))
     FROM (
       SELECT
-        arrayJoin([{{slugs}}]) AS slug,
+        arrayJoin({{slugs}}) AS slug,
         toFloat64(0) AS value,
         toUInt32(0) AS has_changed
 
@@ -117,7 +129,7 @@ defmodule Sanbase.Price.PricePairSql do
         FROM san_to_cryptocompare_asset_mapping
         WHERE slug IN ({{slugs}})
       ) USING (base_asset)
-      PREWHERE
+      WHERE
         #{slug_filter_map(slugs, argument_name: "slugs")} AND
         quote_asset = {{quote_asset}} AND
         dt >= toDateTime({{from}}) AND
@@ -298,19 +310,24 @@ defmodule Sanbase.Price.PricePairSql do
     Sanbase.Clickhouse.Query.new(sql, params)
   end
 
-  def available_quote_assets_query(slug, source) do
+  @default_lookback_days 14
+
+  def available_quote_assets_query(slug, source, opts \\ []) do
+    lookback_days = Keyword.get(opts, :lookback_days) || @default_lookback_days
+
     sql = """
     SELECT distinct(quote_asset)
     FROM #{@table}
     WHERE
       #{base_asset_filter(slug, argument_name: "slug")} AND
       source = {{source}} AND
-      dt > now() - INTERVAL 14 DAY
+      dt > now() - INTERVAL {{lookback_days}} DAY
     """
 
     params = %{
       slug: slug,
-      source: source
+      source: source,
+      lookback_days: lookback_days
     }
 
     Sanbase.Clickhouse.Query.new(sql, params)
@@ -322,7 +339,7 @@ defmodule Sanbase.Price.PricePairSql do
     FROM (
       SELECT distinct(base_asset) AS base_asset
       FROM #{@table}
-      PREWHERE
+      WHERE
         dt >= toDateTime({{datetime}}) AND
         source = {{source}}
     )
@@ -343,7 +360,7 @@ defmodule Sanbase.Price.PricePairSql do
     FROM (
       SELECT distinct(base_asset) AS base_asset
       FROM #{@table}
-      PREWHERE
+      WHERE
         quote_asset = {{quote_asset}} AND
         dt >= toDateTime({{datetime}}) AND
         source = {{source}}
@@ -387,7 +404,7 @@ defmodule Sanbase.Price.PricePairSql do
     base_asset IN (
       SELECT dictGetString('san_to_cryptocompare_asset_mapping', 'base_asset', tuple(slug)) AS base_asset
       FROM system.one
-      ARRAY JOIN [{{#{arg_name}}}] AS slug
+      ARRAY JOIN {{#{arg_name}}} AS slug
       HAVING base_asset != ''
     )
     """

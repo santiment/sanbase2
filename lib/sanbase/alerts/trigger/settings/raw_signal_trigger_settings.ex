@@ -22,9 +22,10 @@ defmodule Sanbase.Alert.Trigger.RawSignalTriggerSettings do
   """
 
   use Vex.Struct
+  use Sanbase.Alert.Trigger.Settings.TriggerSettingsBase, trigger_type: "raw_signal_data"
 
-  import Sanbase.Validation
-  import Sanbase.DateTimeUtils, only: [round_datetime: 1, str_to_sec: 1]
+  import Sanbase.Utils.Validation
+  import Sanbase.Utils.DateTime, only: [round_datetime: 1, str_to_sec: 1]
 
   alias __MODULE__
   alias Sanbase.Project
@@ -32,20 +33,14 @@ defmodule Sanbase.Alert.Trigger.RawSignalTriggerSettings do
   alias Sanbase.Cache
   alias Sanbase.Signal
 
-  @derive {Jason.Encoder, except: [:filtered_target, :triggered?, :payload, :template_kv]}
-  @trigger_type "raw_signal_data"
-
   @enforce_keys [:type, :channel, :signal, :target]
-  defstruct type: @trigger_type,
-            signal: nil,
-            channel: nil,
-            target: nil,
-            time_window: "1d",
-            # Private fields, not stored in DB.
-            filtered_target: %{list: []},
-            triggered?: false,
-            payload: %{},
-            template_kv: %{}
+  defstruct [
+              type: @trigger_type,
+              signal: nil,
+              channel: nil,
+              target: nil,
+              time_window: "1d"
+            ] ++ TriggerSettingsBase.private_struct_fields()
 
   @type t :: %__MODULE__{
           signal: Type.signal(),
@@ -62,12 +57,6 @@ defmodule Sanbase.Alert.Trigger.RawSignalTriggerSettings do
 
   validates(:signal, &valid_signal?/1)
   validates(:time_window, &valid_time_window?/1)
-
-  @spec type() :: String.t()
-  def type(), do: @trigger_type
-
-  def post_create_process(_trigger), do: :nochange
-  def post_update_process(_trigger), do: :nochange
 
   def new(settings) do
     struct(RawSignalTriggerSettings, settings)
@@ -116,19 +105,14 @@ defmodule Sanbase.Alert.Trigger.RawSignalTriggerSettings do
     import Sanbase.Alert.Utils
 
     alias Sanbase.Alert.OperationText
+    alias Sanbase.Alert.Trigger.Settings.TriggerSettingsBase
 
     def triggered?(%RawSignalTriggerSettings{triggered?: triggered}), do: triggered
 
     def evaluate(%RawSignalTriggerSettings{} = settings, _trigger) do
-      case RawSignalTriggerSettings.get_data(settings) do
-        {:ok, data} when is_list(data) and data != [] ->
-          build_result(data, settings)
-
-        _ ->
-          # TODO: Handle error case
-          settings = %{settings | triggered?: false}
-          {:ok, settings}
-      end
+      TriggerSettingsBase.default_evaluate(RawSignalTriggerSettings, settings, fn data ->
+        build_result(data, settings)
+      end)
     end
 
     defp build_result(

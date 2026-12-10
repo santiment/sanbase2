@@ -1,6 +1,8 @@
 defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
   import Sanbase.Utils.Transform, only: [maybe_apply_function: 2]
-  import SanbaseWeb.Graphql.Helpers.Utils, only: [transform_user_trigger: 1]
+
+  import SanbaseWeb.Graphql.Helpers.Utils,
+    only: [transform_user_trigger: 1, sanitize_trigger_settings: 1]
 
   def store_user_entity_interaction(_root, args, %{context: %{auth: %{current_user: user}}}) do
     args = Map.take(args, [:entity_id, :entity_type, :interaction_type])
@@ -14,49 +16,54 @@ defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
   # Start Most Voted
 
   def get_most_voted(_root, args, _resolution) do
-    maybe_do_not_cache(args)
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
 
-    {:ok, %{query: :get_most_voted, args: args}}
-  end
-
-  def get_most_voted_data(_root, _args, resolution) do
-    %{source: %{args: args}} = resolution
-    types = get_types(args)
-    opts = get_opts(args, resolution)
-
-    case early_return_empty?(opts) do
-      true ->
-        {:ok, []}
-
-      false ->
-        Sanbase.Entity.get_most_voted(types, opts)
-        |> maybe_extend_with_views_count(opts)
-        |> maybe_apply_function(&handle_result/1)
+      {:ok, %{query: :get_most_voted, args: args}}
     end
   end
 
-  def get_most_voted_stats(_root, _args, resolution) do
-    %{source: %{args: args}} = resolution
-    maybe_do_not_cache(args)
+  def get_most_voted_data(_root, _args, %{source: %{args: args}} = resolution) do
+    with :ok <- validate_arguments(args) do
+      types = get_types(args)
+      opts = get_opts(args, resolution)
 
-    types = get_types(args)
-    opts = get_opts(args, resolution)
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, []}
 
-    case early_return_empty?(opts) do
-      true ->
-        {:ok, empty_stats()}
+        false ->
+          Sanbase.Entity.get_most_voted(types, opts)
+          |> maybe_extend_with_views_count(opts)
+          |> maybe_apply_function(&handle_result/1)
+      end
+    end
+  end
 
-      false ->
-        {:ok, total_entities_count} = Sanbase.Entity.get_most_voted_total_count(types, opts)
+  def get_most_voted_stats(_root, _args, %{source: %{args: args}} = resolution) do
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
 
-        stats = %{
-          current_page: opts[:page],
-          current_page_size: opts[:page_size],
-          total_pages_count: (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
-          total_entities_count: total_entities_count
-        }
+      types = get_types(args)
+      opts = get_opts(args, resolution)
 
-        {:ok, stats}
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, empty_stats()}
+
+        false ->
+          {:ok, total_entities_count} = Sanbase.Entity.get_most_voted_total_count(types, opts)
+
+          stats = %{
+            current_page: opts[:page],
+            current_page_size: opts[:page_size],
+            total_pages_count:
+              (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
+            total_entities_count: total_entities_count
+          }
+
+          {:ok, stats}
+      end
     end
   end
 
@@ -65,48 +72,55 @@ defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
   # Start Most Recent
 
   def get_most_recent_data(_root, _args, %{source: %{args: args}} = resolution) do
-    maybe_do_not_cache(args)
-    types = get_types(args)
-    opts = get_opts(args, resolution)
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
+      types = get_types(args)
+      opts = get_opts(args, resolution)
 
-    case early_return_empty?(opts) do
-      true ->
-        {:ok, []}
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, []}
 
-      false ->
-        Sanbase.Entity.get_most_recent(types, opts)
-        |> maybe_extend_with_views_count(opts)
-        |> maybe_apply_function(&handle_result/1)
+        false ->
+          Sanbase.Entity.get_most_recent(types, opts)
+          |> maybe_extend_with_views_count(opts)
+          |> maybe_apply_function(&handle_result/1)
+      end
     end
   end
 
   def get_most_recent_stats(_root, _args, %{source: %{args: args}} = resolution) do
-    maybe_do_not_cache(args)
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
 
-    types = get_types(args)
-    opts = get_opts(args, resolution)
+      types = get_types(args)
+      opts = get_opts(args, resolution)
 
-    case early_return_empty?(opts) do
-      true ->
-        {:ok, empty_stats()}
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, empty_stats()}
 
-      false ->
-        {:ok, total_entities_count} = Sanbase.Entity.get_most_recent_total_count(types, opts)
+        false ->
+          {:ok, total_entities_count} = Sanbase.Entity.get_most_recent_total_count(types, opts)
 
-        stats = %{
-          current_page: opts[:page],
-          current_page_size: opts[:page_size],
-          total_pages_count: (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
-          total_entities_count: total_entities_count
-        }
+          stats = %{
+            current_page: opts[:page],
+            current_page_size: opts[:page_size],
+            total_pages_count:
+              (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
+            total_entities_count: total_entities_count
+          }
 
-        {:ok, stats}
+          {:ok, stats}
+      end
     end
   end
 
   def get_most_recent(_root, args, _resolution) do
-    maybe_do_not_cache(args)
-    {:ok, %{query: :get_most_recent, args: args}}
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
+      {:ok, %{query: :get_most_recent, args: args}}
+    end
   end
 
   # End Most Recent
@@ -114,58 +128,138 @@ defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
   # Start Most Used
 
   def get_most_used(_root, args, _resolution) do
-    maybe_do_not_cache(args)
-    {:ok, %{query: :get_most_used, args: args}}
-  end
-
-  def get_most_used_data(_root, _args, %{source: %{args: args}} = resolution) do
-    maybe_do_not_cache(args)
-    types = get_types(args)
-    opts = get_opts(args, resolution)
-
-    case early_return_empty?(opts) do
-      true ->
-        {:ok, []}
-
-      false ->
-        Sanbase.Entity.get_most_used(types, opts)
-        |> maybe_extend_with_views_count(opts)
-        |> maybe_apply_function(&handle_result/1)
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
+      {:ok, %{query: :get_most_used, args: args}}
     end
   end
 
-  def get_most_used_stats(_root, _args, resolution) do
-    %{source: %{args: args}} = resolution
-    maybe_do_not_cache(args)
+  def get_most_used_data(_root, _args, %{source: %{args: args}} = resolution) do
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
+      types = get_types(args)
+      opts = get_opts(args, resolution)
 
-    types = get_types(args)
-    opts = get_opts(args, resolution)
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, []}
 
-    case early_return_empty?(opts) do
-      true ->
-        {:ok, empty_stats()}
+        false ->
+          Sanbase.Entity.get_most_used(types, opts)
+          |> maybe_extend_with_views_count(opts)
+          |> maybe_apply_function(&handle_result/1)
+      end
+    end
+  end
 
-      false ->
-        {:ok, total_entities_count} = Sanbase.Entity.get_most_used_total_count(types, opts)
+  def get_most_used_stats(_root, _args, %{source: %{args: args}} = resolution) do
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
 
-        stats = %{
-          current_page: opts[:page],
-          current_page_size: opts[:page_size],
-          total_pages_count: (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
-          total_entities_count: total_entities_count
-        }
+      types = get_types(args)
+      opts = get_opts(args, resolution)
 
-        {:ok, stats}
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, empty_stats()}
+
+        false ->
+          {:ok, total_entities_count} = Sanbase.Entity.get_most_used_total_count(types, opts)
+
+          stats = %{
+            current_page: opts[:page],
+            current_page_size: opts[:page_size],
+            total_pages_count:
+              (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
+            total_entities_count: total_entities_count
+          }
+
+          {:ok, stats}
+      end
     end
   end
 
   # End Most Used
 
+  # Start Most Similar
+
+  def get_most_similar(_root, args, _resolution) do
+    with :ok <- validate_arguments(args),
+         :ok <- validate_ai_search_term(args) do
+      maybe_do_not_cache(args)
+
+      case generate_embedding_once(args) do
+        {:ok, args_with_embedding} ->
+          {:ok, %{query: :get_most_similar, args: args_with_embedding}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  def get_most_similar_data(_root, _args, %{source: %{args: args}} = resolution) do
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
+
+      types = get_types(args)
+      opts = get_opts(args, resolution)
+
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, []}
+
+        false ->
+          Sanbase.Entity.get_most_similar(types, opts)
+          |> maybe_extend_with_views_count(opts)
+          |> maybe_apply_function(&handle_result/1)
+      end
+    end
+  end
+
+  def get_most_similar_stats(_root, _args, %{source: %{args: args}} = resolution) do
+    with :ok <- validate_arguments(args) do
+      maybe_do_not_cache(args)
+
+      types = get_types(args)
+      opts = get_opts(args, resolution)
+
+      case early_return_empty?(opts) do
+        true ->
+          {:ok, empty_stats()}
+
+        false ->
+          case Sanbase.Entity.get_most_similar_total_count(types, opts) do
+            {:ok, total_entities_count} ->
+              stats = %{
+                current_page: opts[:page],
+                current_page_size: opts[:page_size],
+                total_pages_count:
+                  (total_entities_count / opts[:page_size]) |> Float.ceil() |> trunc(),
+                total_entities_count: total_entities_count
+              }
+
+              {:ok, stats}
+
+            {:error, _reason} = error ->
+              error
+          end
+      end
+    end
+  end
+
+  # End Most Similar
+
   defp handle_result(list) do
     Enum.map(list, fn map ->
       case Map.to_list(map) do
-        [{:user_trigger, entity}] -> %{:user_trigger => transform_user_trigger(entity)}
-        _ -> map
+        [{:user_trigger, entity}] ->
+          ut = transform_user_trigger(entity)
+          trigger = Map.update!(ut.trigger, :settings, &sanitize_trigger_settings/1)
+          %{:user_trigger => %{ut | trigger: trigger}}
+
+        _ ->
+          map
       end
     end)
   end
@@ -189,6 +283,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
     |> maybe_add_value_option(:is_featured_data_only, args)
     |> maybe_add_value_option(:min_title_length, args)
     |> maybe_add_value_option(:min_description_length, args)
+    |> maybe_add_value_option(:similarity_threshold, args)
+    |> maybe_add_value_option(:ai_search_term, args)
+    |> maybe_add_value_option(:embedding, args)
     |> add_is_moderator_option(resolution)
     |> temp_maybe_rewrite_min_length_args(args)
   end
@@ -273,5 +370,67 @@ defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
       total_pages_count: 0,
       total_entities_count: 0
     }
+  end
+
+  defp validate_arguments(args) do
+    types = get_types(args)
+    missing_types? = types == [] or nil in types
+    current_user_data_only = Map.get(args, :current_user_data_only)
+
+    case args do
+      _ when missing_types? ->
+        {:error, "At least one non-null entity type must be provided with `type` or `types`"}
+
+      %{current_user_data_only: true, user_id_data_only: id} when is_integer(id) ->
+        {:error, "Cannot set both currentUserDataOnly: true and userIdDataOnly: <id>"}
+
+      %{current_user_data_only: true, user_role_data_only: role} when is_atom(role) ->
+        {:error, "Cannot set both currentUserDataOnly: true and userRoleDataOnly: <role>"}
+
+      %{user_id_data_only: id, user_role_data_only: role} when is_integer(id) and is_atom(role) ->
+        {:error, "Cannot set both userIdDataOnly: <id> and userRoleDataOnly: <role>"}
+
+      %{filter: %{public_status: :private}, user_id_data_only: id} when is_integer(id) ->
+        {:error, "Cannot set both filter: { publicStatus: PRIVATE } and userIdDataOnly: <id>"}
+
+      %{filter: %{public_status: :all}, user_id_data_only: id} when is_integer(id) ->
+        {:error, "Cannot set both filter: { publicStatus: ALL } and userIdDataOnly: <id>"}
+
+      # If not provided it's nil. Check it like this as checking for not presence or presence
+      # of false is less readable
+      %{filter: %{public_status: :private}} when current_user_data_only != true ->
+        {:error,
+         "Cannot set both filter: { publicStatus: PRIVATE } and not set currentUserDataOnly: true"}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp validate_ai_search_term(args) do
+    case Map.get(args, :ai_search_term) do
+      term
+      when is_binary(term) and byte_size(term) >= 3 ->
+        :ok
+
+      term
+      when is_binary(term) ->
+        {:error, "ai_search_term must be at least 3 characters long"}
+
+      _ ->
+        {:error, "ai_search_term is required"}
+    end
+  end
+
+  defp generate_embedding_once(args) do
+    ai_search_term = Map.get(args, :ai_search_term)
+
+    case Sanbase.AI.Embedding.generate_embeddings([ai_search_term], 1536) do
+      {:ok, [embedding]} ->
+        {:ok, Map.put(args, :embedding, embedding)}
+
+      {:error, reason} ->
+        {:error, "Failed to generate embeddings: #{inspect(reason)}"}
+    end
   end
 end

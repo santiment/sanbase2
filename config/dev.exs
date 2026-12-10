@@ -9,6 +9,8 @@ import Config
 config :phoenix_live_view, debug_heex_annotations: true
 config :sanbase, Sanbase, url: {:system, "SANBASE_URL", "https://app-stage.santiment.net"}
 
+config :sanbase, SanbaseWeb.Prometheus, disabled: true
+
 port = String.to_integer(System.get_env("PORT") || "4000")
 
 config :sanbase, SanbaseWeb.Endpoint,
@@ -16,22 +18,33 @@ config :sanbase, SanbaseWeb.Endpoint,
     compress: true,
     port: port,
     protocol_options: [
-      # Bump up cowboy2's timeout to 100 seconds
-      idle_timeout: 100_000
+      # Match the prod web idle_timeout (see docs/timeouts.md)
+      idle_timeout: 120_000
     ]
   ],
-  url: [host: "0.0.0.0"],
+  url: [host: "localhost"],
   debug_errors: true,
   code_reloader: true,
   check_origin: false,
   watchers: [
     esbuild: {Esbuild, :install_and_run, [:default, ~w(--sourcemap=inline --watch)]},
+    esbuild: {Esbuild, :install_and_run, [:graphiql, ~w(--sourcemap=inline --watch)]},
     tailwind: {Tailwind, :install_and_run, [:default, ~w(--watch)]}
+  ],
+  live_reload: [
+    patterns: [
+      ~r"priv/static/(?!uploads/).*(js|css|png|jpeg|jpg|gif|svg)$",
+      ~r"lib/sanbase_web/(controllers|live|components|views)/.*(ex|heex)$",
+      ~r"lib/sanbase_web/templates/.*(eex|heex)$"
+    ]
   ]
 
+# truncate must be an integer, not :infinity — Logger.Formatter passes it verbatim
+# as :chars_limit to Erlang report callbacks, and io_lib only accepts an integer
+# or :unlimited there, so :infinity makes every OTP report crash the formatter
 config :logger,
   level: :debug,
-  truncate: :infinity
+  truncate: 1_000_000
 
 # Do not include metadata nor timestamps in development logs
 config :logger, :console, format: "[$time][$level][$metadata] $message\n"
@@ -71,8 +84,8 @@ config :sanbase, Sanbase.Repo,
   hostname: "localhost",
   show_sensitive_data_on_connection_error: true
 
-# Clickhousex does not support `:system` tuples. The configuration is done
-# by defining defining `:url` in the ClickhouseRepo `init` function.
+# The ClickHouse configuration is done by defining `:url` in the
+# ClickhouseRepo `init` function.
 # These values are default values that are used locally when developing.
 # These are not the values that are used in production. They are set to some
 # default values that clickhouse is intialized with. When running the app locally
@@ -80,7 +93,7 @@ config :sanbase, Sanbase.Repo,
 # which are ignored by git and not published in the repository.
 # Please do not report these as security issues.
 config :sanbase, Sanbase.ClickhouseRepo,
-  adapter: ClickhouseEcto,
+  adapter: Ecto.Adapters.ClickHouse,
   loggers: [Ecto.LogEntry],
   hostname: "clickhouse",
   port: 8123,
@@ -92,7 +105,7 @@ config :sanbase, Sanbase.ClickhouseRepo,
   show_sensitive_data_on_connection_error: true
 
 clickhouse_read_only_opts = [
-  adapter: ClickhouseEcto,
+  adapter: Ecto.Adapters.ClickHouse,
   loggers: [Ecto.LogEntry, Sanbase.Prometheus.EctoInstrumenter],
   hostname: "clickhouse",
   port: 8123,

@@ -11,7 +11,9 @@ defmodule SanbaseWeb.DataController do
   This contains information about santiment team users, so it cannot be publicly freely available
   """
   def santiment_team_members(conn, %{"secret" => secret}) do
-    case santiment_team_members_secret() == secret do
+    expected = santiment_team_members_secret()
+
+    case is_binary(expected) and Plug.Crypto.secure_compare(secret, expected) do
       true ->
         {:ok, data} = get_santiment_team_members()
 
@@ -36,6 +38,7 @@ defmodule SanbaseWeb.DataController do
     "name": "Ethereum",
     "ticker": "ETH",
     "rank": 2,
+    "rank_updated_at": "2026-01-20T15:22:00Z",
     "contract": "ETH",
     "slug": "ethereum",
     "infrastructure": "ETH",
@@ -56,6 +59,21 @@ defmodule SanbaseWeb.DataController do
     |> Plug.Conn.send_resp(200, data)
   end
 
+  @doc ~s"""
+  Non-hidden non-crypto assets, one JSON object per line, used to build the
+  non_crypto_assets clickhouse dictionary:
+  {"slug": "gold", "name": "Gold", "ticker": "XAU", "asset_type": "commodity"}
+  """
+  @spec non_crypto_assets_data(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def non_crypto_assets_data(conn, _params) do
+    cache_key = {__MODULE__, __ENV__.function} |> Sanbase.Cache.hash()
+    {:ok, data} = Sanbase.Cache.get_or_store(cache_key, &get_non_crypto_assets_data/0)
+
+    conn
+    |> put_resp_header("content-type", "application/json; charset=utf-8")
+    |> Plug.Conn.send_resp(200, data)
+  end
+
   def projects_twitter_handles(conn, _params) do
     cache_key = {__MODULE__, __ENV__.function} |> Sanbase.Cache.hash()
     {:ok, data} = Sanbase.Cache.get_or_store(cache_key, &get_twitter_handles_list/0)
@@ -66,7 +84,9 @@ defmodule SanbaseWeb.DataController do
   end
 
   def monitored_twitter_handles(conn, %{"secret" => secret}) do
-    case santiment_team_members_secret() == secret do
+    expected = santiment_team_members_secret()
+
+    case is_binary(expected) and Plug.Crypto.secure_compare(secret, expected) do
       true ->
         cache_key = {__MODULE__, __ENV__.function} |> Sanbase.Cache.hash()
         {:ok, data} = Sanbase.Cache.get_or_store(cache_key, &get_monitored_twitter_handles_list/0)
@@ -152,7 +172,7 @@ defmodule SanbaseWeb.DataController do
           public_name: metric,
           name: metadata.internal_metric,
           min_interval: metadata.min_interval,
-          min_interval_seconds: Sanbase.DateTimeUtils.str_to_sec(metadata.min_interval),
+          min_interval_seconds: Sanbase.Utils.DateTime.str_to_sec(metadata.min_interval),
           table: Map.get(table_map, metric)
         }
         |> Jason.encode!()
@@ -253,9 +273,10 @@ defmodule SanbaseWeb.DataController do
   end
 
   defp get_slug_to_asset_id_map() do
-    query = "SELECT name AS slug, asset_id FROM asset_metadata FINAL"
+    query =
+      Sanbase.Clickhouse.Query.new("SELECT name AS slug, asset_id FROM asset_metadata FINAL", %{})
 
-    case Sanbase.ClickhouseRepo.query_transform(query, [], & &1) do
+    case Sanbase.ClickhouseRepo.query_transform(query, & &1) do
       {:ok, result} ->
         map = Map.new(result, fn [slug, asset_id] -> {slug, asset_id} end)
 
@@ -267,6 +288,8 @@ defmodule SanbaseWeb.DataController do
   end
 
   defp get_projects_data() do
+    cmc_update_after_dt_filter = NaiveDateTime.add(NaiveDateTime.utc_now(), -7, :day)
+
     data =
       Project.List.projects(
         preload?: true,
@@ -282,7 +305,7 @@ defmodule SanbaseWeb.DataController do
         {:ok, github_organizations} = Project.github_organizations(project)
         infrastructure_code = project_to_infrastructure_code(project)
         {contract, decimals} = project_to_contract_decimals(project)
-        rank = project_to_rank(project)
+        {rank, updated_at} = project_to_rank(project, cmc_update_after_dt_filter)
         social_volume_query = project_to_social_volume_query(project)
 
         twitter_handle =
@@ -302,13 +325,34 @@ defmodule SanbaseWeb.DataController do
             decimals: decimals,
             social_volume_query: social_volume_query,
             rank: rank,
+            rank_updated_at: updated_at,
             telegram_chat_id: project.telegram_chat_id,
+            telegram_chat_name: project.telegram_chat_name,
             coinmarketcap_id: project.coinmarketcap_id,
             twitter_handle: twitter_handle
           }
           |> Jason.encode!()
 
         [project_json, "\n"]
+      end)
+
+    {:ok, data}
+  end
+
+  defp get_non_crypto_assets_data() do
+    data =
+      Sanbase.NonCryptoAsset.list()
+      |> Enum.map(fn asset ->
+        asset_json =
+          %{
+            slug: asset.slug,
+            name: asset.name,
+            ticker: asset.ticker,
+            asset_type: to_string(asset.asset_type)
+          }
+          |> Jason.encode!()
+
+        [asset_json, "\n"]
       end)
 
     {:ok, data}
@@ -328,10 +372,14 @@ defmodule SanbaseWeb.DataController do
     end
   end
 
-  defp project_to_rank(project) do
-    case project.latest_coinmarketcap_data do
-      %{} = lcd -> lcd.rank
-      nil -> nil
+  defp project_to_rank(project, dt_threshold) do
+    lcd = project.latest_coinmarketcap_data
+
+    if lcd && is_struct(lcd.update_time, NaiveDateTime) &&
+         NaiveDateTime.after?(lcd.update_time, dt_threshold) do
+      {lcd.rank, DateTime.from_naive!(lcd.update_time, "Etc/UTC")}
+    else
+      {nil, nil}
     end
   end
 
@@ -359,9 +407,8 @@ defmodule SanbaseWeb.DataController do
     end
   end
 
-  # On stage/prod the env var is set and is different from the default one.
+  # Fails closed: returns nil when the env var is missing so the
+  # is_binary(expected) guard at the call sites rejects all requests.
   defp santiment_team_members_secret(),
-    do:
-      System.get_env("SANTIMENT_TEAM_MEMBERS_ENDPOINT_SECRET") ||
-        "random_secret"
+    do: System.get_env("SANTIMENT_TEAM_MEMBERS_ENDPOINT_SECRET")
 end

@@ -16,7 +16,7 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
   ])
 
   plug(Tesla.Middleware.BaseUrl, Config.module_get(Coinmarketcap, :api_url))
-  plug(Tesla.Middleware.Compression)
+  plug(Tesla.Middleware.Compression, max_body_size: 32 * 1024 * 1024)
   plug(Tesla.Middleware.Logger)
 
   def fetch_data(projects) when is_list(projects) and length(projects) <= 100 do
@@ -31,14 +31,31 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
     |> get()
     |> case do
       {:ok, %Tesla.Env{status: 200, body: body}} ->
-        Logger.info(
-          "[CMC] Successfully fetched cryptocurrency info for: #{projects_count} projects."
-        )
+        case parse_json(body) do
+          {:ok, data} ->
+            Logger.info(
+              "[CMC] Successfully fetched cryptocurrency info for: #{projects_count} projects."
+            )
 
-        {:ok, parse_json(body)}
+            {:ok, data}
+
+          :error ->
+            error_msg =
+              "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Invalid response body"
+
+            Logger.error(error_msg)
+            {:error, error_msg}
+        end
 
       {:ok, %Tesla.Env{} = resp} ->
         handle_error_response(projects, resp)
+
+      {:error, reason} ->
+        error_msg =
+          "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Reason: #{inspect(reason)}"
+
+        Logger.error(error_msg)
+        {:error, error_msg}
     end
   end
 
@@ -54,28 +71,39 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
     %Tesla.Env{status: status, body: body} = resp
     projects_count = Enum.count(projects)
 
-    case parse_invalid_slugs_error(body) do
-      [] ->
-        error_msg =
-          "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Status: #{status}"
+    cleaned_projects =
+      case parse_invalid_slugs_error(body) do
+        [] -> projects
+        invalid_slugs -> clean_invalid_slugs(projects, invalid_slugs)
+      end
 
-        Logger.warning(error_msg)
-        {:error, error_msg}
+    # Retry only if some invalid slugs were removed, otherwise the same request
+    # would be sent again forever.
+    if cleaned_projects == projects do
+      error_msg =
+        "[CMC] Failed fetching cryptocurrency info for: #{projects_count} projects. Status: #{status}"
 
-      invalid_slugs when is_list(invalid_slugs) ->
-        fetch_data(clean_invalid_slugs(projects, invalid_slugs))
+      Logger.warning(error_msg)
+      {:error, error_msg}
+    else
+      fetch_data(cleaned_projects)
     end
   end
 
   defp parse_invalid_slugs_error(error) do
-    %{"status" => %{"error_message" => error_message}} = Jason.decode!(error)
+    case Jason.decode(error) do
+      {:ok, %{"status" => %{"error_message" => ~s|Invalid values for "slug": | <> slugs}}} ->
+        split_invalid_slugs(slugs)
 
-    slugs =
-      case error_message do
-        ~s|Invalid values for "slug": | <> slugs -> slugs
-        ~s|Invalid value for "slug": | <> slug -> slug
-      end
+      {:ok, %{"status" => %{"error_message" => ~s|Invalid value for "slug": | <> slug}}} ->
+        split_invalid_slugs(slug)
 
+      _ ->
+        []
+    end
+  end
+
+  defp split_invalid_slugs(slugs) do
     slugs
     |> String.trim_leading("\"")
     |> String.trim_trailing("\"")
@@ -89,11 +117,15 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.CryptocurrencyInfo do
   end
 
   defp parse_json(json) do
-    json
-    |> Jason.decode!()
-    |> Map.fetch!("data")
-    |> Enum.map(fn {_, %{"slug" => slug, "logo" => logo}} ->
-      %__MODULE__{slug: slug, logo: logo}
-    end)
+    case Jason.decode(json) do
+      {:ok, %{"data" => data}} when is_map(data) ->
+        {:ok,
+         for {_, %{"slug" => slug, "logo" => logo}} <- data do
+           %__MODULE__{slug: slug, logo: logo}
+         end}
+
+      _ ->
+        :error
+    end
   end
 end

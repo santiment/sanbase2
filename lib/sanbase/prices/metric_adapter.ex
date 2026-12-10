@@ -1,6 +1,9 @@
 defmodule Sanbase.Price.MetricAdapter do
   @behaviour Sanbase.Metric.Behaviour
+
   alias Sanbase.Price
+  alias Sanbase.ClickhouseRepo
+  alias Sanbase.Clickhouse.MetricAdapter.SqlQuery
 
   @aggregations [:any, :sum, :avg, :min, :max, :last, :first, :median, :ohlc, :count]
   @default_aggregation :last
@@ -63,12 +66,12 @@ defmodule Sanbase.Price.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def first_datetime(_metric, %{slug: slug}) do
+  def first_datetime(_metric, %{slug: slug}, _opts) do
     Price.first_datetime(slug)
   end
 
   @impl Sanbase.Metric.Behaviour
-  def last_datetime_computed_at(_metric, %{slug: slug}) do
+  def last_datetime_computed_at(_metric, %{slug: slug}, _opts) do
     Price.last_datetime_computed_at(slug)
   end
 
@@ -80,6 +83,8 @@ defmodule Sanbase.Price.MetricAdapter do
        internal_metric: metric,
        has_incomplete_data: has_incomplete_data?(metric),
        min_interval: "1s",
+       stabilization_period: "1h",
+       can_mutate: false,
        default_aggregation: @default_aggregation,
        available_aggregations: @aggregations,
        available_selectors: [:slug],
@@ -90,7 +95,8 @@ defmodule Sanbase.Price.MetricAdapter do
        docs: docs_links(metric) |> Enum.map(fn link -> %{link: link} end),
        is_deprecated: false,
        hard_deprecate_after: nil,
-       is_label_fqn_metric: false
+       is_label_fqn_metric: false,
+       status: "released"
      }}
   end
 
@@ -121,15 +127,15 @@ defmodule Sanbase.Price.MetricAdapter do
   def available_metrics(), do: @metrics
 
   @impl Sanbase.Metric.Behaviour
-  def available_metrics(%{address: _address}), do: []
+  def available_metrics(%{address: _address}, _opts), do: {:ok, []}
 
-  def available_metrics(%{contract_address: contract_address}) do
-    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address)
+  def available_metrics(%{contract_address: contract_address}, opts) do
+    Sanbase.Metric.Utils.available_metrics_for_contract(__MODULE__, contract_address, opts)
   end
 
-  def available_metrics(%{slug: "TOTAL_ERC20"}), do: @metrics
+  def available_metrics(%{slug: "TOTAL_ERC20"}, _opts), do: {:ok, @metrics}
 
-  def available_metrics(%{slug: slug}) do
+  def available_metrics(%{slug: slug}, _opts) do
     cache_key = {__MODULE__, :has_price_data?, slug} |> Sanbase.Cache.hash()
     cache_key_with_ttl = {cache_key, 600}
 
@@ -148,9 +154,21 @@ defmodule Sanbase.Price.MetricAdapter do
   end
 
   @impl Sanbase.Metric.Behaviour
-  def available_slugs(metric) when metric in @metrics do
+  def available_slugs(metric, _opts) when metric in @metrics do
     available_slugs()
   end
+
+  @impl Sanbase.Metric.Behaviour
+  def available_non_crypto_asset_slugs(_metric, [], _opts), do: {:ok, []}
+
+  def available_non_crypto_asset_slugs(metric, slugs, opts) when metric in @metrics do
+    # Price metrics are stored in `available_metrics` under their own name, so
+    # they need no registry translation.
+    SqlQuery.available_slugs_for_metric_and_slugs_query(metric, slugs, opts)
+    |> ClickhouseRepo.query_transform(fn [slug] -> slug end)
+  end
+
+  def available_non_crypto_asset_slugs(_metric, _slugs, _opts), do: {:ok, []}
 
   @impl Sanbase.Metric.Behaviour
   def incomplete_metrics(), do: []

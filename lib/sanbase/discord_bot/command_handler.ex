@@ -55,7 +55,7 @@ defmodule Sanbase.DiscordBot.CommandHandler do
   # command handlers
 
   def handle_command("mention", msg) do
-    Nostrum.Api.get_channel(msg.channel_id)
+    Nostrum.Api.Channel.get(msg.channel_id)
     |> case do
       {:ok, channel} ->
         channel_or_thread = maybe_create_thread(msg, channel)
@@ -63,40 +63,6 @@ defmodule Sanbase.DiscordBot.CommandHandler do
 
       error ->
         error
-    end
-  end
-
-  def handle_interaction("summary", interaction, metadata) do
-    Utils.interaction_ack_visible(interaction)
-
-    focused_option =
-      interaction.data.options
-      |> Enum.filter(& &1.focused)
-      |> List.first()
-
-    options_map =
-      interaction.data.options |> Enum.into(%{}, fn option -> {option.name, option.value} end)
-
-    if focused_option do
-      autocomplete(interaction, focused_option.name)
-    else
-      with {:ok, metadata_from_options} <- metadata_from_options(options_map),
-           metadata <- Map.merge(metadata, metadata_from_options),
-           :ok <- check_from_to(interaction, metadata) do
-        summarize_channel_or_thread(interaction, metadata, options_map)
-      else
-        {:error, :from_to_check} ->
-          send_error_message(
-            interaction,
-            "The 'to' datetime should be greater than the 'from' datetime."
-          )
-
-        {:error, error} ->
-          send_error_message(interaction, error)
-
-        _ ->
-          generic_error_message(interaction)
-      end
     end
   end
 
@@ -110,15 +76,6 @@ defmodule Sanbase.DiscordBot.CommandHandler do
     discord_user = interaction.user.username <> interaction.user.discriminator
     AiContext.add_vote(context_id, %{discord_user => -1})
     respond_to_component_interaction(interaction, context_id)
-  end
-
-  def access_denied(interaction) do
-    Utils.interaction_ack_visible(interaction)
-
-    content =
-      "You don't have access to this command. The command is available only to Santiment team members."
-
-    Utils.edit_interaction_response(interaction, content, [])
   end
 
   # helpers
@@ -137,7 +94,7 @@ defmodule Sanbase.DiscordBot.CommandHandler do
   defp create_new_thread(msg) do
     thread_name = extract_thread_name(msg)
 
-    Nostrum.Api.start_thread_with_message(msg.channel_id, msg.id, %{
+    Nostrum.Api.Thread.create_with_message(msg.channel_id, msg.id, %{
       name: thread_name,
       auto_archive_duration: 1440
     })
@@ -158,41 +115,71 @@ defmodule Sanbase.DiscordBot.CommandHandler do
           process_ai_server_response(ai_server_response)
 
         msgs = content |> Utils.split_message(@max_message_length)
+        last_index = length(msgs) - 1
 
-        msgs
-        |> Enum.with_index()
-        |> Enum.each(fn {msg, index} ->
-          last_message? = index == length(msgs) - 1
-          message_components = if last_message?, do: components, else: []
-          Nostrum.Api.create_message(thread.id, content: msg, components: message_components)
-        end)
+        delivery =
+          msgs
+          |> Enum.with_index()
+          |> Enum.reduce_while(:ok, fn {text, index}, :ok ->
+            message_components = if index == last_index, do: components, else: []
 
-        feedback_row_message(msg, thread, ai_context)
+            case create_message(thread.id, content: text, components: message_components) do
+              {:ok, _message} -> {:cont, :ok}
+              {:error, _reason} = error -> {:halt, error}
+            end
+          end)
+
+        record_delivery(ai_context, delivery)
+
+        if delivery == :ok, do: feedback_row_message(msg, thread, ai_context)
 
       {:error, :eserverlimit, time_left} ->
-        Nostrum.Api.create_message(thread.id,
+        Nostrum.Api.Message.create(thread.id,
           content: "Server limit reached for today. Limit will be reset in #{time_left}."
         )
 
       {:error, :eprolimit, time_left} ->
-        Nostrum.Api.create_message(thread.id,
+        Nostrum.Api.Message.create(thread.id,
           content: "Pro user limit reached for today. Limit will be reset in #{time_left}"
         )
 
       {:error, _} ->
         content = "Couldn't fetch information to answer your question"
-        Nostrum.Api.create_message(thread.id, content: content)
+        Nostrum.Api.Message.create(thread.id, content: content)
     end
   end
 
-  defp format_search_sources(sources) do
-    sources = sources |> Enum.map(fn link -> "<#{link}>" end) |> Enum.join("\n")
-    "Sources: \n#{sources}"
+  defp format_search_sources(nil), do: ""
+  defp format_search_sources([]), do: ""
+  defp format_search_sources(""), do: ""
+
+  defp format_search_sources(sources) when is_list(sources) do
+    sources
+    |> Enum.reject(&(&1 == "" or is_nil(&1)))
+    |> Enum.map(fn link -> "<#{link}>" end)
+    |> Enum.join("\n")
+    |> then(fn
+      "" -> ""
+      s -> "Sources: \n#{s}"
+    end)
   end
 
+  defp format_academy_sources(nil), do: ""
+  defp format_academy_sources([]), do: ""
   defp format_academy_sources(""), do: ""
 
-  defp format_academy_sources(sources) do
+  defp format_academy_sources(sources) when is_list(sources) do
+    sources
+    |> Enum.reject(&(&1 == "" or is_nil(&1)))
+    |> Enum.map(fn link -> "<#{link}>" end)
+    |> Enum.join("\n")
+    |> then(fn
+      "" -> ""
+      s -> "Sources: \n#{s}"
+    end)
+  end
+
+  defp format_academy_sources(sources) when is_binary(sources) do
     sources =
       sources
       |> extract_filenames_or_links_from_string()
@@ -210,7 +197,10 @@ defmodule Sanbase.DiscordBot.CommandHandler do
       end)
       |> Enum.join("\n")
 
-    "Sources: \n#{sources}"
+    case sources do
+      "" -> ""
+      s -> "Sources: \n#{s}"
+    end
   end
 
   defp extract_filenames_or_links_from_string(string) do
@@ -235,7 +225,7 @@ defmodule Sanbase.DiscordBot.CommandHandler do
     discord_user = msg.author.username <> msg.author.discriminator
 
     channel_name =
-      case Nostrum.Api.get_channel(thread.parent_id) do
+      case Nostrum.Api.Channel.get(thread.parent_id) do
         {:ok, parent_channel} -> parent_channel.name
         _ -> nil
       end
@@ -243,7 +233,7 @@ defmodule Sanbase.DiscordBot.CommandHandler do
     {guild_name, _channel_name} = get_guild_channel(msg.guild_id, msg.channel_id)
 
     user_is_pro =
-      Nostrum.Api.get_guild_member(santiment_guild_id(), msg.author.id)
+      Nostrum.Api.Guild.member(santiment_guild_id(), msg.author.id)
       |> case do
         {:ok, member} ->
           pro?(member.roles)
@@ -262,7 +252,8 @@ defmodule Sanbase.DiscordBot.CommandHandler do
       thread_id: to_string(thread.id),
       thread_name: thread.name,
       msg_id: msg.id,
-      user_is_pro: user_is_pro
+      user_is_pro: user_is_pro,
+      platform: "discord"
     }
   end
 
@@ -271,40 +262,8 @@ defmodule Sanbase.DiscordBot.CommandHandler do
     |> Enum.any?()
   end
 
-  def discord_metadata(interaction) do
-    {guild_name, channel_name} =
-      get_guild_channel(
-        interaction.guild_id,
-        interaction.channel_id
-      )
-
-    user_is_team_member =
-      Nostrum.Api.get_guild_member(
-        santiment_guild_id(),
-        interaction.user.id
-      )
-      |> case do
-        {:ok, member} ->
-          team_role_id() in member.roles
-
-        other ->
-          Logger.error("Failed to get guild member: #{inspect(other)}")
-          false
-      end
-
-    %{
-      channel: to_string(interaction.channel_id),
-      guild_id: to_string(interaction.guild_id),
-      channel_name: channel_name,
-      is_thread: thread?(interaction.channel),
-      guild_name: guild_name,
-      discord_user: interaction.user.username <> interaction.user.discriminator,
-      user_is_team_member: user_is_team_member
-    }
-  end
-
   defp respond_to_component_interaction(interaction, context_id) do
-    Nostrum.Api.create_interaction_response(interaction.id, interaction.token, %{
+    Nostrum.Api.Interaction.create_response(interaction.id, interaction.token, %{
       # interaction response type: UPDATE_MESSAGE*	7	for components, edit the message the component was attached to
       type: 7,
       data: %{
@@ -345,13 +304,6 @@ defmodule Sanbase.DiscordBot.CommandHandler do
     ai_context_action_row(context)
   end
 
-  defp run_command_action_row do
-    run_button = Button.button(label: "Run 🚀", custom_id: "run", style: 3)
-
-    ActionRow.action_row()
-    |> ActionRow.append(run_button)
-  end
-
   defp get_guild_channel(nil, _), do: {nil, nil}
   defp get_guild_channel(_, nil), do: {nil, nil}
 
@@ -362,22 +314,16 @@ defmodule Sanbase.DiscordBot.CommandHandler do
           guild.name
 
         _ ->
-          case Nostrum.Api.get_guild(guild_id) do
+          case Nostrum.Api.Guild.get(guild_id) do
             {:ok, guild} -> guild.name
             _ -> nil
           end
       end
 
     channel_name =
-      case Nostrum.Cache.ChannelCache.get(channel_id) do
-        {:ok, channel} ->
-          channel.name
-
-        _ ->
-          case Nostrum.Api.get_channel(channel_id) do
-            {:ok, channel} -> channel.name
-            _ -> nil
-          end
+      case Nostrum.Api.Channel.get(channel_id) do
+        {:ok, channel} -> channel.name
+        _ -> nil
       end
 
     {guild_name, channel_name}
@@ -416,11 +362,9 @@ defmodule Sanbase.DiscordBot.CommandHandler do
         #{answer["sources"] |> format_academy_sources()}
         """
 
-        components = maybe_add_run_component(content)
-
         %{
           content: content,
-          components: components
+          components: []
         }
     end
   end
@@ -433,26 +377,30 @@ defmodule Sanbase.DiscordBot.CommandHandler do
       }
     ]
 
-    Nostrum.Api.create_message(thread.id,
+    Nostrum.Api.Message.create(thread.id,
       content: "",
       embeds: embeds,
       components: [ai_context_action_row(ai_context)]
     )
   end
 
-  defp maybe_add_run_component(content) do
-    case Regex.run(~r/```(?:sql)?([^`]*)```/ms, content) do
-      [_, matched] ->
-        matched = matched |> String.trim() |> String.downcase()
+  # A failed post used to crash the task (e.g. a Jason.EncodeError raised inside
+  # Nostrum), so the answer was lost without a trace. Return the failure instead.
+  defp create_message(channel_id, opts) do
+    Nostrum.Api.Message.create(channel_id, opts)
+  rescue
+    error -> {:error, Exception.message(error)}
+  catch
+    :exit, reason -> {:error, reason}
+  end
 
-        if String.starts_with?(matched, ["select", "show", "describe"]) do
-          [run_command_action_row()]
-        else
-          []
-        end
+  defp record_delivery(ai_context, delivery) do
+    case AiContext.record_delivery(ai_context, delivery) do
+      {:ok, _ai_context} ->
+        :ok
 
-      nil ->
-        []
+      {:error, changeset} ->
+        Logger.error("Could not record AI answer delivery: #{inspect(changeset.errors)}")
     end
   end
 
@@ -466,175 +414,8 @@ defmodule Sanbase.DiscordBot.CommandHandler do
   end
 
   defp loop_typing(thread_id) do
-    Nostrum.Api.start_typing(thread_id)
+    Nostrum.Api.Channel.start_typing(thread_id)
     :timer.sleep(7000)
     loop_typing(thread_id)
-  end
-
-  defp summarize_channel_or_thread(interaction, metadata, options_map) do
-    case metadata.is_thread do
-      false ->
-        case AiServer.summarize_channel(
-               metadata.channel,
-               Map.take(metadata, [:from_dt, :to_dt])
-             ) do
-          {:ok, summary} ->
-            content = """
-            📝 Summary for channel: #{metadata.channel_name} from: `#{options_map["from_dt"]}`, to: `#{options_map["to_dt"]}`
-
-            #{summary}
-            """
-
-            Utils.handle_interaction_response(interaction, content, [])
-
-          {:error, error} ->
-            Logger.error(
-              "Failed to summarize channel: #{metadata.channel_name}, #{inspect(error)}"
-            )
-
-            generic_error_message(interaction)
-        end
-
-      true ->
-        case AiServer.summarize_thread(
-               metadata.channel,
-               Map.take(metadata, [:from_dt, :to_dt])
-             ) do
-          {:ok, summary} ->
-            content = """
-            📝 Summary for thread: #{metadata.channel_name} from: `#{options_map["from_dt"]}`, to: `#{options_map["to_dt"]}`
-
-            #{summary}
-            """
-
-            Utils.handle_interaction_response(interaction, content, [])
-
-          {:error, error} ->
-            Logger.error(
-              "Failed to summarize thread: #{metadata.channel_name}, #{inspect(error)}"
-            )
-
-            generic_error_message(interaction)
-        end
-
-      _ ->
-        generic_error_message(interaction)
-    end
-  end
-
-  defp check_from_to(interaction, metadata) do
-    if metadata[:to_dt] > metadata[:from_dt] do
-      :ok
-    else
-      content = """
-      The 'to' datetime should be greater than the 'from' datetime.
-      """
-
-      Utils.handle_interaction_response(interaction, content, [])
-
-      {:error, :from_to_check}
-    end
-  end
-
-  def metadata_from_options(options_map) do
-    {:ok, channel} = Nostrum.Api.get_channel(options_map["channel_or_thread"])
-    from_dt = text_to_datetime(options_map["from_dt"])
-    to_dt = text_to_datetime(options_map["to_dt"])
-
-    cond do
-      :unsupported_datetime_representation == from_dt ->
-        {:error, "Invalid `from` datetime option"}
-
-      :unsupported_datetime_representation == to_dt ->
-        {:error, "Invalid `to` datetime option"}
-
-      true ->
-        {:ok,
-         %{
-           channel: to_string(channel.id),
-           channel_name: channel.name,
-           is_thread: thread?(channel),
-           from_dt: DateTime.to_unix(from_dt) |> to_string(),
-           to_dt: DateTime.to_unix(to_dt) |> to_string()
-         }}
-    end
-  end
-
-  defp autocomplete(interaction, "from_dt") do
-    choices = [
-      "yesterday",
-      "2 days ago",
-      "3 days ago",
-      "4 days ago",
-      "5 days ago",
-      "6 days ago",
-      "last week",
-      "2 weeks ago",
-      "last month"
-    ]
-
-    do_autocomplete(interaction, choices)
-  end
-
-  defp autocomplete(interaction, "to_dt") do
-    choices = [
-      "now",
-      "yesterday",
-      "2 days ago",
-      "3 days ago",
-      "4 days ago",
-      "5 days ago",
-      "6 days ago",
-      "last week",
-      "2 weeks ago",
-      "last month"
-    ]
-
-    do_autocomplete(interaction, choices)
-  end
-
-  defp do_autocomplete(interaction, choices) do
-    choices = choices |> Enum.map(fn choice -> %{name: choice, value: choice} end)
-
-    response = %{
-      type: 8,
-      data: %{
-        choices: choices
-      }
-    }
-
-    Nostrum.Api.create_interaction_response(interaction, response)
-  end
-
-  def generic_error_message(interaction) do
-    content = "An errror occured. Please try again"
-    Utils.edit_interaction_response(interaction, content, [])
-  end
-
-  defp text_to_datetime("now"), do: DateTime.utc_now()
-  defp text_to_datetime("yesterday"), do: Timex.shift(DateTime.utc_now(), days: -1)
-  defp text_to_datetime("1 day ago"), do: Timex.shift(DateTime.utc_now(), days: -1)
-  defp text_to_datetime("2 days ago"), do: Timex.shift(DateTime.utc_now(), days: -2)
-  defp text_to_datetime("3 days ago"), do: Timex.shift(DateTime.utc_now(), days: -3)
-  defp text_to_datetime("4 days ago"), do: Timex.shift(DateTime.utc_now(), days: -4)
-  defp text_to_datetime("5 days ago"), do: Timex.shift(DateTime.utc_now(), days: -5)
-  defp text_to_datetime("6 days ago"), do: Timex.shift(DateTime.utc_now(), days: -6)
-  defp text_to_datetime("last week"), do: Timex.shift(DateTime.utc_now(), weeks: -1)
-  defp text_to_datetime("last 2 weeks"), do: Timex.shift(DateTime.utc_now(), weeks: -14)
-  defp text_to_datetime("last month"), do: Timex.shift(DateTime.utc_now(), months: -1)
-  defp text_to_datetime(_), do: :unsupported_datetime_representation
-
-  defp thread?(%Nostrum.Struct.Channel{type: 11}) do
-    true
-  end
-
-  defp thread?(_), do: false
-
-  defp send_error_message(interaction, error) do
-    content = """
-    #{error}
-    """
-
-    Utils.handle_interaction_response(interaction, content, [])
   end
 end

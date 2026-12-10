@@ -166,20 +166,20 @@ defmodule Sanbase.Metric.SqlQuery.Helper do
   def asset_id_filter(%{slug: slug}, opts) when is_binary(slug) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "asset_id IN ( SELECT asset_id FROM asset_metadata FINAL PREWHERE name = {{#{arg_name}}} LIMIT 1 )"
+    "asset_id IN ( SELECT asset_id FROM asset_metadata FINAL WHERE name = {{#{arg_name}}} LIMIT 1 )"
   end
 
   def asset_id_filter(%{slug: slugs}, opts) when is_list(slugs) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "asset_id IN ( SELECT DISTINCT(asset_id) FROM asset_metadata FINAL PREWHERE name IN ({{#{arg_name}}}) )"
+    "asset_id IN ( SELECT DISTINCT(asset_id) FROM asset_metadata FINAL WHERE name IN ({{#{arg_name}}}) )"
   end
 
   def asset_id_filter(%{contract_address: contract_address}, opts)
       when is_binary(contract_address) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "asset_id IN ( SELECT asset_id FROM asset_metadata FINAL PREWHERE has(contract_addresses, {{#{arg_name}}}) LIMIT 1 )"
+    "asset_id IN ( SELECT asset_id FROM asset_metadata FINAL WHERE has(contract_addresses, {{#{arg_name}}}) LIMIT 1 )"
   end
 
   def asset_id_filter(%{ecosystems: ecosystems}, opts) when is_list(ecosystems) do
@@ -213,29 +213,58 @@ defmodule Sanbase.Metric.SqlQuery.Helper do
   end
 
   def metric_id_filter(metric, opts) when is_binary(metric) do
-    arg_name = Keyword.fetch!(opts, :argument_name)
+    # In the spikes table the column is called calculated_on_metric_id
     metric_id_column = Keyword.get(opts, :metric_id_column, "metric_id")
+    arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "#{metric_id_column} = ( SELECT metric_id FROM metric_metadata FINAL PREWHERE name = {{#{arg_name}}} LIMIT 1 )"
+    """
+    #{metric_id_column} = (
+      SELECT metric_id
+      FROM metric_metadata_external FINAL
+      WHERE name = {{#{arg_name}}} AND version = '1.0'
+      LIMIT 1
+    )
+    """
   end
 
-  def metric_id_filter(metrics, opts) when is_list(metrics) do
-    arg_name = Keyword.fetch!(opts, :argument_name)
+  def versioned_metric_id_filter(metric, opts) when is_binary(metric) do
+    # In the spikes table the column is called calculated_on_metric_id
     metric_id_column = Keyword.get(opts, :metric_id_column, "metric_id")
+    arg_name = Keyword.fetch!(opts, :argument_name)
+    version_arg_name = Keyword.fetch!(opts, :version_arg_name)
+    version = Keyword.fetch!(opts, :version)
 
-    "#{metric_id_column} IN ( SELECT DISTINCT(metric_id) FROM metric_metadata FINAL PREWHERE name IN ({{#{arg_name}}}) )"
+    if version =~ "Experimental" do
+      """
+      #{metric_id_column} = (
+        SELECT metric_id
+        FROM metric_metadata_external FINAL
+        WHERE name = {{#{arg_name}}} AND version = '1.0'
+        LIMIT 1
+      )
+      """
+    else
+      """
+      #{metric_id_column} = (
+        SELECT metric_id
+        FROM metric_metadata_external FINAL
+        WHERE name = {{#{arg_name}}} AND version = {{#{version_arg_name}}}
+        LIMIT 1
+      )
+      """
+    end
   end
 
   def signal_id_filter(%{signal: signal}, opts) when is_binary(signal) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "signal_id = ( SELECT argMax(signal_id, version) FROM signal_metadata FINAL PREWHERE name = {{#{arg_name}}} LIMIT 1 )"
+    "signal_id = ( SELECT argMax(signal_id, version) FROM signal_metadata FINAL WHERE name = {{#{arg_name}}} LIMIT 1 )"
   end
 
   def signal_id_filter(%{signal: signals}, opts) when is_list(signals) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "signal_id IN ( SELECT DISTINCT(signal_id) FROM ( SELECT argMax(signal_id, version) FROM signal_metadata FINAL PREWHERE name IN ({{#{arg_name}}}) ) )"
+    "signal_id IN ( SELECT DISTINCT(signal_id) FROM ( SELECT argMax(signal_id, version) FROM signal_metadata FINAL WHERE name IN ({{#{arg_name}}}) ) )"
   end
 
   def signal_id_filter(_, opts) do
@@ -257,20 +286,20 @@ defmodule Sanbase.Metric.SqlQuery.Helper do
     "label_id IN (
       SELECT dictGetUInt64('default.labels_by_fqn', 'label_id', tuple(fqn)) AS label_id
       FROM system.one
-      ARRAY JOIN [{{#{arg_name}}}] AS fqn
+      ARRAY JOIN {{#{arg_name}}} AS fqn
     )"
   end
 
   def label_id_by_label_key_filter(label_key, opts) when is_binary(label_key) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "label_id IN (SELECT label_id FROM label_metadata PREWHERE key = {{#{arg_name}}})"
+    "label_id IN (SELECT label_id FROM label_metadata WHERE key = {{#{arg_name}}})"
   end
 
   def label_id_by_label_key_filter(label_keys, opts) when is_list(label_keys) do
     arg_name = Keyword.fetch!(opts, :argument_name)
 
-    "label_id IN (SELECT label_id FROM label_metadata PREWHERE key IN ({{#{arg_name}}}))"
+    "label_id IN (SELECT label_id FROM label_metadata WHERE key IN ({{#{arg_name}}}))"
   end
 
   # Add additional `=`/`in` filters to the query. This is mostly used with labeled
@@ -317,7 +346,7 @@ defmodule Sanbase.Metric.SqlQuery.Helper do
     from_unix = dt_to_unix(:from, from)
     to_unix = dt_to_unix(:to, to)
 
-    interval_sec = Sanbase.DateTimeUtils.str_to_sec(interval)
+    interval_sec = Sanbase.Utils.DateTime.str_to_sec(interval)
     span = div(to_unix - from_unix, interval_sec) |> max(1)
 
     {from_unix, to_unix, interval_sec, span}
@@ -332,7 +361,7 @@ defmodule Sanbase.Metric.SqlQuery.Helper do
     str = "label_id IN (
       SELECT dictGetUInt64('default.labels_by_fqn', 'label_id', tuple(fqn)) AS label_id
       FROM system.one
-      ARRAY JOIN [{{#{label_fqn_key}}}] AS fqn
+      ARRAY JOIN {{#{label_fqn_key}}} AS fqn
     )"
     {str, Map.put(params, label_fqn_key, list)}
   end

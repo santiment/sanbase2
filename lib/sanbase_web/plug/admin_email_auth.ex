@@ -8,26 +8,41 @@ defmodule SanbaseWeb.Plug.AdminEmailAuthPlug do
   alias Sanbase.Accounts
   alias Sanbase.Accounts.User
 
+  # Captured at compile time. `Mix` is not available at runtime in releases, so
+  # this can never be :dev/:test in a production build. This prevents the
+  # passwordless dev login from being enabled by a missing/incorrect
+  # DEPLOYMENT_ENVIRONMENT runtime variable in production.
+  @compile_env Mix.env()
+
   def init(opts), do: opts
 
   def call(%{params: %{"email" => email} = params} = conn, _) do
-    case Sanbase.Utils.Config.module_get(Sanbase, :deployment_env) do
-      "dev" ->
-        login(conn, email)
+    if passwordless_dev_login_allowed?() do
+      login(conn, email)
+    else
+      case params["token"] do
+        nil ->
+          conn
+          |> send_resp(
+            400,
+            "Bad Request -- User Token Missing. Params present: #{Map.keys(params) |> Enum.join(", ")}"
+          )
+          |> halt()
 
-      _ ->
-        case params["token"] do
-          nil ->
-            conn
-            |> send_resp(
-              400,
-              "Bad Request -- User Token Missing. Params present: #{Map.keys(params) |> Enum.join(", ")}"
-            )
-
-          token ->
-            check_and_login(conn, email, token)
-        end
+        token ->
+          check_and_login(conn, email, token)
+      end
     end
+  end
+
+  # The compile-time env alone decides, same as the login gate in
+  # SanbaseWeb.AdminAuthenticateLive. Deployed envs run releases compiled with
+  # MIX_ENV=prod, so the token flow is always enforced there. Checking the
+  # runtime deployment_env here would only break local login when
+  # DEPLOYMENT_ENVIRONMENT is set to a non-dev value (e.g. when testing
+  # stage-only features locally).
+  defp passwordless_dev_login_allowed?() do
+    @compile_env in [:dev, :test]
   end
 
   defp check_and_login(conn, email, token) do

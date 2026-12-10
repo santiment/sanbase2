@@ -7,6 +7,30 @@ defmodule SanbaseWeb.MailjetControllerTest do
 
   setup :verify_on_exit!
 
+  setup_all do
+    subscriber = Sanbase.EventBus.UserEventsSubscriber
+    Sanbase.EventBus.subscribe_subscriber(subscriber)
+
+    on_exit(fn ->
+      Sanbase.EventBus.drain_topics(subscriber.topics(), 10_000)
+      Sanbase.EventBus.unsubscribe_subscriber(subscriber)
+    end)
+  end
+
+  describe "webhook authentication" do
+    @tag capture_log: true
+    test "rejects requests without a valid secret", %{conn: conn} do
+      params = %{
+        "event" => "unsub",
+        "email" => "test@example.com",
+        "mj_list_id" => 10_327_883
+      }
+
+      conn = post(conn, ~p"/mailjet/webhook/wrong_secret", params)
+      assert response(conn, 403) == "Forbidden"
+    end
+  end
+
   describe "webhook/2" do
     setup do
       user = insert(:user, email: "test@example.com")
@@ -40,7 +64,7 @@ defmodule SanbaseWeb.MailjetControllerTest do
         "CustomID" => "helloworld"
       }
 
-      conn = post(conn, ~p"/mailjet/webhook", params)
+      conn = post(conn, ~p"/mailjet/webhook/test_mailjet_secret", params)
 
       # Check that we got a 200 OK response
       assert response(conn, 200) == ""
@@ -53,6 +77,7 @@ defmodule SanbaseWeb.MailjetControllerTest do
       refute updated_settings.is_subscribed_metric_updates
     end
 
+    @tag capture_log: true
     test "returns 200 even for invalid events", %{conn: conn} do
       # Missing email
       params = %{
@@ -60,7 +85,7 @@ defmodule SanbaseWeb.MailjetControllerTest do
         "mj_list_id" => 10_327_883
       }
 
-      conn = post(conn, ~p"/mailjet/webhook", params)
+      conn = post(conn, ~p"/mailjet/webhook/test_mailjet_secret", params)
       assert response(conn, 200) == ""
 
       # Missing event type
@@ -69,7 +94,7 @@ defmodule SanbaseWeb.MailjetControllerTest do
         "mj_list_id" => 10_327_883
       }
 
-      conn = post(conn, ~p"/mailjet/webhook", params)
+      conn = post(conn, ~p"/mailjet/webhook/test_mailjet_secret", params)
       assert response(conn, 200) == ""
 
       # Wrong event type
@@ -79,10 +104,11 @@ defmodule SanbaseWeb.MailjetControllerTest do
         "mj_list_id" => 10_327_883
       }
 
-      conn = post(conn, ~p"/mailjet/webhook", params)
+      conn = post(conn, ~p"/mailjet/webhook/test_mailjet_secret", params)
       assert response(conn, 200) == ""
     end
 
+    @tag capture_log: true
     test "handles non-existent user", %{conn: conn} do
       params = %{
         "event" => "unsub",
@@ -90,10 +116,11 @@ defmodule SanbaseWeb.MailjetControllerTest do
         "mj_list_id" => 10_327_883
       }
 
-      conn = post(conn, ~p"/mailjet/webhook", params)
+      conn = post(conn, ~p"/mailjet/webhook/test_mailjet_secret", params)
       assert response(conn, 200) == ""
     end
 
+    @tag capture_log: true
     test "handles unknown list ID", %{conn: conn} do
       params = %{
         "event" => "unsub",
@@ -101,7 +128,7 @@ defmodule SanbaseWeb.MailjetControllerTest do
         "mj_list_id" => 99999
       }
 
-      conn = post(conn, ~p"/mailjet/webhook", params)
+      conn = post(conn, ~p"/mailjet/webhook/test_mailjet_secret", params)
       assert response(conn, 200) == ""
     end
   end

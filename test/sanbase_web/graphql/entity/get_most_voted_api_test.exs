@@ -5,7 +5,7 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
   import Sanbase.Factory
 
   setup do
-    _role = insert(:role_san_family)
+    _role = role(:san_family)
     user = insert(:user)
     conn = setup_jwt_auth(build_conn(), user)
 
@@ -18,8 +18,8 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
     insight2 = insert(:published_post)
     _insight_without_votes = insert(:published_post)
 
-    for _ <- 1..10, do: vote(conn, "insightId", insight1.id)
-    for _ <- 1..5, do: vote(conn, "insightId", insight2.id)
+    for _ <- 1..10, do: vote_with_api(conn, "insightId", insight1.id)
+    for _ <- 1..5, do: vote_with_api(conn, "insightId", insight2.id)
 
     result = get_most_voted(conn, :insight)
     data = result["data"]
@@ -123,6 +123,35 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
 
     assert Enum.at(data, 1)["screener"]["id"] |> String.to_integer() ==
              watchlist2.id
+  end
+
+  test "getMostVoted with currentUserVotedForOnly returns only entities the current user voted for",
+       %{conn: conn} do
+    other_user = insert(:user)
+    conn_other = setup_jwt_auth(build_conn(), other_user)
+
+    insight_voted_by_current = insert(:published_post)
+    insight_voted_by_current_only = insert(:published_post)
+    insight_voted_by_other_only = insert(:published_post)
+
+    vote(conn, "insightId", insight_voted_by_current.id)
+    vote(conn, "insightId", insight_voted_by_current_only.id)
+    for _ <- 1..5, do: vote(conn_other, "insightId", insight_voted_by_other_only.id)
+    vote(conn_other, "insightId", insight_voted_by_current.id)
+
+    result_all = get_most_voted(conn, :insight)
+    data_all = result_all["data"]
+    result_voted_only = get_most_voted(conn, :insight, current_user_voted_for_only: true)
+    data_voted_only = result_voted_only["data"]
+
+    insight_ids_all = Enum.map(data_all, fn d -> d["insight"]["id"] end)
+    insight_ids_voted_only = Enum.map(data_voted_only, fn d -> d["insight"]["id"] end)
+
+    assert insight_voted_by_other_only.id in insight_ids_all
+    refute insight_voted_by_other_only.id in insight_ids_voted_only
+    assert result_voted_only["stats"]["totalEntitiesCount"] == 2
+    assert insight_voted_by_current.id in insight_ids_voted_only
+    assert insight_voted_by_current_only.id in insight_ids_voted_only
   end
 
   test "get most voted project watchlist", %{conn: conn} do
@@ -540,7 +569,22 @@ defmodule SanbaseWeb.Graphql.GetMostVotedApiTest do
     created_trigger
   end
 
+  # Votes the way the vote mutation does (Sanbase.Vote.create/1), without the
+  # HTTP request: the tests below cast up to 20 votes per entity. The first test
+  # votes through the API (vote_with_api/3).
   defp vote(conn, entity_key, entity_id) do
+    %{context: %{auth: %{current_user: user}}} = conn.private.absinthe
+
+    entity_field =
+      case entity_key do
+        "insightId" -> :post_id
+        key -> key |> Macro.underscore() |> String.to_existing_atom()
+      end
+
+    {:ok, _} = Sanbase.Vote.create(%{entity_field => entity_id, user_id: user.id})
+  end
+
+  defp vote_with_api(conn, entity_key, entity_id) do
     mutation = """
     mutation {
       vote(#{entity_key}: #{entity_id}) {

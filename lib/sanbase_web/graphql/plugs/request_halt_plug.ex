@@ -190,10 +190,7 @@ defmodule SanbaseWeb.Graphql.RequestHaltPlug do
   defguard no_auth_header(header) when header in [[], ["null"], [""], nil]
 
   defp sansheets_request?(conn) do
-    case Plug.Conn.get_req_header(conn, "user-agent") do
-      [user_agent] -> String.contains?(user_agent, "Google-Apps-Script")
-      _ -> false
-    end
+    SanbaseWeb.Graphql.SansheetsHelper.sansheets_request?(conn)
   end
 
   defp get_quota_error_to_error_map(
@@ -220,7 +217,7 @@ defmodule SanbaseWeb.Graphql.RequestHaltPlug do
   end
 
   defp rate_limit_error_message(%{blocked_for_seconds: seconds}, user, plan_name) do
-    human_duration = Sanbase.DateTimeUtils.seconds_to_human_readable(seconds)
+    human_duration = Sanbase.Utils.DateTime.seconds_to_human_readable(seconds)
 
     message_details =
       case user do
@@ -251,7 +248,7 @@ defmodule SanbaseWeb.Graphql.RequestHaltPlug do
          user,
          plan_name
        ) do
-    human_duration = Sanbase.DateTimeUtils.seconds_to_human_readable(seconds)
+    human_duration = Sanbase.Utils.DateTime.seconds_to_human_readable(seconds)
 
     message_details =
       case user do

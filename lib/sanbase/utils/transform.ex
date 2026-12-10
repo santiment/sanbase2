@@ -20,12 +20,12 @@ defmodule Sanbase.Utils.Transform do
 
   """
   def combine_mapsets(mapsets_list, opts) do
-    case Keyword.fetch!(opts, :combinator) do
-      c when c in ["or", :or] ->
+    case Keyword.fetch!(opts, :combinator) |> to_string() do
+      "or" ->
         mapsets_list
         |> Enum.reduce(&MapSet.union(&1, &2))
 
-      c when c in ["and", :and] ->
+      "and" ->
         mapsets_list
         |> Enum.reduce(&MapSet.intersection(&1, &2))
     end
@@ -108,14 +108,6 @@ defmodule Sanbase.Utils.Transform do
 
   def rename_map_keys({:error, error}, _) do
     {:error, error}
-  end
-
-  def rename_map_keys!(map, old_keys: old_keys, new_keys: new_keys) do
-    old_new_keys_map = Enum.zip(old_keys, new_keys) |> Enum.into(%{})
-
-    map
-    |> Enum.map(fn {k, v} -> {old_new_keys_map[k] || k, v} end)
-    |> Enum.into(%{})
   end
 
   @doc ~s"""

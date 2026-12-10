@@ -1,7 +1,8 @@
 defmodule SanbaseWeb.Graphql.PresignedS3UrlTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
+
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
 
@@ -15,14 +16,15 @@ defmodule SanbaseWeb.Graphql.PresignedS3UrlTest do
 
   @url "https://s3.eu-central-1.amazonaws.com/api-users-datasets/dataset?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=test_id%2F20221121%2Feu-central-1%2Fs3%2Faws4_request&X-Amz-Date=20221121T100458Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=signature"
   test "get a presigned S3 url", context do
-    Sanbase.Mock.prepare_mock2(&PresignedS3Url.S3.generate_presigned_url/3, {:ok, @url})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      url =
-        get_presigned_s3_url(context.conn, "dataset")
-        |> get_in(["data", "getPresignedS3Url"])
-
-      assert url =~ "https://s3.eu-central-1.amazonaws.com/api-users-datasets/dataset"
+    Mimic.stub(PresignedS3Url.S3, :generate_presigned_url, fn _, _, _ ->
+      {:ok, @url}
     end)
+
+    url =
+      get_presigned_s3_url(context.conn, "dataset")
+      |> get_in(["data", "getPresignedS3Url"])
+
+    assert url =~ "https://s3.eu-central-1.amazonaws.com/api-users-datasets/dataset"
   end
 
   test "presigned url S3 expires", context do
@@ -36,20 +38,89 @@ defmodule SanbaseWeb.Graphql.PresignedS3UrlTest do
       ]
       |> Sanbase.Mock.wrap_consecutives(arity: 0)
 
-    Sanbase.Mock.prepare_mock(Sanbase.PresignedS3Url.S3, :utc_now, dt_mock)
-    |> Sanbase.Mock.prepare_mock2(&PresignedS3Url.S3.generate_presigned_url/3, {:ok, @url})
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      # # dt is mocked as now
-      _url = get_presigned_s3_url(context.conn, "dataset")
+    Mimic.stub(Sanbase.PresignedS3Url.S3, :utc_now, dt_mock)
 
-      # # dt is mocked as now + expires_in + 10 seconds
-      error_msg =
-        get_presigned_s3_url(context.conn, "dataset")
-        |> get_in(["errors", Access.at(0), "message"])
-
-      assert_called(Sanbase.PresignedS3Url.S3.utc_now())
-      assert error_msg =~ "A presigned S3 URL has been generated and has already expired at"
+    Mimic.stub(PresignedS3Url.S3, :generate_presigned_url, fn _, _, _ ->
+      {:ok, @url}
     end)
+
+    # # dt is mocked as now
+    _url = get_presigned_s3_url(context.conn, "dataset")
+
+    # # dt is mocked as now + expires_in + 10 seconds
+    error_msg =
+      get_presigned_s3_url(context.conn, "dataset")
+      |> get_in(["errors", Access.at(0), "message"])
+
+    assert called?(Sanbase.PresignedS3Url.S3, :utc_now, [])
+    assert error_msg =~ "A presigned S3 URL has been generated and has already expired at"
+  end
+
+  test "an empty object returns an error and no URL is generated", context do
+    Mimic.stub(PresignedS3Url.S3, :generate_presigned_url, fn _, _, _ ->
+      {:ok, @url}
+    end)
+
+    result = get_presigned_s3_url(context.conn, "")
+
+    assert get_in(result, ["data", "getPresignedS3Url"]) == nil
+    assert get_in(result, ["errors", Access.at(0), "message"]) =~ "object can't be blank"
+    refute called?(PresignedS3Url.S3, :generate_presigned_url, [:_, :_, :_])
+  end
+
+  test "a whitespace-only object returns an error and no URL is generated", context do
+    Mimic.stub(PresignedS3Url.S3, :generate_presigned_url, fn _, _, _ ->
+      {:ok, @url}
+    end)
+
+    result = get_presigned_s3_url(context.conn, "   ")
+
+    assert get_in(result, ["data", "getPresignedS3Url"]) == nil
+    assert get_in(result, ["errors", Access.at(0), "message"]) =~ "object can't be blank"
+    refute called?(PresignedS3Url.S3, :generate_presigned_url, [:_, :_, :_])
+  end
+
+  test "an object key that is not a plain dataset path is rejected", context do
+    Mimic.stub(PresignedS3Url.S3, :generate_presigned_url, fn _, _, _ ->
+      {:ok, @url}
+    end)
+
+    for object <- [
+          "/dataset",
+          "a//b",
+          "../dataset",
+          "datasets/../other",
+          "./dataset",
+          "data set",
+          "dataset?x=1",
+          String.duplicate("a", 256),
+          String.duplicate("a", 513)
+        ] do
+      result = get_presigned_s3_url(context.conn, object)
+
+      assert get_in(result, ["data", "getPresignedS3Url"]) == nil
+      assert get_in(result, ["errors", Access.at(0), "message"]) =~ "not a valid dataset name"
+    end
+
+    refute called?(PresignedS3Url.S3, :generate_presigned_url, [:_, :_, :_])
+  end
+
+  test "an object key of the maximum length is stored", context do
+    object = String.duplicate("a", 255)
+
+    Mimic.stub(PresignedS3Url.S3, :generate_presigned_url, fn _, _, _ ->
+      {:ok, @url}
+    end)
+
+    result = get_presigned_s3_url(context.conn, object)
+
+    assert get_in(result, ["data", "getPresignedS3Url"]) == @url
+  end
+
+  test "plain dataset paths are accepted" do
+    for object <- ["dataset", "datasets/2024/prices.csv.gz", "a-b_c.d/e"] do
+      assert PresignedS3Url.valid_object_key?(object)
+    end
   end
 
   defp get_presigned_s3_url(conn, object) do

@@ -12,7 +12,7 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.Scraper do
   plug(ErrorCatcher.Middleware)
   plug(Tesla.Middleware.BaseUrl, "https://coinmarketcap.com/currencies")
   plug(Tesla.Middleware.FollowRedirects, max_redirects: 10)
-  plug(Tesla.Middleware.Compression)
+  plug(Tesla.Middleware.Compression, max_body_size: 32 * 1024 * 1024)
   plug(Tesla.Middleware.Logger)
 
   def fetch_project_page(coinmarketcap_id) do
@@ -48,7 +48,6 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.Scraper do
       project_info
       | name: project_info.name || name(html),
         ticker: project_info.ticker || ticker(html),
-        main_contract_address: project_info.main_contract_address || main_contract_address(html),
         website_link: project_info.website_link || website_link(html),
         github_link: project_info.github_link || github_link(html),
         etherscan_token_name: project_info.etherscan_token_name || etherscan_token_name(html)
@@ -58,52 +57,63 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.Scraper do
   # Private functions
 
   defp name(html) do
-    Floki.attribute(html, ".logo-32x32", "alt")
+    Floki.attribute(html, "[data-role='coin-name']", "title")
     |> List.first()
   end
 
   defp ticker(html) do
-    case Floki.find(html, "h1 > .text-bold.h3.text-gray.text-large") do
-      [{_, _, [str]}] when is_binary(str) ->
-        str
-        |> String.replace(~r/[\(\)]/, "")
+    Floki.attribute(html, "[data-role='coin-symbol']", "text")
+    |> List.first()
+    |> case do
+      nil ->
+        Floki.find(html, "[data-role='coin-symbol']")
+        |> Floki.text()
+        |> String.trim()
 
-      _ ->
-        nil
+      ticker ->
+        ticker
     end
   end
 
   defp website_link(html) do
-    Floki.attribute(html, ".bottom-margin-2x a:fl-contains('Website')", "href")
-    |> List.first()
+    website_link =
+      Floki.attribute(html, "a[data-test='chip-website-link']", "href")
+      |> List.first()
+
+    # Handle protocol-relative URLs (starting with //)
+    case website_link do
+      nil -> nil
+      "//" <> _ = url -> "https:#{url}"
+      url when is_binary(url) -> url
+      _ -> nil
+    end
   end
 
   defp github_link(html) do
+    # First try to find GitHub link in the socials section
     github_link =
-      Floki.attribute(html, "a:fl-contains('Source Code')", "href")
+      Floki.attribute(
+        html,
+        "[data-test='section-coin-stats-socials'] a[href*='github.com']",
+        "href"
+      )
       |> List.first()
 
-    if github_link && String.contains?(github_link, "https://github.com/") do
-      github_link
+    case github_link do
+      "//" <> _ = url -> "https:#{url}"
+      url when is_binary(url) -> url
+      _ -> nil
     end
   end
 
   defp etherscan_token_name(html) do
-    Floki.attribute(html, "a:fl-contains('Explorer')", "href")
+    Floki.attribute(
+      html,
+      "[data-test='section-coin-stats-explorers'] a[href*='etherscan.io']",
+      "href"
+    )
     |> Enum.map(fn link ->
-      Regex.run(~r{https://etherscan.io/token/(.+)}, link)
-    end)
-    |> Enum.find(& &1)
-    |> case do
-      nil -> nil
-      list -> List.last(list)
-    end
-  end
-
-  defp main_contract_address(html) do
-    Floki.attribute(html, "a:fl-contains('Explorer')", "href")
-    |> Enum.map(fn link ->
-      Regex.run(~r{https://ethplorer.io/address/(.+)}, link)
+      Regex.run(~r{etherscan.io/token/(.+)}, link)
     end)
     |> Enum.find(& &1)
     |> case do

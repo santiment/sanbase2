@@ -10,12 +10,15 @@ defmodule Sanbase.Project.Multichain do
   alias Sanbase.Project
 
   @prefix_mapping %{
+    "aave-" => %{ecosystem: "Aave"},
     "arb-" => %{ecosystem: "Arbitrum"},
     "o-" => %{ecosystem: "Optimism"},
     "a-" => %{ecosystem: "Avalanche"},
     "p-" => %{ecosystem: "Polygon"},
-    "bnb-" => %{ecosystem: "BNB Chain"}
+    "bnb-" => %{ecosystem: "BNB Chain"},
+    "sol-" => %{ecosystem: "Solana"}
   }
+  def prefix_mapping(), do: @prefix_mapping
 
   @doc """
   Marks a project as a multichain project

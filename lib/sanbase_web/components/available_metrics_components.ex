@@ -2,45 +2,7 @@ defmodule SanbaseWeb.AvailableMetricsComponents do
   use Phoenix.Component
 
   alias SanbaseWeb.CoreComponents
-
-  attr(:phx_click, :string, required: true)
-  attr(:display_text, :string, required: true)
-  attr(:class, :string, required: false, default: nil)
-  attr(:rest, :global, doc: "the arbitrary HTML attributes to add to the flash container")
-
-  def event_button(assigns) do
-    ~H"""
-    <button
-      phx-click={@phx_click}
-      class={[
-        "phx-submit-loading:opacity-75 rounded-lg my-1 py-2 px-3 text-sm font-semibold leading-6 text-white",
-        @class
-      ]}
-      {@rest}
-    >
-      {@display_text}
-    </button>
-    """
-  end
-
-  attr :href, :string, required: true
-  attr :text, :string, required: true
-  attr :icon, :string, required: false, default: nil
-  attr :target, :string, default: "_self"
-
-  def link_button(assigns) do
-    ~H"""
-    <.link
-      href={@href}
-      class="text-gray-900 bg-white hover:bg-gray-100 border border-gray-200 font-medium rounded-lg text-sm px-5 py-2.5 text-center inline-flex items-center gap-x-2"
-      target={@target}
-      rel="noreferrer noopener"
-    >
-      <CoreComponents.icon :if={@icon} name={@icon} />
-      {@text}
-    </.link>
-    """
-  end
+  alias SanbaseWeb.PopoverComponent
 
   @doc ~s"""
   The styled button is used to link to documentation and
@@ -57,53 +19,53 @@ defmodule SanbaseWeb.AvailableMetricsComponents do
       href={@href}
       class={[
         if(@disabled,
-          do: "pointer-events-none bg-gray-100 text-gray-400",
-          else: "bg-white hover:bg-gray-100 text-gray-900"
+          do: "pointer-events-none bg-base-200 text-base-content/40",
+          else: "bg-base-100 hover:bg-base-200 text-base-content"
         ),
-        "border border-gray-200 font-medium rounded-lg text-sm px-5 py-2.5 text-center inline-flex items-center gap-x-2"
+        "border border-base-300 font-medium rounded-lg text-sm px-5 py-2.5 text-center inline-flex items-center gap-x-2"
       ]}
     >
-      <CoreComponents.icon :if={@icon} name={@icon} class="text-gray-500" />
+      <CoreComponents.icon :if={@icon} name={@icon} class="text-base-content/60" />
       {@text}
     </.link>
     """
   end
 
   @doc ~s"""
-
+  Thin wrapper over `SanbaseWeb.PopoverComponent.popover/1` for the
+  AvailableMetrics tables. When `popover_target_text` is blank the trigger
+  is rendered as plain text — no popover.
   """
   attr :display_text, :string, required: true
   attr :popover_target, :string, required: true
-  attr :popover_target_text, :string, required: true
+  attr :popover_target_text, :any, default: nil
   attr :popover_placement, :string, default: "right"
   attr :popover_class, :string, default: nil
 
   def popover(assigns) do
-    ~H"""
-    <div class="relative">
-      <div
-        data-popover-target={@popover_target}
-        data-popover-style="light"
-        data-popover-placement={@popover_placement}
-      >
-        <span class="border-b border-dotted border-gray-500 hover:cursor-help hover:text-blue-500 hover:border-blue-500">
-          {@display_text}
-        </span>
-      </div>
-
-      <div
+    if popover_text?(assigns.popover_target_text) do
+      ~H"""
+      <PopoverComponent.popover
         id={@popover_target}
-        role="tooltip"
-        class={[
-          "absolute max-h-[580px] min-w-[860px] overflow-y-auto z-10 invisible inline-block px-8 py-6 text-sm font-medium text-gray-600 bg-white border border-gray-200 rounded-lg shadow-2xl sans",
-          @popover_class
-        ]}
+        placement={@popover_placement}
+        class={@popover_class}
       >
+        <:trigger>
+          <span class="border-b border-dotted border-base-content/40 hover:text-primary hover:border-primary">
+            {@display_text}
+          </span>
+        </:trigger>
         <span class="[&>pre]:font-sans">{@popover_target_text}</span>
-      </div>
-    </div>
-    """
+      </PopoverComponent.popover>
+      """
+    else
+      ~H"<span>{@display_text}</span>"
+    end
   end
+
+  defp popover_text?(nil), do: false
+  defp popover_text?(text) when is_binary(text), do: String.trim(text) != ""
+  defp popover_text?(_), do: false
 
   @doc ~S"""
   Renders a table with generic styling.
@@ -125,6 +87,16 @@ defmodule SanbaseWeb.AvailableMetricsComponents do
     doc: "the function for mapping each row before calling the :col and :action slots"
   )
 
+  attr(:section_label, :any,
+    default: nil,
+    doc: """
+    fun(row) -> label. Rows that share a label are one section: the label is
+    rendered as a full-width heading row above the first row of each section.
+    Expects the rows to already be sorted by section - a label that reappears
+    after a different one starts a second section. Ignored for streams.
+    """
+  )
+
   slot :col, required: true do
     attr(:label, :string)
     attr(:col_class, :string)
@@ -136,74 +108,141 @@ defmodule SanbaseWeb.AvailableMetricsComponents do
   slot(:action, doc: "the slot for showing user actions in the last table column")
 
   def table_with_popover_th(assigns) do
+    stream? = match?(%Phoenix.LiveView.LiveStream{}, assigns.rows)
+
     assigns =
-      with %{rows: %Phoenix.LiveView.LiveStream{}} <- assigns do
-        assign(assigns, row_id: assigns.row_id || fn {id, _item} -> id end)
-      end
+      assign(assigns,
+        stream?: stream?,
+        row_id: assigns.row_id || if(stream?, do: fn {id, _item} -> id end),
+        # Streams can be consumed only by a for comprehension in the template, so
+        # sections (which need to look at the previous row) are not supported for them.
+        sectioned_rows:
+          if(stream?, do: [], else: sectioned_rows(assigns.rows, assigns.section_label)),
+        column_count: length(assigns.col) + if(assigns.action == [], do: 0, else: 1)
+      )
 
     ~H"""
-    <div class="overflow-y-auto px-4 sm:overflow-visible sm:px-0">
-      <table class="w-[40rem] mt-11 sm:w-full">
-        <thead class="text-sm text-left leading-6 text-zinc-500">
+    <%!-- overflow-x-auto makes this div a vertical scroll container too (CSS forces
+    overflow-y to auto). The pb-1 keeps the row hover backgrounds, which stick out
+    1px below the last row, inside the padding so the div does not get a tiny
+    vertical scroll that captures the mouse wheel. --%>
+    <div class="w-full overflow-x-auto px-4 sm:px-0 pb-1">
+      <table class="mt-11 w-max min-w-full text-left">
+        <thead class="text-sm text-left leading-6 text-base-content/60">
           <tr>
-            <th :for={col <- @col} class="p-0 pr-6 pb-4 font-normal">
+            <th
+              :for={{col, i} <- Enum.with_index(@col)}
+              class={[
+                "p-0 pr-6 pb-4 font-normal whitespace-nowrap",
+                i == 0 && "sticky left-0 z-20 bg-base-100"
+              ]}
+            >
               <.popover
                 display_text={col[:label]}
                 popover_target={col[:popover_target]}
                 popover_target_text={col[:popover_target_text]}
                 popover_placement={col[:popover_placement] || "bottom"}
-                popover_class="min-w-[600px]"
               />
             </th>
           </tr>
         </thead>
         <tbody
           id={@id}
-          phx-update={match?(%Phoenix.LiveView.LiveStream{}, @rows) && "stream"}
-          class="relative divide-y divide-zinc-100 border-t border-zinc-200 text-sm leading-6 text-zinc-700"
+          phx-update={@stream? && "stream"}
+          class="relative divide-y divide-base-300 border-t border-base-300 text-sm leading-6 text-base-content/80"
         >
-          <tr :for={row <- @rows} id={@row_id && @row_id.(row)} class="group hover:bg-zinc-50">
-            <td
-              :for={{col, i} <- Enum.with_index(@col)}
-              phx-click={@row_click && @row_click.(row)}
-              class={["relative p-0", col[:col_class], @row_click && "hover:cursor-pointer"]}
-            >
-              <div class="block py-4 pr-6">
-                <span class="absolute -inset-y-px right-0 -left-4 group-hover:bg-zinc-50 sm:rounded-l-xl" />
-                <span class={["relative", i == 0 && "text-zinc-900"]}>
-                  {render_slot(col, @row_item.(row))}
-                </span>
-              </div>
-            </td>
-            <td :if={@action != []} class="relative w-14 p-0">
-              <div class="relative whitespace-nowrap py-4 text-right text-sm font-medium">
-                <span class="absolute -inset-y-px -right-4 left-0 group-hover:bg-zinc-50 sm:rounded-r-xl" />
-                <span
-                  :for={action <- @action}
-                  class="relative ml-4 font-semibold leading-6 text-zinc-900 hover:text-zinc-700"
-                >
-                  {render_slot(action, @row_item.(row))}
-                </span>
-              </div>
-            </td>
-          </tr>
+          <%= if @stream? do %>
+            <.table_body_row
+              :for={row <- @rows}
+              row={row}
+              row_id={@row_id}
+              row_click={@row_click}
+              row_item={@row_item}
+              col={@col}
+              action={@action}
+            />
+          <% else %>
+            <%= for {row, section} <- @sectioned_rows do %>
+              <tr :if={section} class="bg-base-200/60">
+                <td colspan={@column_count} class="sticky left-0 z-10 bg-base-200/60 p-0">
+                  <div class="py-2 px-6 text-sm font-semibold text-base-content whitespace-nowrap">
+                    {section}
+                  </div>
+                </td>
+              </tr>
+              <.table_body_row
+                row={row}
+                row_id={@row_id}
+                row_click={@row_click}
+                row_item={@row_item}
+                col={@col}
+                action={@action}
+              />
+            <% end %>
+          <% end %>
         </tbody>
       </table>
     </div>
     """
   end
 
-  def th(assigns) do
+  attr(:row, :any, required: true)
+  attr(:row_id, :any, required: true)
+  attr(:row_click, :any, required: true)
+  attr(:row_item, :any, required: true)
+  attr(:col, :list, required: true)
+  attr(:action, :list, required: true)
+
+  defp table_body_row(assigns) do
     ~H"""
-    <th class="px-5 py-3 text-xs font-semibold tracking-wider text-left text-gray-600 uppercase bg-gray-100 border-b-2 border-gray-200">
-      {@field}
-    </th>
+    <tr id={@row_id && @row_id.(@row)} class="group hover:bg-base-200">
+      <td
+        :for={{col, i} <- Enum.with_index(@col)}
+        phx-click={@row_click && @row_click.(@row)}
+        class={[
+          "relative p-0",
+          col[:col_class],
+          @row_click && "hover:cursor-pointer",
+          i == 0 && "sticky left-0 z-10 bg-base-100 group-hover:bg-base-200"
+        ]}
+      >
+        <div class="block py-4 px-6">
+          <span class={[
+            "absolute -inset-y-px right-0 left-0 group-hover:bg-base-200",
+            i == 0 && "-left-8 sm:rounded-l-xl",
+            i == length(@col) - 1 && @action == [] && "-right-8 sm:rounded-r-xl"
+          ]} />
+          <span class={["relative", i == 0 && "font-medium text-base-content"]}>
+            {render_slot(col, @row_item.(@row))}
+          </span>
+        </div>
+      </td>
+      <td :if={@action != []} class="relative w-14 p-0">
+        <div class="relative whitespace-nowrap py-4 text-right text-sm font-medium">
+          <span class="absolute -inset-y-px -right-8 left-0 group-hover:bg-base-200 sm:rounded-r-xl" />
+          <span
+            :for={action <- @action}
+            class="relative ml-4 font-semibold leading-6 text-base-content hover:text-base-content/70"
+          >
+            {render_slot(action, @row_item.(@row))}
+          </span>
+        </div>
+      </td>
+    </tr>
     """
   end
 
-  def td(assigns) do
-    ~H"""
-    <td class="px-5 py-5 text-sm bg-white border-b border-gray-200">{@value}</td>
-    """
+  # Pairs every row with the section heading to render above it, or nil when the
+  # previous row was already in that section.
+  defp sectioned_rows(rows, nil), do: Enum.map(rows, &{&1, nil})
+
+  defp sectioned_rows(rows, section_label) when is_function(section_label, 1) do
+    rows
+    |> Enum.map_reduce(:none, fn row, previous ->
+      label = section_label.(row)
+
+      {{row, if(label == previous, do: nil, else: label)}, label}
+    end)
+    |> elem(0)
   end
 end

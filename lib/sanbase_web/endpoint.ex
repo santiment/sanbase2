@@ -2,7 +2,6 @@ defmodule SanbaseWeb.Endpoint do
   use Sentry.PlugCapture
   use Phoenix.Endpoint, otp_app: :sanbase
   use SanbaseWeb.Endpoint.ErrorHandler
-  use Absinthe.Phoenix.Endpoint
 
   alias Sanbase.Utils.Config
 
@@ -15,15 +14,27 @@ defmodule SanbaseWeb.Endpoint do
     signing_salt: "grT-As16"
   ]
 
-  socket("/socket", SanbaseWeb.UserSocket, websocket: true, check_origin: false)
+  @websocket_allowed_origins [
+    "//*.santiment.net",
+    "//*.santiment.network",
+    "//*.scorearena.ai",
+    "//*.sanitize.page",
+    "//*.sanbase-admin.stage.san",
+    "//sanbase-admin.stage.san",
+    "//*.sanbase-admin.production.san",
+    "//sanbase-admin.production.san",
+    "//localhost"
+  ]
+
+  socket("/socket", SanbaseWeb.UserSocket, websocket: [check_origin: @websocket_allowed_origins])
 
   socket("/live", Phoenix.LiveView.Socket,
     websocket: [
       connect_info: [
         session: {SanbaseWeb.LiveViewUtils, :session_options, [@session_options]}
-      ]
-    ],
-    check_origin: false
+      ],
+      check_origin: @websocket_allowed_origins
+    ]
   )
 
   # Serve at "/" the static files from "priv/static" directory.
@@ -34,34 +45,58 @@ defmodule SanbaseWeb.Endpoint do
     at: "/",
     from: :sanbase,
     gzip: false,
-    only: SanbaseWeb.static_paths()
+    only: SanbaseWeb.static_paths(),
+    cache_control_for_etags: "public, max-age=86400, immutable"
   )
 
   # Prometheus /metrics endpoint
   plug(PromEx.Plug, prom_ex_module: SanbaseWeb.Prometheus)
 
-  # Code reloading can be explicitly enabled under the
-  # :code_reloader configuration of your endpoint.
-  if code_reloading? do
-    plug(Phoenix.CodeReloader)
-  end
-
   if Code.ensure_loaded?(Tidewave) do
     plug Tidewave
   end
 
-  plug(Plug.RequestId)
-  plug(Plug.Logger)
+  # Code reloading can be explicitly enabled under the
+  # :code_reloader configuration of your endpoint.
+  if code_reloading? do
+    socket("/phoenix/live_reload/socket", Phoenix.LiveReloader.Socket)
+    plug(Phoenix.CodeReloader)
+    plug(Phoenix.LiveReloader)
+  end
 
-  # This plug should be placed before Plug.Parsers because it is reading the
-  # request body and it can be read only once and if used anywhere else should be stored
+  plug(Plug.RequestId)
+  # Real client IP behind Cloudflare. Before everything that reads conn.remote_ip.
+  plug(SanbaseWeb.Plug.ClientIp)
+  plug(SanbaseWeb.Plug.RequestContextPlug)
+  # Logs like Plug.Logger but redacts the secrets embedded in some URL paths.
+  plug(SanbaseWeb.Plug.RedactedLogger)
+
+  # Reject compressed request bodies (`Content-Encoding: br`, `gzip`, ...) with 415 -
+  # nothing in the stack decodes them. Header-only check, so it runs before every plug
+  # that reads the body.
+  plug(SanbaseWeb.Plug.RejectCompressedBody)
+
+  # Before Plug.Parsers: it reads the request body, which can only be read once.
   plug(SanbaseWeb.Plug.VerifyStripeWebhook)
+
+  # AWS SNS posts JSON with `Content-Type: text/plain`, which Plug.Parsers passes through
+  # unparsed (pass: ["*/*"]). Rewritten to application/json, before Plug.Parsers, so SNS
+  # webhooks are parsed.
+  plug(SanbaseWeb.Plug.SnsContentType)
+
+  # Deliberately bigger than the FileStore limit: Plug.Parsers.length covers the full
+  # multipart body - headers and other parts included - before FileStore.validate/1 runs.
+  parser_length =
+    if System.get_env("CONTAINER_TYPE") in ["admin", "all"], do: 60_000_000, else: 15_000_000
 
   plug(
     Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json, Absinthe.Plug.Parser],
     pass: ["*/*"],
-    json_decoder: Jason
+    json_decoder: Jason,
+    # Room for the bigger report files uploaded via the admin panel - the file store allows
+    # bigger files on the admin pod than on the web pod.
+    length: parser_length
   )
 
   plug(Sentry.PlugContext)
@@ -80,6 +115,12 @@ defmodule SanbaseWeb.Endpoint do
 
   def project_url(slug) when is_binary(slug) do
     Path.join([frontend_url(), "charts?slug=#{slug}"])
+  end
+
+  def insight_url(insight_id) do
+    website_url()
+    |> Path.join("/insights/read")
+    |> Path.join(to_string(insight_id))
   end
 
   def sonar_url() do

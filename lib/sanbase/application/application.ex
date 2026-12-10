@@ -9,42 +9,41 @@ defmodule Sanbase.Application do
   alias Sanbase.EventBus.KafkaExporterSubscriber
 
   def start(_type, _args) do
-    Code.ensure_loaded?(Envy) && Envy.auto_load()
+    # .env files are loaded in config/runtime.exs via Sanbase.EnvConfigLoader.auto_load/0
 
     # Container type is one of: web, scrapers, signals, all
     container_type = container_type()
 
     print_starting_log(container_type)
 
-    # Do some initialization. This includes increasing the backtrace depth,
-    # starting the event bus, etc.
+    # Increase the backtrace depth, start the event bus, etc.
     init(container_type)
 
     # Get the proper children that have to be started in the current container type
     {children, opts} = children_opts(container_type)
 
-    # Some of the children must be expliclitly started before others. Because the
-    # container type `all` is a combination of all other container types, we need to
-    # additionally prepend these children, otherwise they can end up in the middle
-    # of the list
+    # Some children must start before others. `all` combines every other container type,
+    # so these are prepended explicitly or they end up mid-list.
     prepended_children = prepended_children(container_type)
 
-    # This list contains all children that are common to all container types. These
-    # include some Ecto adapters, Telemetry, Phoenix Endpoint, etc.
+    # Children common to all container types: Ecto adapters, Telemetry, Endpoint, etc.
     common_children = common_children()
 
-    # Combine all the children to be started. Run a normalization. This normalization
-    # takes care of the results of some custom `start_in` and `start_if` custom cases.
-    # They might return `nil` to signal that they don't have to be started and these
-    # values need to be cleaned.
+    # `start_in`/`start_if` return `nil` for a child that is not started - clean those out.
     children =
       (prepended_children ++ common_children ++ children)
       |> Sanbase.ApplicationUtils.normalize_children()
       |> Enum.uniq()
 
     :logger.add_handler(:sanbase_sentry_handler, Sentry.LoggerHandler, %{
+      # No handler-wide :rate_limiting: it counts every report before
+      # Sanbase.Sentry.BeforeSend, so one flooding issue would use it up and drop
+      # the reports of unrelated issues. The per-issue throttle there limits floods.
       config: %{metadata: [:file, :line]}
     })
+
+    # Redact Absinthe/Ecto log lines for users with NDA-protected activity.
+    Sanbase.Logger.MaybeHideActivityTraces.install!()
 
     case Supervisor.start_link(children, opts) do
       {:ok, _} = ok ->
@@ -57,8 +56,7 @@ defmodule Sanbase.Application do
   end
 
   def init(container_type) do
-    # Increase the backtrace depth here and not in the phoenix config
-    # so it applies to all non-phoenix work, too
+    # Set here, not in the phoenix config, so it applies to non-phoenix work too.
     :erlang.system_flag(:backtrace_depth, 20)
 
     Sanbase.EventBus.init()
@@ -69,6 +67,8 @@ defmodule Sanbase.Application do
         Sanbase.Application.Web.init()
         Sanbase.Application.Scrapers.init()
         Sanbase.Application.Alerts.init()
+        Sanbase.Application.Queries.init()
+        Sanbase.Application.Mcp.init()
 
       "admin" ->
         Sanbase.Application.Admin.init()
@@ -84,6 +84,9 @@ defmodule Sanbase.Application do
 
       "queries" ->
         Sanbase.Application.Queries.init()
+
+      "mcp" ->
+        Sanbase.Application.Mcp.init()
 
       _ ->
         Sanbase.Application.Web.init()
@@ -111,6 +114,9 @@ defmodule Sanbase.Application do
       type when type in ["alerts", "signals"] ->
         Logger.info("Starting Alerts Sanbase.")
 
+      "mcp" ->
+        Logger.info("Starting MCP Sanbase.")
+
       unknown ->
         Logger.warning("Unkwnown type #{inspect(unknown)}. Starting a default web container.")
         Logger.info("Starting Web Sanbase.")
@@ -124,11 +130,13 @@ defmodule Sanbase.Application do
         {scrapers_children, _} = Sanbase.Application.Scrapers.children()
         {alerts_children, _} = Sanbase.Application.Alerts.children()
         {admin_children, _} = Sanbase.Application.Admin.children()
-        {queries_children, _} = Sanbase.Application.Admin.children()
+        {queries_children, _} = Sanbase.Application.Queries.children()
+        {mcp_children, _} = Sanbase.Application.Mcp.children()
 
         children =
           web_children ++
-            scrapers_children ++ alerts_children ++ admin_children ++ queries_children
+            scrapers_children ++
+            alerts_children ++ admin_children ++ queries_children ++ mcp_children
 
         children = children |> Enum.uniq()
 
@@ -155,6 +163,9 @@ defmodule Sanbase.Application do
 
       type when type in ["alerts", "signals"] ->
         Sanbase.Application.Alerts.children()
+
+      "mcp" ->
+        Sanbase.Application.Mcp.children()
 
       _unknown ->
         Sanbase.Application.Web.children()
@@ -199,21 +210,6 @@ defmodule Sanbase.Application do
         fn ->
           container_type in ["all", "web"]
         end
-      ),
-
-      # sanbase_user_intercom_attributes exporter is started only in `scrapers` and `all` pods.
-      start_if(
-        fn ->
-          Sanbase.KafkaExporter.child_spec(
-            id: :sanbase_user_intercom_attributes,
-            name: :sanbase_user_intercom_attributes,
-            topic: "sanbase_user_intercom_attributes",
-            buffering_max_messages: 5_000,
-            can_send_after_interval: 250,
-            kafka_flush_timeout: 1000
-          )
-        end,
-        fn -> container_type in ["all", "scrapers"] end
       ),
 
       # Prices exporter is started only in `scrapers` and `all` pods.
@@ -281,37 +277,47 @@ defmodule Sanbase.Application do
         )
       end
 
+    # mcp only needs BusinessMaxUser, for the dev MCP SQL tools.
+    clickhouse_mcp_children =
+      start_in_and_if(
+        fn -> {Sanbase.ClickhouseRepo.BusinessMaxUser, pool_size: 3} end,
+        [:dev, :prod],
+        fn -> container_type() == "mcp" and Sanbase.ClickhouseRepo.enabled?() end
+      )
+
     [
+      Sanbase.Logger.ActivityTracesFilterWatchdog,
+
+      # Per-issue limits for the events sent to Sentry
+      Sanbase.Sentry.Throttle,
+
       # Telemetry metrics
       SanbaseWeb.Telemetry,
 
       # Prometheus metrics
       SanbaseWeb.Prometheus,
-
-      # Start the Postgres Ecto repository
       Sanbase.Repo,
 
-      # Start the main ClickhouseRepo. This is started in all
-      # pods as each pod will need it.
+      # The main ClickhouseRepo, needed by every pod.
       start_in_and_if(
         fn -> Sanbase.ClickhouseRepo end,
         [:dev, :prod],
         fn -> Sanbase.ClickhouseRepo.enabled?() end
       ),
-
-      # Start the main clickhouse read-only repos
       clickhouse_readonly_children,
-
-      # Start the clickhouse read-only repos for different plans
       clickhouse_readonly_per_plan_children,
-
-      # Start the Task Supervisor
+      clickhouse_mcp_children,
       {Task.Supervisor, [name: Sanbase.TaskSupervisor]},
 
-      # Star the API call service
+      # Deep research runners keep a run alive across LiveView disconnects.
+      {Registry, [keys: :unique, name: Sanbase.DeepResearch.Registry]},
+      {DynamicSupervisor, [name: Sanbase.DeepResearch.RunnerSupervisor, strategy: :one_for_one]},
       Sanbase.ApiCallLimit.ETS,
 
-      # Start telegram rate limiter. Used both in web and alerts
+      # Hammer rate limiter backend (ETS)
+      {Sanbase.RateLimit, [clean_period: :timer.minutes(10), key_older_than: :timer.hours(4)]},
+
+      # Telegram rate limiter, used both in web and alerts
       Sanbase.ExternalServices.RateLimiting.Server.child_spec(
         :telegram_bot_rate_limiting_server,
         scale: 1000,
@@ -326,21 +332,12 @@ defmodule Sanbase.Application do
          name: Sanbase.Cache.name(),
          ttl_check_interval: :timer.seconds(30),
          global_ttl: :timer.minutes(5),
-         acquire_lock_timeout: 60_000
+         # Must exceed the ClickHouse budget bounding the lock holder (85s).
+         # See docs/timeouts.md.
+         acquire_lock_timeout: 102_000
        ]},
 
-      # Mutex for forcing sequential execution when updating api call limits
-      start_if(
-        fn ->
-          Supervisor.child_spec(
-            {Mutex, name: Sanbase.ApiCallLimitMutex},
-            id: Sanbase.ApiCallLimitMutex
-          )
-        end,
-        fn -> container_type() in ["web", "all"] end
-      ),
-
-      # Start the graphQL in-memory cache
+      # GraphQL in-memory cache
       start_if(
         fn ->
           SanbaseWeb.Graphql.Cache.child_spec(
@@ -351,24 +348,26 @@ defmodule Sanbase.Application do
         fn -> container_type() in ["web", "all"] end
       ),
 
-      # Service for fast checking if a slug is valid
-      # `:available_slugs_module` option changes the module
-      # used in test env to another one, this one is unused
+      # Log GraphQL cache stats and sweep the oldest entries past max_payload_mb()
+      start_if(
+        fn -> SanbaseWeb.Graphql.CacheMonitor end,
+        fn -> container_type() in ["web", "all"] end
+      ),
+
+      # Per-pod BEAM/OS memory stats, shown at /admin/memory_stats
+      start_if(
+        fn -> Sanbase.Monitoring.MemoryCollector end,
+        fn -> Sanbase.Monitoring.MemoryCollector.enabled?() end
+      ),
+
+      # Fast slug validity check. `:available_slugs_module` swaps the module in tests.
       start_in(Sanbase.AvailableSlugs, [:dev, :prod]),
-
-      # Start the PubSub
       {Phoenix.PubSub, name: Sanbase.PubSub},
-
-      # Start the Presence
       SanbaseWeb.Presence,
-
-      # Start the endpoint when the application starts
       SanbaseWeb.Endpoint,
 
-      # Drain the running connections before closing. This will allow the
-      # currently executing API calls to finish. The drainer first makes
-      # the TCP acceptor to stop accepting new connections and then waits
-      # until there are no connections or 30 seconds pass.
+      # Drain running connections so executing API calls finish: the acceptor stops taking
+      # new connections, then waits for the rest, up to 30 seconds.
       {SanbaseWeb.ConnectionDrainer, shutdown: 30_000, ranch_ref: SanbaseWeb.Endpoint.HTTP},
 
       # Process that starts test-only deps

@@ -74,6 +74,18 @@ defmodule SanbaseWeb.DisagreementTweetsLive do
   end
 
   @impl true
+  def handle_info({:search_tickers, query, field}, socket) do
+    tickers = DisagreementTweets.search_project_tickers(query, 10)
+
+    # Send the results back to the client using a push event
+    {:noreply,
+     push_event(socket, "ticker_suggestions", %{
+       field: field,
+       suggestions: tickers
+     })}
+  end
+
+  @impl true
   def handle_event("change_tab", %{"tab" => tab}, socket) do
     {:noreply, push_patch(socket, to: ~p"/admin/disagreement_tweets?tab=#{tab}")}
   end
@@ -113,6 +125,55 @@ defmodule SanbaseWeb.DisagreementTweetsLive do
   end
 
   @impl true
+  def handle_event(
+        "add_asset_direction",
+        %{
+          "tweet_id" => tweet_id,
+          "prediction_direction" => prediction_direction,
+          "base_asset" => base_asset,
+          "quote_asset" => quote_asset
+        },
+        socket
+      ) do
+    # Clean up empty strings to nils
+    attrs = %{
+      prediction_direction: if(prediction_direction == "", do: nil, else: prediction_direction),
+      base_asset: if(base_asset == "", do: nil, else: String.upcase(base_asset)),
+      quote_asset: if(quote_asset == "", do: nil, else: String.upcase(quote_asset))
+    }
+
+    # Set default quote_asset to USD if base_asset is provided but quote_asset is empty
+    attrs =
+      if attrs.base_asset && !attrs.quote_asset do
+        Map.put(attrs, :quote_asset, "USD")
+      else
+        attrs
+      end
+
+    case DisagreementTweets.update_asset_direction(tweet_id, attrs) do
+      {:ok, _tweet} ->
+        # Reload tweets for current tab
+        send(self(), {:load_tweets, socket.assigns.active_tab})
+        {:noreply, put_flash(socket, :info, "Asset direction added successfully!")}
+
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "Tweet not found")}
+
+      {:error, :not_eligible} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "This tweet is not eligible for asset direction (must be completed and classified as prediction)"
+         )}
+
+      {:error, changeset} ->
+        error_msg = extract_error_message(changeset)
+        {:noreply, put_flash(socket, :error, "Error adding asset direction: #{error_msg}")}
+    end
+  end
+
+  @impl true
   def handle_event("filter_prob_range", %{"min" => min_str, "max" => max_str}, socket) do
     min_prob = String.to_float(min_str)
     max_prob = String.to_float(max_str)
@@ -123,6 +184,25 @@ defmodule SanbaseWeb.DisagreementTweetsLive do
     send(self(), {:load_tweets, socket.assigns.active_tab})
 
     {:noreply, assign(socket, filter_options: filter_options, loading: true)}
+  end
+
+  @impl true
+  def handle_event("search_tickers", params, socket) do
+    # Extract field and query from phx-change form data
+    field =
+      case params["_target"] do
+        [field_name] -> field_name
+        _ -> nil
+      end
+
+    query = if field, do: Map.get(params, field, ""), else: ""
+
+    if field && String.length(String.trim(query)) >= 2 do
+      # Send async message to search for tickers
+      send(self(), {:search_tickers, String.trim(query), field})
+    end
+
+    {:noreply, socket}
   end
 
   defp extract_error_message(changeset) do
@@ -144,13 +224,13 @@ defmodule SanbaseWeb.DisagreementTweetsLive do
   def render(assigns) do
     ~H"""
     <div class="max-w-6xl mx-auto">
-      <div class="bg-white p-4 rounded-lg shadow">
+      <div class="card bg-base-100 border border-base-300 shadow p-4">
         <.disagreement_header title="Tweet Classification" loading={@loading} />
 
         <.tab_navigation active_tab={@active_tab} tabs={tabs()} tab_counts={@tab_counts} />
 
         <div :if={@loading} class="flex justify-center items-center h-16">
-          <p class="text-sm text-gray-500">Loading tweets...</p>
+          <p class="text-sm text-base-content/60">Loading tweets...</p>
         </div>
 
         <div :if={!@loading and not Enum.empty?(@tweets)} class="space-y-4 mt-4">
@@ -159,6 +239,10 @@ defmodule SanbaseWeb.DisagreementTweetsLive do
             tweet={tweet}
             show_classification_buttons={@active_tab == :not_classified_by_me}
             show_results={@active_tab in [:classified_by_me, :completed]}
+            show_asset_direction_form={
+              @active_tab == :completed and tweet.classification_count >= 5 and
+                tweet.experts_is_prediction == true
+            }
             user_id={@current_user.id}
           />
         </div>
@@ -169,26 +253,19 @@ defmodule SanbaseWeb.DisagreementTweetsLive do
 
   defp tab_navigation(assigns) do
     ~H"""
-    <div class="border-b border-gray-200 mb-4">
-      <nav class="-mb-px flex space-x-8">
-        <button
-          :for={{tab_key, tab_label} <- @tabs}
-          phx-click="change_tab"
-          phx-value-tab={tab_key}
-          class={[
-            "py-2 px-1 border-b-2 font-medium text-sm",
-            if(@active_tab == tab_key,
-              do: "border-blue-500 text-blue-600",
-              else: "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"
-            )
-          ]}
-        >
-          {tab_label}
-          <span class="ml-2 bg-gray-100 text-gray-600 py-0.5 px-2 rounded-full text-xs">
-            {get_tab_count(@tab_counts, tab_key)}
-          </span>
-        </button>
-      </nav>
+    <div role="tablist" class="tabs tabs-border mb-4">
+      <button
+        :for={{tab_key, tab_label} <- @tabs}
+        role="tab"
+        phx-click="change_tab"
+        phx-value-tab={tab_key}
+        class={["tab", if(@active_tab == tab_key, do: "tab-active text-primary")]}
+      >
+        {tab_label}
+        <span class="badge badge-sm badge-ghost ml-2">
+          {get_tab_count(@tab_counts, tab_key)}
+        </span>
+      </button>
     </div>
     """
   end

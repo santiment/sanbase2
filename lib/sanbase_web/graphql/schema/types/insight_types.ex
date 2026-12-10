@@ -6,29 +6,27 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
   alias SanbaseWeb.Graphql.Resolvers.{InsightResolver, VoteResolver, UserResolver}
   alias SanbaseWeb.Graphql.SanbaseRepo
 
+  object :insight_category do
+    field(:name, non_null(:string))
+    field(:description, :string)
+  end
+
+  object :insight_category_with_count do
+    field(:name, non_null(:string))
+    field(:description, :string)
+    field(:insights_count, non_null(:integer))
+  end
+
   object :metric_short_description do
     field(:name, non_null(:string))
   end
 
-  object :highlighted_text do
-    field(:highlight, non_null(:boolean))
-    field(:text, non_null(:string))
-  end
-
-  object :post_highlights do
-    field(:title, list_of(:highlighted_text))
-    field(:text, list_of(:highlighted_text))
-    field(:tags, list_of(:highlighted_text))
-    field(:metrics, list_of(:highlighted_text))
-  end
-
-  object :post_search do
-    field(:post, non_null(:post))
-    field(:highlights, :post_highlights)
-  end
-
   object :post_image_data do
     field(:image_url, non_null(:string))
+    field(:image_url_w400, :string)
+    field(:image_url_w800, :string)
+    field(:image_url_w1200, :string)
+    field(:image_url_w2000, :string)
   end
 
   object :post do
@@ -40,7 +38,10 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
 
     field(:title, non_null(:sanitized_string_no_tags))
     field(:short_desc, :sanitized_html_subset_string)
-    field(:text, :sanitized_html_subset_string)
+
+    field :text, :sanitized_html_subset_string do
+      resolve(&InsightResolver.text/3)
+    end
 
     field :pulse_text, :sanitized_html_subset_string do
       resolve(&InsightResolver.pulse_text/3)
@@ -51,7 +52,7 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
     field(:ready_state, :string)
 
     field :images, list_of(:post_image_data) do
-      resolve(&InsightResolver.extract_images_from_text/3)
+      resolve(&InsightResolver.resolve_images/3)
     end
 
     field(:tags, list_of(:tag))
@@ -82,6 +83,8 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
       end)
     end
 
+    field(:inserted_at, non_null(:datetime))
+
     field :created_at, non_null(:datetime) do
       resolve(fn %{inserted_at: inserted_at}, _, _ ->
         {:ok, inserted_at}
@@ -96,6 +99,10 @@ defmodule SanbaseWeb.Graphql.InsightTypes do
 
     field :votes, :vote do
       resolve(&VoteResolver.votes/3)
+    end
+
+    field :categories, list_of(:insight_category) do
+      resolve(&InsightResolver.post_categories/3)
     end
   end
 end

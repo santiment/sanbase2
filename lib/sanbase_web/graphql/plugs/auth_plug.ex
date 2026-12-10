@@ -42,9 +42,8 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
   alias Sanbase.Accounts.User
   alias Sanbase.Billing.{Subscription, Product}
   alias Sanbase.Chart.Configuration.SharedAccessToken
-
-  require Logger
-  require Sanbase.Utils.Config, as: Config
+  alias Sanbase.RequestContext
+  alias Sanbase.Utils.Config
 
   defguard no_auth_header(header) when header in [[], ["null"], [""], nil]
 
@@ -82,10 +81,24 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
     case authenticate(conn, @authentication_methods) do
       {:ok, %AuthStruct{} = auth_struct} ->
         auth_struct = augment_auth(auth_struct, conn)
+        conn = put_private(conn, :san_authentication, Map.from_struct(auth_struct))
+        ctx = RequestContext.from_conn(conn)
+
+        case auth_struct do
+          %{auth: %{current_user: %{id: user_id}}} ->
+            # Tag Sentry events with the user id. `RequestContextPlug` clears it between
+            # requests, so Cowboy worker reuse cannot leak the previous user's id.
+            Sentry.Context.set_user_context(%{id: user_id})
+
+          _ ->
+            :ok
+        end
+
+        RequestContext.put_logger_metadata(ctx)
 
         conn
         |> maybe_put_new_access_token(auth_struct)
-        |> put_private(:san_authentication, Map.from_struct(auth_struct))
+        |> assign(:request_context, ctx)
 
       {:error, error_msg} ->
         conn
@@ -94,11 +107,8 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
     end
   end
 
-  # Extend the auth struct with some extra information. This is
-  # not the core authentication logic, but rather some additional
-  # logic that only extends the core logic.
-  # For example, the auth struct can be extended with a `shared access token`
-  # which gives access to the metrics on a chart layout
+  # Additions to the auth struct, not authentication itself. For example a shared access
+  # token, which grants access to the metrics of a chart layout.
   defp augment_auth(%AuthStruct{} = auth_struct, %Plug.Conn{} = conn) do
     @augmenting_auth_methods
     |> Enum.reduce(auth_struct, fn augment_auth_method, auth_struct_acc ->
@@ -106,11 +116,8 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
     end)
   end
 
-  # Authenticate the user using the X-SharedAccess-Authorization header. It
-  # contains a token that, when resolved, gives access to some metrics and
-  # queries that are used in a chart layout. This authentication only augments
-  # the existing auth_struct by adding new fields to it. This is not a main
-  # authentication method but should be used only on some pages.
+  # The X-SharedAccess-Authorization header's token grants access to the metrics and
+  # queries of a chart layout. Only augments the auth struct, used on some pages only.
   def augment_auth_with_shared_access_token(%AuthStruct{} = auth_struct, %Plug.Conn{} = conn) do
     with ["SharedAccessToken " <> uuid] <- get_req_header(conn, "x-sharedaccess-authorization"),
          {:ok, sat} <- SharedAccessToken.by_uuid(uuid),
@@ -134,7 +141,8 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
   end
 
   defp build_error_msg(msg) do
-    %{errors: %{details: msg}} |> Jason.encode!()
+    # The message can quote the sent apikey, which may not be valid UTF-8.
+    %{errors: %{details: String.replace_invalid(msg)}} |> Jason.encode!()
   end
 
   defp authenticate(conn, [auth_method | rest]) do
@@ -153,9 +161,7 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
   defp authenticate(conn, []) do
     case get_req_header(conn, "authorization") do
       header when no_auth_header(header) ->
-        # If there is no authentication method that succeeded
-        # but also there is no authentication header, then the
-        # request is coming from an anonymous user.
+        # No authentication succeeded and no authentication header - an anonymous user.
         {:ok, anon_user_auth_struct(conn)}
 
       [header] ->
@@ -176,22 +182,22 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
 
     case access_token && bearer_authenticate(conn, access_token) do
       {:ok, %{current_user: current_user} = map} ->
-        # This will fetch the subscription of the primary user, if any is linked.
-        # If there is no primary user linked it will return the subscription of the
-        # current user
-        subscription = get_user_subscription_for_sanbase(current_user.id)
+        # The subscription of the linked primary user, or of the current user if none.
+        subscriptions = current_subscriptions_by_product(current_user.id)
+        subscription = get_user_subscription_for_sanbase(subscriptions)
         subscription_product_id = if subscription, do: subscription.plan.product_id, else: nil
 
         subscription_product =
           if subscription, do: Product.code_by_id(subscription.plan.product_id), else: nil
 
         %AuthStruct{
-          permissions: User.Permissions.permissions(current_user),
+          permissions: permissions(subscriptions),
           auth: %{
             auth_method: :user_token,
             current_user: current_user,
             subscription: subscription,
-            plan: Subscription.plan_name(subscription)
+            subscriptions_by_product: subscriptions,
+            plan: effective_plan_name(subscription, "SANBASE")
           },
           requested_product_id: @product_id_sanbase,
           requested_product: "SANBASE",
@@ -213,19 +219,21 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
          {:ok, %{current_user: current_user} = map} <- bearer_authenticate(conn, token) do
       requested_product_id = @product_id_sanbase
       requested_product = "SANBASE"
-      subscription = find_best_subscription(requested_product_id, current_user.id)
+      subscriptions = current_subscriptions_by_product(current_user.id)
+      subscription = find_best_subscription(requested_product_id, subscriptions)
       subscription_product_id = if subscription, do: subscription.plan.product_id, else: nil
 
       subscription_product =
         if subscription, do: Product.code_by_id(subscription.plan.product_id), else: nil
 
       %AuthStruct{
-        permissions: User.Permissions.permissions(current_user),
+        permissions: permissions(subscriptions),
         auth: %{
           auth_method: :user_token,
           current_user: current_user,
           subscription: subscription,
-          plan: Subscription.plan_name(subscription)
+          subscriptions_by_product: subscriptions,
+          plan: effective_plan_name(subscription, requested_product)
         },
         requested_product_id: requested_product_id,
         requested_product: requested_product,
@@ -264,9 +272,8 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
         :try_next
 
       _ ->
-        # Do not error on wrong basic auth. This prevents issues when developing
-        # locally. It is also not a used user-flow in produciton, so not
-        # returning an error here won't hurt much.
+        # Do not error on wrong basic auth - it breaks local development and is not a
+        # production user flow.
         anon_user_auth_struct(conn)
     end
   end
@@ -279,20 +286,22 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
         get_req_header(conn, "user-agent")
         |> get_apikey_product_id()
 
-      subscription = find_best_subscription(requested_product_id, current_user.id)
+      subscriptions = current_subscriptions_by_product(current_user.id)
+      subscription = find_best_subscription(requested_product_id, subscriptions)
       subscription_product_id = if subscription, do: subscription.plan.product_id, else: nil
 
       subscription_product =
         if subscription, do: Product.code_by_id(subscription.plan.product_id), else: nil
 
       %AuthStruct{
-        permissions: User.Permissions.permissions(current_user),
+        permissions: permissions(subscriptions),
         auth: %{
           auth_method: :apikey,
           current_user: current_user,
           token: token,
           subscription: subscription,
-          plan: Subscription.plan_name(subscription)
+          subscriptions_by_product: subscriptions,
+          plan: effective_plan_name(subscription, Product.code_by_id(requested_product_id))
         },
         subscription_product_id: subscription_product_id,
         subscription_product: subscription_product,
@@ -309,9 +318,27 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
 
   # Private functions
 
-  defp find_best_subscription(requested_product, user_id) do
-    api_sub = Subscription.current_subscription(user_id, @product_id_api)
-    sanbase_sub = Subscription.current_subscription(user_id, @product_id_sanbase)
+  # All of the user's current subscriptions in one query, keyed by product id. Per
+  # product the highest id wins, the same as `Subscription.current_subscription/2`.
+  # The subscription choice and the permissions are computed from this map, and it is
+  # kept in the auth map so resolvers can reuse it via
+  # `Subscription.current_subscription_from_auth/2`.
+  defp current_subscriptions_by_product(user_id) do
+    Subscription.user_subscriptions(%User{id: user_id})
+    |> Enum.reduce(%{}, fn %Subscription{plan: %{product_id: product_id}} = sub, acc ->
+      Map.put_new(acc, product_id, sub)
+    end)
+  end
+
+  defp permissions(subscriptions_by_product) do
+    User.Permissions.permissions_from_subscriptions(Map.values(subscriptions_by_product))
+  end
+
+  defp find_best_subscription(requested_product, subscriptions_by_product) do
+    # Cross-product fallback both ways, so paying customers keep their benefits in the
+    # other product. The plan name is translated in effective_plan_name/2.
+    api_sub = Map.get(subscriptions_by_product, @product_id_api)
+    sanbase_sub = Map.get(subscriptions_by_product, @product_id_sanbase)
 
     case Product.code_by_id(requested_product) do
       "SANBASE" -> sanbase_sub || api_sub
@@ -319,19 +346,41 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
     end
   end
 
-  defp get_user_subscription(user_id, product) do
-    # If there is an account linked, get the subscription of the
-    # primary user. Otherwise, get the subscription of that user.
+  # A SanAPI custom plan's raw name ("CUSTOM_FOO") encodes an API-specific metric
+  # whitelist that must not apply to Sanbase, so a Sanbase request falling back to one
+  # resolves the plan's `restricted_access_as_plan` (default FREE) instead.
+  #
+  # A bundle is the same case: its packages say which *metrics* were bought, which means
+  # nothing for Sanbase, and letting the name through sends Sanbase access checks down the
+  # bundle path where the Sanbase limits have no per-package answer. A bundle is a SanAPI
+  # product and Sanbase is not part of what was sold, so these customers get FREE - see
+  # `Bundle.sanbase_equivalent_plan/0`. Not `equivalent_standard_plan/0`: that one is the
+  # SanAPI-side answer and is still PRO.
+  defp effective_plan_name(subscription, "SANBASE") do
+    case subscription do
+      %Subscription{plan: %{has_custom_restrictions: true, name: name}} ->
+        Sanbase.Queries.Authorization.fetch_base_plan_for_custom(name)
 
-    case Subscription.get_user_subscription(user_id, product) do
-      {:ok, subscription} -> subscription
-      {:error, _} -> nil
+      %Subscription{plan: %{name: name}} = subscription ->
+        case Sanbase.Billing.Plan.type(name) do
+          :bundle -> Sanbase.Billing.Plan.Bundle.sanbase_equivalent_plan()
+          _ -> Subscription.plan_name(subscription)
+        end
+
+      _ ->
+        Subscription.plan_name(subscription)
     end
   end
 
-  defp get_user_subscription_for_sanbase(user_id) do
-    get_user_subscription(user_id, @product_id_sanbase) ||
-      get_user_subscription(user_id, @product_id_api)
+  defp effective_plan_name(subscription, _requested_product) do
+    Subscription.plan_name(subscription)
+  end
+
+  defp get_user_subscription_for_sanbase(subscriptions_by_product) do
+    # Falls back to a SanAPI subscription so paying SanAPI users keep their Sanbase
+    # benefits. Custom plans are translated in effective_plan_name/2.
+    Map.get(subscriptions_by_product, @product_id_sanbase) ||
+      Map.get(subscriptions_by_product, @product_id_api)
   end
 
   defp anon_user_auth_struct(conn) do
@@ -370,7 +419,7 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
         result
 
       _ ->
-        %{permissions: User.Permissions.no_permissions()}
+        anon_user_auth_struct(conn)
     end
   end
 
@@ -380,8 +429,7 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
 
     case Base.encode64(username <> ":" <> password) do
       ^auth_attempt ->
-        # Put roles as [] otherwise we get Ecto.Association.NotLoaded error
-        # when computing moderator and superuser
+        # Roles must be [], or computing moderator/superuser hits NotLoaded.
         {:ok, %User{id: -1, is_superuser: true, roles: []}}
 
       _ ->
@@ -421,21 +469,32 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
     end
   end
 
+  @sanbase_origin_domains [
+    "santiment.net",
+    "santiment.network",
+    "scorearena.ai",
+    "sanitize.page"
+  ]
+
   defp get_no_auth_product_id(nil), do: @product_id_api
 
-  defp get_no_auth_product_id(origin) do
-    case String.ends_with?(origin, "santiment.net") or
-           String.ends_with?(origin, "santiment.network") or
-           String.ends_with?(origin, "sanr.app") or
-           String.ends_with?(origin, "sanitize.page") do
+  defp get_no_auth_product_id(origin_host) do
+    case sanbase_origin_host?(String.downcase(origin_host)) do
       true -> @product_id_sanbase
       false -> @product_id_api
     end
   end
 
-  # FIXME - maybe treat sansheets as still API
+  # The argument is a host, not a URL. A bare suffix test accepts `evilsantiment.net`, so
+  # the domain must match exactly or over a dot boundary.
+  defp sanbase_origin_host?(host) do
+    Enum.any?(@sanbase_origin_domains, fn domain ->
+      host == domain or String.ends_with?(host, "." <> domain)
+    end)
+  end
+
   defp get_apikey_product_id([user_agent]) do
-    case String.contains?(user_agent, "Google-Apps-Script") do
+    case SanbaseWeb.Graphql.SansheetsHelper.sansheets_user_agent?(user_agent) do
       true -> @product_id_sanbase
       false -> @product_id_api
     end

@@ -12,7 +12,6 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.TickerFetcher do
   require Logger
 
   alias Sanbase.Repo
-  alias Sanbase.DateTimeUtils
   alias Sanbase.Project
   alias Sanbase.Model.LatestCoinmarketcapData
   alias Sanbase.ExternalServices.Coinmarketcap.{Ticker, PricePoint}
@@ -78,7 +77,6 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.TickerFetcher do
     wrapped-dog
     wrapped-eeth
     wrapped-everscale
-    wrapped-fantom
     wrapped-iotex
     wrapped-islamic-coin
     wrapped-mantle
@@ -87,31 +85,52 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.TickerFetcher do
     wrapped-tao
     wrapped-tron
     wrapped-xdc-network
+    syrup-usdc
+    syrup-usdt
+    savings-crvusd
   ]
   def work(opts \\ []) do
     Logger.info("[CMC] Fetching realtime data from coinmarketcap")
     # Fetch current coinmarketcap data for many tickers
-    # It fetches data for the the first N projects, where N is specified in
+    # It fetches data for the first N projects, where N is specified in
     # the COINMARKETCAP_API_PROJECTS_NUMBER env var
-    {:ok, tickers} = Ticker.fetch_data(opts)
+    {tickers, main_fetch_status} = fetch_main_tickers(opts)
+
     fetched_slugs = MapSet.new(tickers, & &1.slug)
 
     # Handle separately tokens that might be out of top N.
     custom_cmc_slugs = @custom_cmc_slugs |> Enum.reject(&(&1 in fetched_slugs))
-    {:ok, custom_tickers} = Ticker.fetch_data_by_slug(custom_cmc_slugs)
+
+    # Do not break when some of the handpicked assets is no longer supported.
+    # On 03.09.2025 we had an issue where wrapped-fantom started causing HTTP 400
+    # which in turn broke everything below {:ok, _} = fetch_data_by_slug
+    # and made the exporter fail and did not export the already fetched tickers
+    {custom_tickers, custom_fetch_status} =
+      fetch_custom_tickers(custom_cmc_slugs, main_fetch_status)
 
     tickers = tickers ++ custom_tickers
+
+    if tickers == [] and (main_fetch_status != :ok or custom_fetch_status != :ok) do
+      Logger.error(
+        "[CMC] TickerFetcher: No tickers fetched from any source. " <>
+          "Realtime prices will not be updated. Check API key and subscription status."
+      )
+    end
 
     # Create a map where the coinmarketcap_id is key and the values is the list of
     # santiment slugs that have that coinmarketcap_id
     cmc_id_to_slugs_mapping = coinmarketcap_to_santiment_slug_map()
 
-    tickers = remove_not_valid_prices(tickers, cmc_id_to_slugs_mapping)
+    tickers =
+      remove_not_valid_prices(tickers, cmc_id_to_slugs_mapping)
 
     # Create a project if it's a new one in the top projects and we don't have it
-    tickers
-    |> Enum.take(top_projects_to_follow())
-    |> Enum.each(&insert_or_update_project/1)
+    if System.get_env("INSERT_CMC_TOP_N_PROJECTS_INTO_DB") == "1" do
+      tickers
+      |> Enum.sort_by(& &1.rank, :asc)
+      |> Enum.take(top_projects_to_follow())
+      |> Enum.each(&insert_or_update_project/1)
+    end
 
     # Store the data in LatestCoinmarketcapData in postgres
 
@@ -174,7 +193,13 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.TickerFetcher do
     |> Enum.flat_map(fn %Ticker{} = ticker ->
       case Map.get(cmc_id_to_slugs_mapping, ticker.slug, []) |> List.wrap() do
         [_ | _] = slugs ->
-          price_point = Ticker.to_price_point(ticker) |> PricePoint.sanity_filters()
+          # In case of many slugs this means we have multichain assets like tether, a-tether, etc.
+          # Use the name of the one with shortest length, i.e. the one without a prefix.
+          main_slug = Enum.min_by(slugs, &String.length/1)
+
+          price_point =
+            Ticker.to_price_point(ticker)
+            |> PricePoint.sanity_filters(main_slug)
 
           Enum.map(slugs, fn slug ->
             PricePoint.json_kv_tuple(price_point, slug)
@@ -188,17 +213,122 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.TickerFetcher do
   rescue
     e ->
       Logger.error(
-        "[CMC] Realtime exporter failed to export to Kafka. Reason: #{Exception.message(e)}"
+        "[CMC] TickerFetcher: Failed to export to Kafka. Reason: #{Exception.message(e)}"
       )
+
+      Sentry.capture_exception(e,
+        stacktrace: __STACKTRACE__,
+        extra: %{module: "TickerFetcher", operation: "export_to_kafka"}
+      )
+
+      reraise e, __STACKTRACE__
   end
 
   # Helper functions
 
+  @max_consecutive_failures 10
+
   def handle_info(:sync, %{update_interval: update_interval} = state) do
-    work()
+    consecutive_failures = Map.get(state, :consecutive_failures, 0)
+
+    state =
+      try do
+        work()
+        Map.put(state, :consecutive_failures, 0)
+      rescue
+        e ->
+          new_failures = consecutive_failures + 1
+
+          Logger.error(
+            "[CMC] TickerFetcher.work() crashed (#{new_failures}/#{@max_consecutive_failures}): " <>
+              "#{Exception.message(e)}\n" <>
+              Exception.format_stacktrace(__STACKTRACE__)
+          )
+
+          Sentry.capture_exception(e,
+            stacktrace: __STACKTRACE__,
+            extra: %{module: "TickerFetcher", consecutive_failures: new_failures}
+          )
+
+          if new_failures >= @max_consecutive_failures do
+            Logger.error(
+              "[CMC] TickerFetcher: #{@max_consecutive_failures} consecutive failures, " <>
+                "crashing to let the supervisor restart."
+            )
+
+            raise "TickerFetcher exceeded #{@max_consecutive_failures} consecutive failures"
+          end
+
+          Map.put(state, :consecutive_failures, new_failures)
+      end
+
     Process.send_after(self(), :sync, update_interval * 1000)
 
     {:noreply, state}
+  end
+
+  defp fetch_main_tickers(opts) do
+    case Ticker.fetch_data(opts) do
+      {:ok, tickers} ->
+        {tickers, :ok}
+
+      {:error, {:auth_error, status, msg}} ->
+        Logger.error(
+          "[CMC] TickerFetcher: Auth/subscription error (HTTP #{status}). " <>
+            "Realtime prices will not be updated. Details: #{msg}"
+        )
+
+        {[], :auth_error}
+
+      {:error, {:rate_limited, msg}} ->
+        Logger.warning(
+          "[CMC] TickerFetcher: Rate limited while fetching ticker data. Details: #{msg}"
+        )
+
+        {[], :rate_limited}
+
+      {:error, reason} ->
+        Logger.error(
+          "[CMC] TickerFetcher: Failed to fetch ticker data. Reason: #{inspect(reason)}"
+        )
+
+        {[], :error}
+    end
+  end
+
+  defp fetch_custom_tickers([], _main_fetch_status), do: {[], :ok}
+
+  defp fetch_custom_tickers(_slugs, :auth_error) do
+    Logger.warning(
+      "[CMC] TickerFetcher: Skipping custom slug fetch because the main request failed with an auth/subscription error."
+    )
+
+    {[], :skipped}
+  end
+
+  defp fetch_custom_tickers(_slugs, :rate_limited) do
+    Logger.warning(
+      "[CMC] TickerFetcher: Skipping custom slug fetch because the main request was rate limited."
+    )
+
+    {[], :skipped}
+  end
+
+  defp fetch_custom_tickers(slugs, _main_fetch_status) do
+    case Ticker.fetch_data_by_slug(slugs) do
+      {:ok, custom_tickers} ->
+        {custom_tickers, :ok}
+
+      {:error, {:auth_error, _status, _msg}} ->
+        {[], :auth_error}
+
+      {:error, reason} ->
+        Logger.warning(
+          "[CMC] TickerFetcher: Failed to fetch custom slug data. Reason: #{inspect(reason)}"
+        )
+
+        {[], :error}
+    end
   end
 
   defp store_latest_coinmarketcap_data!(%Ticker{} = ticker) do
@@ -218,7 +348,7 @@ defmodule Sanbase.ExternalServices.Coinmarketcap.TickerFetcher do
       percent_change_1h: ticker.percent_change_1h,
       percent_change_24h: ticker.percent_change_24h,
       percent_change_7d: ticker.percent_change_7d,
-      update_time: DateTimeUtils.from_iso8601!(ticker.last_updated)
+      update_time: Sanbase.Utils.DateTime.from_iso8601!(ticker.last_updated)
     })
     |> Repo.insert_or_update!()
   end

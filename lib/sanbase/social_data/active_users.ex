@@ -2,10 +2,10 @@ defmodule Sanbase.SocialData.ActiveUsers do
   import Sanbase.Utils.ErrorHandling
   import Sanbase.SocialData.Utils, only: [maybe_add_and_rename_field: 4]
 
-  require Logger
+  require Mockery.Macro
+
   alias Sanbase.Utils.Config
 
-  require Mockery.Macro
   defp http_client, do: Mockery.Macro.mockable(HTTPoison)
 
   @recv_timeout 25_000
@@ -14,8 +14,15 @@ defmodule Sanbase.SocialData.ActiveUsers do
       when source in ["telegram", "twitter_crypto", "twitter", "reddit", "bitcointalk"] do
     case active_users_request(selector, from, to, interval, source) do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
-        {:ok, result} = Jason.decode(body)
-        active_users_result(result)
+        case Jason.decode(body) do
+          {:ok, result} ->
+            active_users_result(result)
+
+          {:error, error} ->
+            error_result(
+              "Cannot decode social active users response: #{Exception.message(error)}"
+            )
+        end
 
       {:ok, %HTTPoison.Response{status_code: status}} ->
         warn_result("Error status #{status} fetching social active users")
@@ -57,7 +64,7 @@ defmodule Sanbase.SocialData.ActiveUsers do
     map =
       Enum.map(map, fn {datetime, value} ->
         %{
-          datetime: Sanbase.DateTimeUtils.from_iso8601!(datetime),
+          datetime: Sanbase.Utils.DateTime.from_iso8601!(datetime),
           value: value
         }
       end)

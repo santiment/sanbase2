@@ -3,10 +3,10 @@ defmodule Sanbase.SocialData do
   import Sanbase.Utils.Transform, only: [wrap_ok: 1]
   alias Sanbase.SocialData.{SocialVolume, SocialDominance, Community, Sentiment, ActiveUsers}
 
-  require Logger
+  require Mockery.Macro
+
   alias Sanbase.Utils.Config
 
-  require Mockery.Macro
   defp http_client, do: Mockery.Macro.mockable(HTTPoison)
 
   @recv_timeout 15_000
@@ -42,11 +42,6 @@ defmodule Sanbase.SocialData do
   def word_context(word, source, size, from_datetime, to_datetime) do
     word_context_request(word, source, size, from_datetime, to_datetime)
     |> handle_response(&word_context_result/1, "word context", "word: #{word}")
-  end
-
-  def word_trend_score(word, source, from_datetime, to_datetime) do
-    word_trend_score_request(word, source, from_datetime, to_datetime)
-    |> handle_response(&word_trend_score_result/1, "word trend score", "word: #{word}")
   end
 
   # Private functions
@@ -92,25 +87,6 @@ defmodule Sanbase.SocialData do
     http_client().get(url, [], options)
   end
 
-  defp word_trend_score_request(word, source, from_datetime, to_datetime) do
-    from_unix = DateTime.to_unix(from_datetime)
-    to_unix = DateTime.to_unix(to_datetime)
-
-    url = "#{tech_indicators_url()}/indicator/word_trend_score"
-
-    options = [
-      recv_timeout: @recv_timeout,
-      params: [
-        {"word", word},
-        {"source", source |> Atom.to_string()},
-        {"from_timestamp", from_unix},
-        {"to_timestamp", to_unix}
-      ]
-    ]
-
-    http_client().get(url, [], options)
-  end
-
   defp word_context_result(result) do
     result
     |> Enum.map(fn {k, v} -> %{word: k, score: v["score"]} end)
@@ -131,26 +107,19 @@ defmodule Sanbase.SocialData do
     |> wrap_ok()
   end
 
-  defp word_trend_score_result(result) do
-    result
-    |> Enum.map(fn
-      %{"timestamp" => timestamp, "score" => score, "hour" => hour, "source" => source} ->
-        %{
-          datetime: combine_unix_dt_and_hour(timestamp, hour),
-          score: score,
-          source: String.to_existing_atom(source)
-        }
-    end)
-    |> Enum.sort(&(&1.score >= &2.score))
-    |> wrap_ok()
-  end
-
   defp handle_response(response, handle_callback, query_name_str, arg_str) do
     response
     |> case do
       {:ok, %HTTPoison.Response{status_code: 200, body: body}} ->
-        {:ok, result} = Jason.decode(body)
-        handle_callback.(result)
+        case Jason.decode(body) do
+          {:ok, result} ->
+            handle_callback.(result)
+
+          {:error, error} ->
+            error_result(
+              "Cannot decode #{query_name_str} response for #{arg_str}: #{Exception.message(error)}"
+            )
+        end
 
       {:ok, %HTTPoison.Response{status_code: status, body: body}} ->
         error_result("Error status #{status} fetching #{query_name_str} for #{arg_str}: #{body}")

@@ -6,9 +6,8 @@ defmodule Sanbase.Alert.Trigger.ScreenerTriggerSettings do
   is fired that the project has entered the list. When a project no longer fulfills
   the filters, an alert is fired that the project exits the list.
   """
-  @behaviour Sanbase.Alert.Trigger.Settings.Behaviour
-
   use Vex.Struct
+  use Sanbase.Alert.Trigger.Settings.TriggerSettingsBase, trigger_type: "screener_signal"
 
   import Sanbase.Alert.Validation
 
@@ -16,24 +15,19 @@ defmodule Sanbase.Alert.Trigger.ScreenerTriggerSettings do
   alias Sanbase.Alert.Type
   alias Sanbase.Project
 
-  @trigger_type "screener_signal"
-  @derive {Jason.Encoder, except: [:filtered_target, :triggered?, :payload, :template_kv]}
   @enforce_keys [:type, :channel, :operation]
 
-  defstruct type: @trigger_type,
-            target: "default",
-            channel: nil,
-            operation: nil,
-            # State keeps the list of assets the screener has had
-            # during the last check. On every run the newly generated
-            # list of assets is compared against the one stored in the
-            # state. If there is a difference, the alert is triggered.
-            state: %{},
-            # Private fields, not stored
-            filtered_target: %{list: []},
-            triggered?: false,
-            payload: %{},
-            template_kv: %{}
+  defstruct [
+              type: @trigger_type,
+              target: "default",
+              channel: nil,
+              operation: nil,
+              # State keeps the list of assets the screener has had
+              # during the last check. On every run the newly generated
+              # list of assets is compared against the one stored in the
+              # state. If there is a difference, the alert is triggered.
+              state: %{}
+            ] ++ TriggerSettingsBase.private_struct_fields()
 
   validates(:channel, &valid_notification_channel?/1)
   validates(:operation, &valid_operation?/1)
@@ -45,14 +39,12 @@ defmodule Sanbase.Alert.Trigger.ScreenerTriggerSettings do
           operation: Type.operation(),
           state: Map.t(),
           # Private fields, not stored in DB.
+          owner_user_id: non_neg_integer() | nil,
           filtered_target: Type.filtered_target(),
           triggered?: boolean(),
           payload: Type.payload(),
           template_kv: Type.template_kv()
         }
-
-  @spec type() :: Type.trigger_type()
-  def type(), do: @trigger_type
 
   def post_create_process(trigger), do: fill_current_state(trigger)
   def post_update_process(trigger), do: fill_current_state(trigger)
@@ -62,8 +54,10 @@ defmodule Sanbase.Alert.Trigger.ScreenerTriggerSettings do
   Return a list of the `settings.metric` values for the necessary time range
   """
   @spec get_data(ScreenerTriggerSettings.t()) :: {:ok, list(String.t())} | {:error, any()}
-  def get_data(%__MODULE__{operation: %{selector: %{watchlist_id: watchlist_id}}}) do
-    with {:ok, watchlist} <- Sanbase.UserList.by_id(watchlist_id, []),
+  def get_data(%__MODULE__{operation: %{selector: %{watchlist_id: watchlist_id}}} = settings) do
+    reference = {:watchlist_id, watchlist_id}
+
+    with {:ok, watchlist} <- Sanbase.UserList.fetch_accessible(reference, settings.owner_user_id),
          {:ok, slugs} <- Sanbase.UserList.get_slugs(watchlist) do
       {:ok, slugs}
     else
@@ -77,8 +71,9 @@ defmodule Sanbase.Alert.Trigger.ScreenerTriggerSettings do
     end
   end
 
-  def get_data(%__MODULE__{operation: %{selector: _} = selector}) do
-    with {:ok, %{slugs: slugs}} <- Project.ListSelector.slugs(selector) do
+  def get_data(%__MODULE__{operation: %{selector: _} = selector} = settings) do
+    with {:ok, %{slugs: slugs}} <-
+           Project.ListSelector.slugs(selector, user_id: settings.owner_user_id) do
       {:ok, slugs}
     else
       {:error, error_msg} when is_binary(error_msg) ->
@@ -104,22 +99,14 @@ defmodule Sanbase.Alert.Trigger.ScreenerTriggerSettings do
   defimpl Sanbase.Alert.Settings, for: ScreenerTriggerSettings do
     alias Sanbase.Alert.Trigger.ScreenerTriggerSettings
     alias Sanbase.Alert.ResultBuilder
+    alias Sanbase.Alert.Trigger.Settings.TriggerSettingsBase
 
     def triggered?(%ScreenerTriggerSettings{triggered?: triggered}), do: triggered
 
     def evaluate(%ScreenerTriggerSettings{} = settings, trigger) do
-      case ScreenerTriggerSettings.get_data(settings) do
-        {:ok, data} when is_list(data) and data != [] ->
-          build_result(data, settings, trigger)
-
-        {:error, {:disable_alert, _reason}} = error ->
-          error
-
-        _ ->
-          # {:error, _} or {:ok, []}
-          settings = %{settings | triggered?: false}
-          {:ok, settings}
-      end
+      TriggerSettingsBase.default_evaluate(ScreenerTriggerSettings, settings, fn data ->
+        build_result(data, settings, trigger)
+      end)
     end
 
     def build_result(current_slugs, settings, trigger) do

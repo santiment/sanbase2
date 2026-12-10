@@ -1,7 +1,7 @@
 defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
   use SanbaseWeb.ConnCase, async: false
 
-  import Mock
+  import Sanbase.MimicHelpers, only: [called?: 3]
   import Sanbase.Factory
   import ExUnit.CaptureLog
   import SanbaseWeb.Graphql.TestHelpers
@@ -9,7 +9,9 @@ defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
   alias Sanbase.Metric
 
   setup do
-    %{user: user} = insert(:subscription_pro_sanbase, user: insert(:user))
+    %{user: user} =
+      insert(:subscription_pro_sanbase, user: insert(:user, metric_access_level: "alpha"))
+
     project = insert(:random_project)
     conn = setup_jwt_auth(build_conn(), user)
 
@@ -26,58 +28,49 @@ defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
     # PricePair module instead of the Price module
     %{conn: conn, slug: slug, from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock2(
-      &Sanbase.PricePair.aggregated_timeseries_data/5,
+    Mimic.stub(Sanbase.PricePair, :aggregated_timeseries_data, fn _, _, _, _, _ ->
       {:ok, %{slug => 154.44}}
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_aggregated_timeseries_metric(
-          conn,
-          "price_usd",
-          %{slug: slug, source: "cryptocompare"},
-          from,
-          to,
-          :last
-        )
-        |> extract_aggregated_timeseries_data()
-
-      assert result == 154.44
-
-      assert_called(
-        Sanbase.PricePair.aggregated_timeseries_data(
-          slug,
-          "USD",
-          from,
-          to,
-          :_
-        )
-      )
     end)
+
+    result =
+      get_aggregated_timeseries_metric(
+        conn,
+        "price_usd",
+        %{slug: slug, source: "cryptocompare"},
+        from,
+        to,
+        :last
+      )
+      |> extract_aggregated_timeseries_data()
+
+    assert result == 154.44
+
+    assert called?(Sanbase.PricePair, :aggregated_timeseries_data, [slug, "USD", from, to, :_])
   end
 
   test "returns data for an available metric", context do
     %{conn: conn, slug: slug, from: from, to: to} = context
 
-    Sanbase.Mock.prepare_mock(
-      Sanbase.Clickhouse.MetricAdapter,
-      :aggregated_timeseries_data,
-      fn _, slug, _, _, _ -> {:ok, %{slug => 100}} end
-    )
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      result =
-        get_aggregated_timeseries_metric(
-          conn,
-          "daily_active_addresses",
-          %{slug: slug},
-          from,
-          to,
-          nil
-        )
-        |> extract_aggregated_timeseries_data()
-
-      assert result == 100
+    Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :aggregated_timeseries_data, fn _,
+                                                                                 slug,
+                                                                                 _,
+                                                                                 _,
+                                                                                 _ ->
+      {:ok, %{slug => 100}}
     end)
+
+    result =
+      get_aggregated_timeseries_metric(
+        conn,
+        "daily_active_addresses",
+        %{slug: slug},
+        from,
+        to,
+        nil
+      )
+      |> extract_aggregated_timeseries_data()
+
+    assert result == 100
   end
 
   test "returns data for all available metrics", context do
@@ -88,18 +81,17 @@ defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
       |> Enum.shuffle()
       |> Enum.take(100)
 
-    Sanbase.Mock.prepare_mock(Metric, :aggregated_timeseries_data, fn _, slug_arg, _, _, _ ->
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, slug_arg, _, _, _ ->
       {:ok, %{slug_arg => 100}}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for metric <- metrics do
-        result =
-          get_aggregated_timeseries_metric(conn, metric, %{slug: slug}, from, to, nil)
-          |> extract_aggregated_timeseries_data()
 
-        assert result == 100
-      end
-    end)
+    for metric <- metrics do
+      result =
+        get_aggregated_timeseries_metric(conn, metric, %{slug: slug}, from, to, nil)
+        |> extract_aggregated_timeseries_data()
+
+      assert result == 100
+    end
   end
 
   test "returns data for all available aggregations", context do
@@ -108,18 +100,17 @@ defmodule SanbaseWeb.Graphql.ApiMetricAggregatedTimeseriesDataTest do
     metric = Metric.available_timeseries_metrics() |> Enum.random()
     {:ok, %{available_aggregations: aggregations}} = Metric.metadata(metric)
 
-    Sanbase.Mock.prepare_mock(Metric, :aggregated_timeseries_data, fn _, slug, _, _, _ ->
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _, slug, _, _, _ ->
       {:ok, %{slug => 100}}
     end)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      for aggregation <- aggregations do
-        result =
-          get_aggregated_timeseries_metric(conn, metric, %{slug: slug}, from, to, aggregation)
-          |> extract_aggregated_timeseries_data()
 
-        assert result == 100
-      end
-    end)
+    for aggregation <- aggregations do
+      result =
+        get_aggregated_timeseries_metric(conn, metric, %{slug: slug}, from, to, aggregation)
+        |> extract_aggregated_timeseries_data()
+
+      assert result == 100
+    end
   end
 
   test "returns error for unavailable aggregations", context do

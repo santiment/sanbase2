@@ -5,39 +5,55 @@ defmodule SanbaseWeb.Graphql.Resolvers.ProjectMetricsResolver do
   import SanbaseWeb.Graphql.Helpers.Utils
   import SanbaseWeb.Graphql.Helpers.CalibrateInterval
 
+  require Logger
+
   alias Sanbase.Project
   alias Sanbase.Metric
   alias Sanbase.Cache.RehydratingCache
   alias SanbaseWeb.Graphql.SanbaseDataloader
 
-  require Logger
   @ttl 7200
   @refresh_time_delta 1800
   @refresh_time_max_offset 1800
+
+  # How long to wait for the first computation of a slug's available metrics, kept just
+  # under the GraphQL request timeout. The fan-out inside is bounded well below it, so one
+  # wait beats several short polls.
+  @first_computation_wait 29_000
 
   def available_label_fqns(%Project{slug: slug}, _args, _resolution) do
     Sanbase.Clickhouse.Label.label_fqns_with_asset(slug)
   end
 
-  def available_metrics(%Project{slug: slug}, _args, resolution) do
-    # TEMP 02.02.2023: Handle ripple -> xrp rename
-    {:ok, %{slug: slug}} = Sanbase.Project.Selector.args_to_selector(%{slug: slug})
+  def available_metrics(%Project{} = project, _args, resolution),
+    do: resolve_available(project, resolution, :available_metrics, & &1)
 
-    user_metric_access_level =
-      get_in(resolution.context, [:auth, :current_user, Access.key(:metric_access_level)]) ||
-        "released"
-
-    query = :available_metrics
-    cache_key = {__MODULE__, query, slug} |> Sanbase.Cache.hash()
-
-    fun = fn ->
-      Metric.available_metrics_for_selector(%{slug: slug},
-        user_metric_access_level: user_metric_access_level
+  def available_timeseries_metrics(%Project{} = project, _args, resolution),
+    do:
+      resolve_available(
+        project,
+        resolution,
+        :available_timeseries_metrics,
+        &Metric.only_timeseries_metrics/1
       )
-    end
 
-    maybe_register_and_get(cache_key, fun, slug, query)
-  end
+  def available_histogram_metrics(%Project{} = project, _args, resolution),
+    do:
+      resolve_available(
+        project,
+        resolution,
+        :available_histogram_metrics,
+        &Metric.only_histogram_metrics/1
+      )
+
+  def available_table_metrics(%Project{} = project, _args, resolution),
+    do:
+      resolve_available(
+        project,
+        resolution,
+        :available_table_metrics,
+        &Metric.only_table_metrics/1
+      )
 
   def available_metrics_extended(%Project{} = project, args, resolution) do
     case available_metrics(project, args, resolution) do
@@ -47,44 +63,45 @@ defmodule SanbaseWeb.Graphql.Resolvers.ProjectMetricsResolver do
     end
   end
 
-  def available_timeseries_metrics(%Project{slug: slug}, _args, resolution) do
+  defp resolve_available(%Project{slug: slug}, resolution, query, filter_fn) do
     # TEMP 02.02.2023: Handle ripple -> xrp rename
-    {:ok, %{slug: slug}} = Sanbase.Project.Selector.args_to_selector(%{slug: slug})
+    with {:ok, %{slug: slug}} <- Sanbase.Project.Selector.args_to_selector(%{slug: slug}) do
+      user_metric_access_level = user_metric_access_level(resolution)
+      lookback_days = user_available_metrics_lookback_days(resolution)
 
-    user_metric_access_level =
-      get_in(resolution.context, [:auth, :current_user, Access.key(:metric_access_level)]) ||
-        "released"
+      # One cache key per (slug, access level, lookback) holds the full available-metrics
+      # list and the four fields derive their subset from it via `filter_fn` - one
+      # rehydrating closure per slug instead of four near-identical ones.
+      cache_key =
+        {__MODULE__, :available_metrics, slug, user_metric_access_level, lookback_days}
+        |> Sanbase.Cache.hash()
 
-    query = :available_timeseries_metrics
-    cache_key = {__MODULE__, query, slug} |> Sanbase.Cache.hash()
+      fun = fn ->
+        Metric.available_metrics_for_selector(%{slug: slug},
+          user_metric_access_level: user_metric_access_level,
+          lookback_days: lookback_days
+        )
+      end
 
-    fun = fn ->
-      Metric.available_timeseries_metrics_for_slug(%{slug: slug},
-        user_metric_access_level: user_metric_access_level
-      )
+      case maybe_register_and_get(cache_key, fun, slug, query) do
+        {:ok, metrics} -> {:ok, filter_fn.(metrics)}
+        {:nocache, {:ok, metrics}} -> {:nocache, {:ok, filter_fn.(metrics)}}
+        {:error, error} -> {:error, error}
+      end
     end
-
-    maybe_register_and_get(cache_key, fun, slug, query)
   end
 
-  def available_histogram_metrics(%Project{slug: slug}, _args, _resolution) do
-    # TEMP 02.02.2023: Handle ripple -> xrp rename
-    {:ok, %{slug: slug}} = Sanbase.Project.Selector.args_to_selector(%{slug: slug})
-
-    query = :available_histogram_metrics
-    cache_key = {__MODULE__, query, slug} |> Sanbase.Cache.hash()
-    fun = fn -> Metric.available_histogram_metrics_for_slug(%{slug: slug}) end
-    maybe_register_and_get(cache_key, fun, slug, query)
+  defp user_metric_access_level(resolution) do
+    get_in(resolution.context, [:auth, :current_user, Access.key(:metric_access_level)]) ||
+      "released"
   end
 
-  def available_table_metrics(%Project{slug: slug}, _args, _resolution) do
-    # TEMP 02.02.2023: Handle ripple -> xrp rename
-    {:ok, %{slug: slug}} = Sanbase.Project.Selector.args_to_selector(%{slug: slug})
-
-    query = :available_table_metrics
-    cache_key = {__MODULE__, query, slug} |> Sanbase.Cache.hash()
-    fun = fn -> Metric.available_table_metrics_for_slug(%{slug: slug}) end
-    maybe_register_and_get(cache_key, fun, slug, query)
+  defp user_available_metrics_lookback_days(resolution) do
+    get_in(resolution.context, [
+      :auth,
+      :current_user,
+      Access.key(:available_metrics_lookback_days)
+    ])
   end
 
   def aggregated_timeseries_data(
@@ -92,12 +109,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.ProjectMetricsResolver do
         %{from: from, to: to, metric: metric} = args,
         %{context: %{loader: loader}}
       ) do
-    # TEMP 02.02.2023: Handle ripple -> xrp rename
-    {:ok, %{slug: slug}} = Sanbase.Project.Selector.args_to_selector(%{slug: slug})
-
     only_finalized_data = Map.get(args, :only_finalized_data, false)
 
-    with true <- Metric.has_metric?(metric),
+    # TEMP 02.02.2023: Handle ripple -> xrp rename
+    with {:ok, %{slug: slug}} <- Sanbase.Project.Selector.args_to_selector(%{slug: slug}),
+         true <- Metric.has_metric?(metric),
          false <- Metric.hard_deprecated?(metric),
          include_incomplete_data = Map.get(args, :include_incomplete_data, false),
          {:ok, from, to} <-
@@ -150,9 +166,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.ProjectMetricsResolver do
       :error ->
         {:ok, slugs_for_metric} = available_slugs_for_metric(metric, opts)
 
-        # Determine whether the value is missing because it failed to compute or
-        # because the metric is not available for the given slug. In the first case
-        # return a :nocache tuple so an attempt to compute it is made on the next call
+        # Missing because it failed to compute, or because the metric is not available for
+        # the slug? The first returns a :nocache tuple so the next call recomputes.
         case slug in slugs_for_metric do
           true -> {:nocache, {:ok, nil}}
           false -> {:ok, nil}
@@ -170,43 +185,83 @@ defmodule SanbaseWeb.Graphql.Resolvers.ProjectMetricsResolver do
     end)
   end
 
-  # Get the available metrics from the rehydrating cache. If the function for computing it
-  # is not register - register it and get the result after that.
-  # It can make 5 attempts with 5 seconds timeout, after which it returns an error
-  defp maybe_register_and_get(cache_key, fun, slug, query, attempts \\ 5)
-
-  defp maybe_register_and_get(_cache_key, _fun, slug, query, 0) do
-    {:error, handle_graphql_error(query, slug, "timeout")}
+  # The available metrics from the rehydrating cache, registering the computing function
+  # and waiting once for the first computation if it is not registered yet.
+  #
+  # In test `:use_rehydrating_cache` defaults to `false` and the synchronous
+  # `Sanbase.Cache.get_or_store/2` fallback below is taken instead: the `RehydratingCache`
+  # GenServer periodically re-runs every registered closure, and one registered inside a
+  # `with_mocks` block can outlive it and re-fire against real code, giving intermittent
+  # "could not lookup Ecto repo Sanbase.ClickhouseRepo" warnings in unrelated tests. The
+  # supervisor is not started in the test boot path either. Tests exercising the RC wiring
+  # end-to-end flip the flag back on and start a per-test `RehydratingCache.Supervisor`.
+  defp maybe_register_and_get(cache_key, fun, slug, query) do
+    if rehydrating_cache_enabled?() do
+      register_and_get_via_rehydrating_cache(cache_key, fun, slug, query)
+    else
+      # Synchronous fallback, test only. `Sanbase.Cache.get_or_store/2` unwraps
+      # `{:nocache, {:ok, value}}`, so `:nocache` semantics are NOT preserved - tests
+      # depending on them must opt back into the RC path.
+      Sanbase.Cache.get_or_store({cache_key, @ttl}, fun)
+    end
   end
 
-  defp maybe_register_and_get(cache_key, fun, slug, query, attempts) do
-    case RehydratingCache.get(cache_key, 5_000, return_nocache: true) do
-      {:nocache, {:ok, value}} ->
-        {:nocache, {:ok, value}}
+  defp rehydrating_cache_enabled?() do
+    Application.get_env(:sanbase, :use_rehydrating_cache, true)
+  end
 
-      {:ok, value} ->
-        {:ok, value}
-
+  defp register_and_get_via_rehydrating_cache(cache_key, fun, slug, query) do
+    case rehydrating_cache_get(cache_key) do
       {:error, :not_registered} ->
-        refresh_time_delta = @refresh_time_delta + :rand.uniform(@refresh_time_max_offset)
+        # Register the closure, then wait once for the first computation.
+        case register_function(cache_key, fun, slug, query) do
+          :ok -> handle_rehydrating_result(rehydrating_cache_get(cache_key), slug, query)
+          :error -> still_computing_error(slug, query)
+        end
 
-        description = "#{query} for #{slug} from project metrics resolver"
-
-        RehydratingCache.register_function(
-          fun,
-          cache_key,
-          @ttl,
-          refresh_time_delta,
-          description
-        )
-
-        maybe_register_and_get(cache_key, fun, slug, query, attempts - 1)
-
-      {:error, :timeout} ->
-        # Recursively call itself. This is guaranteed to not continue forever
-        # as the graphql request will timeout at some point and stop the recursion
-        maybe_register_and_get(cache_key, fun, slug, query, attempts - 1)
+      result ->
+        handle_rehydrating_result(result, slug, query)
     end
+  end
+
+  defp handle_rehydrating_result({:ok, value}, _slug, _query), do: {:ok, value}
+  defp handle_rehydrating_result({:nocache, {:ok, _value}} = value, _slug, _query), do: value
+
+  # A not-ready timeout, or `:not_registered` right after registering: still computing.
+  defp handle_rehydrating_result({:error, error}, slug, query)
+       when error in [:timeout, :not_registered],
+       do: still_computing_error(slug, query)
+
+  # The computation completed with (or crashed into) a real error.
+  defp handle_rehydrating_result({:error, error}, slug, query),
+    do: {:error, handle_graphql_error(query, slug, error)}
+
+  defp rehydrating_cache_get(cache_key) do
+    RehydratingCache.get(cache_key, @first_computation_wait, return_nocache: true)
+  end
+
+  # Registering is a GenServer.call that can time out on an overloaded cache - a soft
+  # failure, not a reason to crash the resolution.
+  defp register_function(cache_key, fun, slug, query) do
+    refresh_time_delta = @refresh_time_delta + :rand.uniform(@refresh_time_max_offset)
+    description = "#{query} for #{slug} from project metrics resolver"
+
+    RehydratingCache.register_function(fun, cache_key, @ttl, refresh_time_delta, description)
+    :ok
+  catch
+    :exit, _ -> :error
+  end
+
+  defp still_computing_error(slug, query) do
+    Logger.warning(
+      "[ProjectMetricsResolver] #{query} for #{slug} not ready within " <>
+        "#{@first_computation_wait}ms. If this persists, check the preceding " <>
+        "'available_metrics_for_selector: N module(s) failed' warnings for slow upstreams."
+    )
+
+    {:error,
+     "The list of available metrics for #{slug} is still being computed. " <>
+       "Please try again in a few seconds."}
   end
 
   defp add_metadata_to_metrics(metrics) do

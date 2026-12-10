@@ -24,19 +24,25 @@ defmodule Sanbase.Metric.Behaviour do
 
   @type selector :: slug | blockchain_address_slug_selector | map()
 
+  @typedoc "One of alpha, beta or released. Default is released"
+  @type status :: String.t()
+
   @type metadata :: %{
           metric: metric,
           internal_metric: metric,
           min_interval: interval(),
+          status: status(),
           default_aggregation: atom(),
           available_aggregations: list(atom()),
           available_selectors: list(atom()),
           required_selectors: list(atom()),
           data_type: available_data_types(),
           complexity_weight: number(),
+          stabilization_period: String.t(),
           has_incomplete_data: boolean(),
           is_label_fqn_metric: boolean(),
           is_timebound: boolean(),
+          can_mutate: boolean(),
           # A metric can be deprecated, which means that it is marked
           # as deprecated, but it is still accsessible. If hard_deprecate_after
           # is not set, the deprecation is considered soft.
@@ -78,10 +84,10 @@ defmodule Sanbase.Metric.Behaviour do
           actions_to_fix: String.t()
         }
 
-  @type timeseries_data_point :: %{datetime: Datetime.t(), value: float()}
+  @type timeseries_data_point :: %{datetime: DateTime.t(), value: float()}
 
   @type timeseries_data_per_slug_point :: %{
-          datetime: Datetime.t(),
+          datetime: DateTime.t(),
           data: list(slug_float_value_pair())
         }
 
@@ -114,6 +120,8 @@ defmodule Sanbase.Metric.Behaviour do
   @type last_datetime_computed_at_result :: {:ok, DateTime.t()} | {:error, String.t()}
 
   @type metadata_result :: {:ok, metadata()} | {:error, String.t()}
+
+  @type available_versions_result :: {:ok, list(String.t())} | {:error, String.t()}
 
   @type available_slugs_result :: {:ok, list(slug)} | {:error, String.t()}
 
@@ -221,9 +229,9 @@ defmodule Sanbase.Metric.Behaviour do
 
   @callback complexity_weight(metric :: metric) :: complexity_weight_result
 
-  @callback first_datetime(metric, selector) :: first_datetime_result
+  @callback first_datetime(metric, selector, opts) :: first_datetime_result
 
-  @callback last_datetime_computed_at(metric, selector) :: last_datetime_computed_at_result
+  @callback last_datetime_computed_at(metric, selector, opts) :: last_datetime_computed_at_result
 
   @callback human_readable_name(metric) :: human_readable_name_result
 
@@ -233,11 +241,22 @@ defmodule Sanbase.Metric.Behaviour do
 
   @callback available_slugs() :: available_slugs_result
 
-  @callback available_slugs(metric) :: available_slugs_result
+  @callback available_slugs(metric, opts) :: available_slugs_result
+
+  @callback available_non_crypto_asset_slugs(metric, slugs :: list(slug), opts) ::
+              available_slugs_result
+
+  @callback available_versions(metric) :: available_versions_result()
+
+  @doc ~s"""
+  The scope of the metric's versions - it decides their names and their access.
+  Adapters that don't implement it are in the "global" scope.
+  """
+  @callback version_scope(metric) :: String.t()
 
   @callback available_metrics() :: list(metric)
 
-  @callback available_metrics(selector) :: available_metrics_result()
+  @callback available_metrics(selector, opts) :: available_metrics_result()
 
   @callback available_label_fqns(metric) :: available_label_fqns_result()
 
@@ -280,6 +299,13 @@ defmodule Sanbase.Metric.Behaviour do
     # If the adapter exposes metrics that accept label_fqn as a metric
     # the following 2 callbacks are implemented
     available_label_fqns: 1,
-    available_label_fqns: 2
+    available_label_fqns: 2,
+    # Only adapters that can serve non-crypto assets (price / clickhouse)
+    # implement this; the rest yield no non-crypto assets.
+    available_non_crypto_asset_slugs: 3,
+    # Non-ch metrics don't have versioning yet
+    available_versions: 1,
+    # Only adapters whose versions differ from the global ones (github, social)
+    version_scope: 1
   ]
 end

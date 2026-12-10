@@ -8,8 +8,7 @@ defmodule Sanbase.SocialData.SocialHelper do
     :reddit,
     :twitter,
     :bitcointalk,
-    :youtube_videos,
-    :farcaster
+    :youtube_videos
   ]
 
   def sources(), do: @sources
@@ -44,7 +43,13 @@ defmodule Sanbase.SocialData.SocialHelper do
   end
 
   def social_metrics_selector_handler(%{text: search_text}) do
-    {:ok, "search_text", search_text}
+    # Metricshub splits the search_text parameter on commas into separate search texts,
+    # so a comma inside one search text would make it look for the wrong words.
+    if String.contains?(search_text, ",") do
+      {:error, "The search text must not contain commas."}
+    else
+      {:ok, "search_text", search_text}
+    end
   end
 
   def social_metrics_selector_handler(%{founders: founders}) do
@@ -57,7 +62,7 @@ defmodule Sanbase.SocialData.SocialHelper do
 
   @doc ~s"""
   Get a string balance_twitter and split it into two parts -- a source (twitter, telegram, etc.)
-  and everything before the source
+  and everything before the source.
   """
   def split_by_source(str) do
     source =
@@ -65,8 +70,7 @@ defmodule Sanbase.SocialData.SocialHelper do
       |> Enum.map(&to_string/1)
       |> Enum.find(&String.ends_with?(str, &1))
 
-    type = String.trim_trailing(str, "_#{source}")
-
-    {type, source}
+    all_before_source = String.trim_trailing(str, "_#{source}")
+    {all_before_source, source}
   end
 end

@@ -1,5 +1,5 @@
 defmodule SanbaseWeb.Graphql.ProjectApiMinVolumeTest do
-  use SanbaseWeb.ConnCase, async: false
+  use SanbaseWeb.ConnCase, async: true
 
   import Sanbase.Factory
   import SanbaseWeb.Graphql.TestHelpers
@@ -10,8 +10,8 @@ defmodule SanbaseWeb.Graphql.ProjectApiMinVolumeTest do
   alias Sanbase.Model.LatestCoinmarketcapData
 
   setup do
-    infr_eth = insert(:infrastructure, %{code: "ETH"})
-    infr_btc = insert(:infrastructure, %{code: "BTC"})
+    infr_eth = committed_infrastructure("ETH")
+    infr_btc = committed_infrastructure("BTC")
 
     project1 =
       insert(:random_project, %{infrastructure_id: infr_eth.id})

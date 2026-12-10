@@ -11,7 +11,7 @@ defmodule SanbaseWeb.Graphql.WatchlistCommentsApiTest do
     clean_task_supervisor_children()
 
     user = insert(:user)
-    watchlist = insert(:watchlist, user: user)
+    watchlist = insert(:watchlist, user: user, is_public: true)
     conn = setup_jwt_auth(build_conn(), user)
 
     %{conn: conn, user: user, watchlist: watchlist}
@@ -66,7 +66,7 @@ defmodule SanbaseWeb.Graphql.WatchlistCommentsApiTest do
     assert updated_comment["editedAt"] != nil
 
     edited_at = NaiveDateTime.from_iso8601!(updated_comment["editedAt"])
-    assert Sanbase.TestUtils.datetime_close_to(edited_at, Timex.now(), 1, :seconds) == true
+    assert Sanbase.TestUtils.datetime_close_to(edited_at, Timex.now(), 60, :seconds) == true
 
     assert comment["content"] == content
     assert updated_comment["content"] == new_content

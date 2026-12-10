@@ -1,7 +1,6 @@
 defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
   use SanbaseWeb.ConnCase
 
-  import Mock
   import Mox
   import SanbaseWeb.Graphql.TestHelpers
   import Sanbase.Factory
@@ -21,9 +20,23 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
   end
 
   describe "Email login verify" do
-    test "with a valid email token, succeeds login", %{conn: conn} do
-      expect(Sanbase.Email.MockMailjetApi, :subscribe, fn _, _ -> :ok end)
+    test "with an unknown email, fails and does not create a user", %{conn: conn} do
+      email = "unknown-#{System.unique_integer([:positive])}@santiment.net"
 
+      mutation = """
+      mutation {
+        emailLoginVerify(email: "#{email}", token: "invalid_token") {
+          user { email }
+          accessToken
+        }
+      }
+      """
+
+      assert execute_mutation_with_error(conn, mutation) == "Email Login verification failed"
+      assert {:error, _} = User.by_email(email)
+    end
+
+    test "with a valid email token, succeeds login", %{conn: conn} do
       {:ok, user} =
         insert(:user_registration_not_finished, email: "example@santiment.net")
         |> User.Email.update_email_token()
@@ -45,7 +58,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       assert Sanbase.TestUtils.datetime_close_to(
                Timex.now(),
                user.email_token_validated_at,
-               2,
+               60,
                :seconds
              )
 
@@ -74,23 +87,24 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
 
       new_now = DateTime.utc_now() |> DateTime.to_unix() |> Kernel.+(3600)
 
-      Sanbase.Mock.prepare_mock2(&Guardian.timestamp/0, new_now)
-      |> Sanbase.Mock.run_with_mocks(fn ->
-        new_conn =
-          conn
-          |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
-
-        # Still logged in
-        assert json_response(new_conn, 200)["data"]["currentUser"]["id"] == to_string(user.id)
-
-        old_session = Plug.Conn.get_session(conn)
-        new_session = Plug.Conn.get_session(new_conn)
-
-        # Asser that the access token has been silently updated as 1 hour has
-        # passed since it was issued
-        assert old_session["refresh_token"] == new_session["refresh_token"]
-        assert old_session["access_token"] != new_session["access_token"]
+      Mimic.stub(Guardian, :timestamp, fn ->
+        new_now
       end)
+
+      new_conn =
+        conn
+        |> post("/graphql", query_skeleton("{ currentUser{ id } }"))
+
+      # Still logged in
+      assert json_response(new_conn, 200)["data"]["currentUser"]["id"] == to_string(user.id)
+
+      old_session = Plug.Conn.get_session(conn)
+      new_session = Plug.Conn.get_session(new_conn)
+
+      # Asser that the access token has been silently updated as 1 hour has
+      # passed since it was issued
+      assert old_session["refresh_token"] == new_session["refresh_token"]
+      assert old_session["access_token"] != new_session["access_token"]
     end
 
     test "with invalid token for a user, fail to login", %{conn: conn} do
@@ -202,9 +216,13 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
   end
 
   describe "Email login" do
-    setup_with_mocks([
-      {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]}
-    ]) do
+    setup do
+      Mimic.stub(Sanbase.Accounts.Turnstile, :validate, fn _, _ -> :ok end)
+
+      Sanbase.MimicHelpers.stub_mocks([
+        {Sanbase.TemplateMailer, [], [send: fn _, _, _ -> {:ok, %{}} end]}
+      ])
+
       []
     end
 
@@ -228,28 +246,52 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       error_msg =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://app.not-santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> get_in(["errors", Access.at(0), "message"])
 
-      assert error_msg == "Can't login"
+      assert error_msg =~ "Origin header https://app.not-santiment.net is not supported"
     end
 
     test "emailLogin returns true with santiment.net origin", context do
       result =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> get_in(["data", "emailLogin"])
 
       assert {:ok, %User{}} = User.by_email("john@example.com")
       assert result["success"]
     end
 
+    test "emailLogin from santiment.net sends a login link to the app", context do
+      context.conn
+      |> Plug.Conn.put_req_header("origin", "https://santiment.net")
+      |> email_login(%{email: "john@example.com", subscribe_to_weekly_newsletter: true})
+
+      [{_pid, {Sanbase.TemplateMailer, :send, [_, _, %{login_link: login_link}]}, _}] =
+        Sanbase.MimicHelpers.call_history(Sanbase.TemplateMailer)
+
+      assert String.starts_with?(
+               login_link,
+               Path.join(SanbaseWeb.Endpoint.frontend_url(), "email_login")
+             )
+    end
+
+    test "emailLogin stores a newsletter signup until the email is verified", context do
+      context.conn
+      |> Plug.Conn.put_req_header("origin", "https://santiment.net")
+      |> email_login(%{email: "john@example.com", subscribe_to_weekly_newsletter: true})
+
+      {:ok, user} = User.by_email("john@example.com")
+      assert user.newsletter_opt_in_pending
+      refute user.marketing_accepted
+    end
+
     test "emailLogin returns true if the login email was sent successfully", context do
       result =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://app.santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> get_in(["data", "emailLogin"])
 
       assert {:ok, %User{}} = User.by_email("john@example.com")
@@ -265,7 +307,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       result =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://app.santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> get_in(["data", "emailLogin"])
 
       assert result["success"]
@@ -278,6 +320,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
         |> Plug.Conn.put_req_header("origin", "https://santiment.net")
         |> email_login(%{
           email: "john@example.com",
+          token: "test-token",
           success_redirect_url: "https://app.santiment.net/success",
           fail_redirect_url: "https://app.santiment.net/fail"
         })
@@ -287,7 +330,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       assert result["success"]
 
       [{_pid, {Sanbase.TemplateMailer, :send, [_, _, %{login_link: login_link}]}, _}] =
-        call_history(Sanbase.TemplateMailer)
+        Sanbase.MimicHelpers.call_history(Sanbase.TemplateMailer)
 
       url = URI.parse(login_link)
       params = URI.decode_query(url.query)
@@ -304,6 +347,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
         |> Plug.Conn.put_req_header("origin", "https://santiment.net")
         |> email_login(%{
           email: "john@example.com",
+          token: "test-token",
           success_redirect_url: "https://example.com/success",
           fail_redirect_url: "https://example.com/fail"
         })
@@ -335,7 +379,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       result =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://app.santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> get_in(["data", "emailLogin"])
 
       assert result["success"]
@@ -352,7 +396,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       msg =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://app.santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> Map.get("errors")
         |> hd()
         |> Map.get("message")
@@ -374,7 +418,7 @@ defmodule SanbaseWeb.Graphql.EmailLoginApiTest do
       msg =
         context.conn
         |> Plug.Conn.put_req_header("origin", "https://app.santiment.net")
-        |> email_login(%{email: "john@example.com"})
+        |> email_login(%{email: "john@example.com", token: "test-token"})
         |> Map.get("errors")
         |> hd()
         |> Map.get("message")

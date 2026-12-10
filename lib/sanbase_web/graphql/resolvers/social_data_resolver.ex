@@ -194,21 +194,29 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
 
   def words_social_volume(
         _root,
-        %{selector: %{words: _words} = selector, from: from, to: to, interval: interval} = args,
+        %{selector: %{words: words} = selector, from: from, to: to, interval: interval} = args,
         _resolution
-      ) do
+      )
+      when is_list(words) do
     treat_as_lucene = Map.get(args, :treat_word_as_lucene_query, false)
+    is_market_metric = Map.get(args, :is_market_metric, false)
 
     SocialData.social_volume(selector, from, to, interval, :total,
-      treat_word_as_lucene_query: treat_as_lucene
+      treat_word_as_lucene_query: treat_as_lucene,
+      is_market_metric: is_market_metric
     )
+  end
+
+  def words_social_volume(_root, _args, _resolution) do
+    {:error, "Missing required `selector` argument with a `words` field"}
   end
 
   def words_social_dominance(
         _root,
         %{selector: %{words: words}} = args,
         _resolution
-      ) do
+      )
+      when is_list(words) do
     treat_as_lucene = Map.get(args, :treat_word_as_lucene_query, false)
 
     SocialData.SocialDominance.words_social_dominance(words,
@@ -216,11 +224,16 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
     )
   end
 
+  def words_social_dominance(_root, _args, _resolution) do
+    {:error, "Missing required `selector` argument with a `words` field"}
+  end
+
   def words_context(
         _root,
         %{selector: %{word: word}, source: source, size: size, from: from, to: to},
         _resolution
-      ) do
+      )
+      when is_binary(word) do
     size = Enum.min([size, 30])
     SocialData.word_context([word], source, size, from, to)
   end
@@ -229,9 +242,14 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
         _root,
         %{selector: %{words: words}, source: source, size: size, from: from, to: to},
         _resolution
-      ) do
+      )
+      when is_list(words) do
     size = Enum.min([size, 30])
     SocialData.word_context(words, source, size, from, to)
+  end
+
+  def words_context(_root, _args, _resolution) do
+    {:error, "Missing required `selector` argument with a `word` or `words` field"}
   end
 
   def word_context(
@@ -249,14 +267,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
     async(fn ->
       SocialData.word_context(word, :all, @context_words_default_size, from, to)
     end)
-  end
-
-  def word_trend_score(
-        _root,
-        %{word: word, source: source, from: from, to: to},
-        _resolution
-      ) do
-    SocialData.word_trend_score(word, source, from, to)
   end
 
   def social_dominance_trending_words(_, _, _) do
@@ -278,6 +288,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.SocialDataResolver do
             summary: "***",
             bullish_summary: "***",
             bearish_summary: "***",
+            summaries: Enum.map(word.summaries, &%{&1 | summary: "***"}),
             top_documents_ids: if(word.top_documents_ids == [], do: [], else: ["***"])
         }
       else

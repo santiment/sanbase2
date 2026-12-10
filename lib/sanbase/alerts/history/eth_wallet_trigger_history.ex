@@ -10,8 +10,6 @@ defmodule Sanbase.Alert.History.EthWalletTriggerHistory do
   alias Sanbase.Clickhouse.HistoricalBalance
   alias Sanbase.Alert.Trigger.EthWalletTriggerSettings
 
-  require Logger
-
   @historical_days_from 365
   @historical_interval "1h"
 
@@ -128,7 +126,7 @@ defmodule Sanbase.Alert.History.EthWalletTriggerHistory do
       [%{balance: first_balance} | _] = data
       %{operation: operation} = settings
 
-      cooldown_in_hours = Sanbase.DateTimeUtils.str_to_hours(cooldown)
+      cooldown_in_hours = Sanbase.Utils.DateTime.str_to_hours(cooldown)
 
       {acc, _, _} =
         data

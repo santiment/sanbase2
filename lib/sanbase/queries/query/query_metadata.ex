@@ -51,28 +51,15 @@ defmodule Sanbase.Queries.QueryMetadata do
     }
   end
 
-  def from_ai_chat(user_id) do
+  def from_mcp_dev(user_id) when is_integer(user_id) do
     %{
-      sanbase_user_id: system_user().id,
-      requesting_user_id: user_id,
-      product: "AI_CHAT",
+      sanbase_user_id: user_id,
+      product: "MCP_DEV",
       query_ran_from_prod_marker: @prod?
     }
   end
 
   def system_user do
     %Sanbase.Accounts.User{id: -1}
-  end
-
-  def sanitize(map) do
-    Map.new(map, fn {key, value} ->
-      case is_binary(value) do
-        # Remove questionmarks and single-quotes. Having them in the query
-        # causes the query to fail because of the positional parameters and string
-        # variables
-        true -> {key, String.replace(value, ~r/['?]/, "")}
-        false -> {key, value}
-      end
-    end)
   end
 end

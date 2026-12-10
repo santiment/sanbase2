@@ -1,5 +1,5 @@
 defmodule Sanbase.MetricRoundingTest do
-  use Sanbase.DataCase
+  use Sanbase.DataCase, async: true
 
   test "data is rounded up to 6 decimals" do
     # Define this in a separate file to avoid conflicts with the global setup_all mock
@@ -13,7 +13,7 @@ defmodule Sanbase.MetricRoundingTest do
       [1_711_929_600, 469_393.100000000003]
     ]
 
-    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/2, {:ok, %{rows: rows}})
+    Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, {:ok, %{rows: rows}})
     |> Sanbase.Mock.run_with_mocks(fn ->
       {:ok, data} =
         Sanbase.Metric.timeseries_data(

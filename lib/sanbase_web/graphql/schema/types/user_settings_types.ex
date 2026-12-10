@@ -28,11 +28,24 @@ defmodule SanbaseWeb.Graphql.UserSettingsTypes do
     field(:is_subscribed_comments_emails, :boolean)
     field(:is_subscribed_likes_emails, :boolean)
     field(:is_subscribed_metric_updates, :boolean)
+    field(:is_subscribed_dev_activity_updates, :boolean)
     field(:sanbase_version, :string)
 
     field(:self_api_rate_limits_reset_at, :datetime)
-    field(:can_self_reset_api_rate_limits, :boolean)
-    field(:can_self_reset_api_rate_limits_at, :datetime)
+
+    field :can_self_reset_api_rate_limits, :boolean do
+      resolve(fn user, _, _ ->
+        # It returns {:error, reason} if it cannot
+        {:ok, true == Sanbase.Accounts.UserSettings.can_self_reset_api_rate_limits?(user)}
+      end)
+    end
+
+    field :can_self_reset_api_rate_limits_at, :datetime do
+      resolve(fn user, _, _ ->
+        # It returns {:error, reason} if it cannot
+        Sanbase.Accounts.UserSettings.can_self_reset_api_rate_limits_at(user)
+      end)
+    end
 
     field :alerts_per_day_limit_left, :json do
       resolve(&UserSettingsResolver.alerts_per_dy_limit_left/3)
@@ -72,6 +85,7 @@ defmodule SanbaseWeb.Graphql.UserSettingsTypes do
     field(:is_subscribed_comments_emails, :boolean)
     field(:is_subscribed_likes_emails, :boolean)
     field(:is_subscribed_metric_updates, :boolean)
+    field(:is_subscribed_dev_activity_updates, :boolean)
     field(:sanbase_version, :string)
 
     # Deprecated fields

@@ -1,6 +1,5 @@
 defmodule Sanbase.AI.OpenAIClientTest do
-  use ExUnit.Case, async: false
-  use SanbaseWeb.ConnCase
+  use ExUnit.Case, async: true
 
   import Mox
 

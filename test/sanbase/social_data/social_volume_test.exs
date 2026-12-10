@@ -55,7 +55,7 @@ defmodule Sanbase.SocialVolumeTest do
       assert capture_log(fn ->
                SocialVolume.social_volume(%{slug: "santiment"}, from, to, "1h", :telegram)
              end) =~
-               "Error status 404 fetching social volume for %{slug: \"santiment\"}\n"
+               "Error status 404 fetching social volume for %{slug: \"santiment\"}"
     end
 
     test "response with slug: error" do
@@ -67,7 +67,7 @@ defmodule Sanbase.SocialVolumeTest do
       assert capture_log(fn ->
                SocialVolume.social_volume(%{slug: "santiment"}, from, to, "1h", :telegram)
              end) =~
-               "Cannot fetch social volume data for %{slug: \"santiment\"}: :econnrefused\n"
+               "Cannot fetch social volume data for %{slug: \"santiment\"}: :econnrefused"
     end
 
     test "response with text: success" do
@@ -94,6 +94,26 @@ defmodule Sanbase.SocialVolumeTest do
                 ]}
     end
 
+    test "response with text containing a comma: error" do
+      from = ~U[2018-04-16 11:00:00Z]
+      to = ~U[2018-04-16 12:00:00Z]
+
+      # Metricshub splits the search text on commas and keys the data by the parts
+      mock(
+        HTTPoison,
+        :get,
+        {:ok,
+         %HTTPoison.Response{
+           body:
+             ~s({"data": {"btc 100": {"2018-04-16T11:00:00Z": 1}, "000": {"2018-04-16T11:00:00Z": 2}}}),
+           status_code: 200
+         }}
+      )
+
+      assert SocialVolume.social_volume(%{text: "btc 100,000"}, from, to, "6h", :telegram) ==
+               {:error, "The search text must not contain commas."}
+    end
+
     test "response with text: 404" do
       from = ~U[2018-04-16 11:00:00Z]
       to = ~U[2018-04-16 12:00:00Z]
@@ -103,7 +123,7 @@ defmodule Sanbase.SocialVolumeTest do
       assert capture_log(fn ->
                SocialVolume.social_volume(%{text: "btc moon"}, from, to, "6h", :reddit)
              end) =~
-               "Error status 404 fetching social volume for %{text: \"btc moon\"}\n"
+               "Error status 404 fetching social volume for %{text: \"btc moon\"}"
     end
 
     test "response with text: error" do
@@ -115,7 +135,7 @@ defmodule Sanbase.SocialVolumeTest do
       assert capture_log(fn ->
                SocialVolume.social_volume(%{text: "btc moon"}, from, to, "6h", :discord)
              end) =~
-               "Cannot fetch social volume data for %{text: \"btc moon\"}: :econnrefused\n"
+               "Cannot fetch social volume data for %{text: \"btc moon\"}: :econnrefused"
     end
 
     test "all sources in total" do

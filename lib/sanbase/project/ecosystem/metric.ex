@@ -1,5 +1,5 @@
 defmodule Sanbase.Ecosystem.Metric do
-  import Sanbase.DateTimeUtils, only: [maybe_str_to_sec: 1]
+  import Sanbase.Utils.DateTime, only: [maybe_str_to_sec: 1]
 
   import Sanbase.Metric.SqlQuery.Helper,
     only: [
@@ -69,7 +69,7 @@ defmodule Sanbase.Ecosystem.Metric do
         FROM ecosystem_aggregated_metrics
         WHERE
           ecosystem IN ({{ecosystems}}) AND
-          metric_id = ( SELECT metric_id FROM metric_metadata FINAL PREWHERE name = {{metric}} LIMIT 1 ) AND
+          metric_id = ( SELECT metric_id FROM metric_metadata FINAL WHERE name = {{metric}} LIMIT 1 ) AND
           dt >= toDateTime({{from}}) AND dt < toDateTime({{to}})
         )
         GROUP BY ecosystem, dt
@@ -100,9 +100,9 @@ defmodule Sanbase.Ecosystem.Metric do
         dt,
         argMax(value, computed_at) AS value
       FROM ecosystem_aggregated_metrics
-      PREWHERE
+      WHERE
         ecosystem IN ({{ecosystems}}) AND
-        metric_id = ( SELECT metric_id FROM metric_metadata FINAL PREWHERE name = {{metric}} LIMIT 1 ) AND
+        metric_id = ( SELECT metric_id FROM metric_metadata FINAL WHERE name = {{metric}} LIMIT 1 ) AND
         dt >= toDateTime({{from}}) AND dt < toDateTime({{to}})
       GROUP BY ecosystem, dt
     )

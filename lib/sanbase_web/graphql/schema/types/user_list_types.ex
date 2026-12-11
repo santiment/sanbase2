@@ -105,7 +105,10 @@ defmodule SanbaseWeb.Graphql.UserListTypes do
     end
 
     field(:settings, :watchlist_settings) do
-      cache_resolve(&UserListResolver.settings/3, honor_do_not_cache_flag: true)
+      cache_resolve(&UserListResolver.settings/3,
+        honor_do_not_cache_flag: true,
+        include_user_id_in_key: true
+      )
     end
 
     field :comments_count, :integer do

@@ -7,6 +7,9 @@ defmodule SanbaseWeb.Graphql.Cache do
 
   alias __MODULE__, as: CacheMod
   alias SanbaseWeb.Graphql.CachexProvider, as: CacheProvider
+  alias Sanbase.Billing.Subscription
+  alias Sanbase.Billing.Subscription.Grant
+  alias Sanbase.Billing.Plan.Bundle.Entitlement
 
   @ttl 300
   @max_ttl_offset 120
@@ -116,6 +119,18 @@ defmodule SanbaseWeb.Graphql.Cache do
   @doc "The the value for a given key form the cache"
   def get(key), do: CacheProvider.get(@cache_name, key)
 
+  @doc ~s"""
+  Do not store the response of the current request in the whole-query cache. Its key
+  does not identify the user, so a resolver must call this when its result is specific
+  to the current user. Does nothing for requests that are not cached as a whole.
+  """
+  @spec do_not_cache_whole_query(map()) :: :ok
+  def do_not_cache_whole_query(context) do
+    if Map.has_key?(context, :query_cache_key), do: Process.put(:do_not_cache_query, true)
+
+    :ok
+  end
+
   @doc false
   def from(captured_mfa, opts) when is_function(captured_mfa) do
     # Public so it can be used by the resolve macros. You should not use it.
@@ -144,13 +159,12 @@ defmodule SanbaseWeb.Graphql.Cache do
         # `metric` from the parent's args.
         args_from_source = generate_source_args(resolution.source)
 
-        # `include_subscription_in_key: true` puts the current product and plan in the key,
-        # for results depending on the user's subscription such as metric restrictions.
         args_from_subscription = generate_subscription_args(resolution.context, opts)
         # A private watchlist in the selector is resolved only for its owner, so such
         # results depend on the current user. Results for public watchlists are shared.
         args_from_user_details =
           generate_user_details_args(resolution.context, opts) ++
+            generate_user_id_args(resolution.context, opts) ++
             generate_watchlist_selector_args(resolution.context, args)
 
         cache_key =
@@ -176,20 +190,38 @@ defmodule SanbaseWeb.Graphql.Cache do
     end
   end
 
-  defp generate_user_details_args(%{auth: %{current_user: user}}, opts) do
+  defp generate_user_details_args(%{auth: %{current_user: %{} = user}}, opts) do
     case Keyword.get(opts, :include_user_details_in_key, false) do
       false ->
         []
 
       true ->
-        [
-          access_to_experiemental_metrics: user.metric_access_level,
-          available_metrics_lookback_days: user.available_metrics_lookback_days
-        ]
+        case {user.metric_access_level, user.available_metrics_lookback_days} do
+          {level, lookback_days} when level in ["alpha", "beta"] or not is_nil(lookback_days) ->
+            [metric_access_level: level, available_metrics_lookback_days: lookback_days]
+
+          # Everyone else gets the same result as an anonymous user
+          _ ->
+            []
+        end
     end
   end
 
   defp generate_user_details_args(_context, _opts), do: []
+
+  # `include_user_id_in_key: true` is for results that belong to the current user.
+  # Such a result must not end up in the whole-query cache either.
+  defp generate_user_id_args(context, opts) do
+    with true <- Keyword.get(opts, :include_user_id_in_key, false),
+         user_id when not is_nil(user_id) <-
+           get_in(context, [:auth, :current_user, Access.key(:id)]) do
+      do_not_cache_whole_query(context)
+
+      [user_id: user_id]
+    else
+      _ -> []
+    end
+  end
 
   defp generate_watchlist_selector_args(context, args) do
     references =
@@ -212,10 +244,29 @@ defmodule SanbaseWeb.Graphql.Cache do
   defp generate_subscription_args(context, opts) do
     case Keyword.get(opts, :include_subscription_in_key, false) do
       false ->
-        []
+        generate_plan_args(context, opts)
 
       true ->
-        [plan: get_in(context, [:auth, :plan]), product_id: get_in(context, [:product_id])]
+        subscription = get_in(context, [:auth, :subscription])
+
+        # Everything the access restrictions are computed from
+        [
+          plan: get_in(context, [:auth, :plan]),
+          requested_product_id: context[:requested_product_id],
+          subscription_product_id: context[:subscription_product_id],
+          bundle_entitlement:
+            Subscription.bundle_entitlement(subscription) |> Entitlement.cache_key(),
+          grant: Subscription.grant(subscription) |> Grant.cache_key()
+        ]
+    end
+  end
+
+  # Only for results that depend on nothing but the plan name. Anything using the
+  # access restrictions must use `include_subscription_in_key: true` instead.
+  defp generate_plan_args(context, opts) do
+    case Keyword.get(opts, :include_plan_in_key, false) do
+      false -> []
+      true -> [plan: get_in(context, [:auth, :plan])]
     end
   end
 

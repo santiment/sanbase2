@@ -77,6 +77,21 @@ defmodule Sanbase.Billing.Plan.Bundle.Entitlement do
 
   def current_schema_version, do: @current_schema_version
 
+  @doc ~s"""
+  A small term identifying the data an entitlement gives access to, for cache keys.
+
+  The access maps are left out to keep it cheap: they are always resolved from the
+  packages and the snapshot version, so these identify them.
+  """
+  @spec cache_key(t() | nil) :: tuple() | nil
+  def cache_key(nil), do: nil
+
+  def cache_key(%__MODULE__{} = entitlement) do
+    {Enum.sort(entitlement.packages || []), entitlement.package_snapshot_version,
+     entitlement.schema_version, entitlement.historical_data_in_days,
+     entitlement.realtime_data_cut_off_in_days}
+  end
+
   def changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
     |> cast(attrs, @fields)

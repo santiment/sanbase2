@@ -933,14 +933,14 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricResolver do
 
   defp maybe_remove_alpha_and_beta_metrics(metrics, "beta") do
     # beta users have access to beta and released metrics, but not alpha
-    metrics
-    |> Enum.reject(&(&1 in Sanbase.Metric.alpha_metrics()))
+    alpha_metrics = Sanbase.Metric.alpha_metrics()
+    Enum.reject(metrics, &(&1 in alpha_metrics))
   end
 
   defp maybe_remove_alpha_and_beta_metrics(metrics, _) do
     # normal users have access to released metrics only, and not alpha and beta
-    metrics
-    |> Enum.reject(&(&1 in Sanbase.Metric.experimental_metrics()))
+    experimental_metrics = Sanbase.Metric.experimental_metrics()
+    Enum.reject(metrics, &(&1 in experimental_metrics))
   end
 
   defp resolution_to_metric_access_level(resolution) do

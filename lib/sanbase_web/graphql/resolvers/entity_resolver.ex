@@ -341,8 +341,13 @@ defmodule SanbaseWeb.Graphql.Resolvers.EntityResolver do
 
   defp maybe_extend_with_views_count({:ok, result}, opts) do
     case Keyword.get(opts, :is_moderator, false) do
-      true -> {:ok, Sanbase.Entity.extend_with_views_count(result)}
-      false -> {:ok, result}
+      true ->
+        # Only moderators see the views count
+        Process.put(:do_not_cache_query, true)
+        {:ok, Sanbase.Entity.extend_with_views_count(result)}
+
+      false ->
+        {:ok, result}
     end
   end
 

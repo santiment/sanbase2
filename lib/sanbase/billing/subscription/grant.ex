@@ -85,6 +85,18 @@ defmodule Sanbase.Billing.Subscription.Grant do
   @spec all_packages() :: String.t()
   def all_packages, do: @all_packages
 
+  @doc ~s"""
+  A small term identifying the data a grant gives access to, for cache keys.
+
+  The metric list is left out to keep it cheap: it is always the expansion of the
+  packages against the snapshot version, so these identify it.
+  """
+  @spec cache_key(t() | nil) :: {list(String.t()), integer() | nil} | nil
+  def cache_key(nil), do: nil
+
+  def cache_key(%__MODULE__{} = grant),
+    do: {Enum.sort(grant.full_history_packages || []), grant.package_snapshot_version}
+
   def changeset(%__MODULE__{} = grant, attrs) do
     grant
     |> cast(attrs, @fields)

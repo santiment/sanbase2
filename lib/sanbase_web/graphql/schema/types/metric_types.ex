@@ -408,7 +408,11 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     field to fetch the metric.
     """
     field :available_projects, list_of(:project) do
-      cache_resolve(&MetricResolver.get_available_projects/3, ttl: 300)
+      # Depends on the user's available_metrics_lookback_days
+      cache_resolve(&MetricResolver.get_available_projects/3,
+        ttl: 300,
+        include_user_details_in_key: true
+      )
     end
 
     @desc ~s"""
@@ -420,7 +424,11 @@ defmodule SanbaseWeb.Graphql.MetricTypes do
     per adapter by checking the `available_metrics` table.
     """
     field :available_non_crypto_assets, list_of(:non_crypto_asset) do
-      cache_resolve(&MetricResolver.get_available_non_crypto_assets/3, ttl: 300)
+      # Depends on the user's available_metrics_lookback_days
+      cache_resolve(&MetricResolver.get_available_non_crypto_assets/3,
+        ttl: 300,
+        include_user_details_in_key: true
+      )
     end
 
     @desc ~s"""

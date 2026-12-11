@@ -35,7 +35,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
     level_to_atom(level)
   end
 
-  def metric_access_level(%User{feature_access_level: level}, _args, _resolution) do
+  def metric_access_level(%User{metric_access_level: level}, _args, _resolution) do
     level_to_atom(level)
   end
 
@@ -51,8 +51,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
   def email(%User{email: nil}, _args, _resolution), do: {:ok, nil}
 
   def email(%User{id: id, email: email}, _args, %{
-        context: %{auth: %{current_user: %User{id: id}}}
+        context: %{auth: %{current_user: %User{id: id}}} = context
       }) do
+    # Only the user sees their own email in full
+    SanbaseWeb.Graphql.Cache.do_not_cache_whole_query(context)
+
     {:ok, email}
   end
 

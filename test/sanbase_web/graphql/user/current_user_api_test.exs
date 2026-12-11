@@ -93,6 +93,21 @@ defmodule SanbaseWeb.Graphql.CurrentUserApiTest do
     end
   end
 
+  test "metricAccessLevel and featureAccessLevel are resolved from their own fields" do
+    user = insert(:user, metric_access_level: "alpha", feature_access_level: "beta")
+    conn = setup_jwt_auth(build_conn(), user)
+
+    query = "{ currentUser { metricAccessLevel featureAccessLevel } }"
+
+    result =
+      conn
+      |> post("/graphql", query_skeleton(query))
+      |> json_response(200)
+      |> get_in(["data", "currentUser"])
+
+    assert result == %{"metricAccessLevel" => "ALPHA", "featureAccessLevel" => "BETA"}
+  end
+
   defp get_user(conn) do
     query = """
     {

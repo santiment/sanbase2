@@ -254,6 +254,19 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
       assert Map.has_key?(get_metric(market.conn, social_metric, project.slug), "errors")
       refute Map.has_key?(get_metric(market.conn, market_metric, project.slug), "errors")
     end
+
+    test "do not share a cached metric metadata", context do
+      %{bundle_plan: plan} = context
+
+      social = subscribe(plan, ["social"])
+      market = subscribe(plan, ["market"])
+
+      social_metric = @packaged_metrics["social"]
+
+      # Both customers have the plan name BUNDLE and the same product
+      assert metric_is_accessible?(social.conn, social_metric) == true
+      assert metric_is_accessible?(market.conn, social_metric) == false
+    end
   end
 
   describe "a bundle subscriber without a Sanbase subscription" do
@@ -550,6 +563,17 @@ defmodule Sanbase.Billing.BundleApiAccessTest do
       }
     }
     """)
+  end
+
+  defp metric_is_accessible?(conn, metric) do
+    execute(conn, """
+    {
+      getMetric(metric: "#{metric}") {
+        metadata { isAccessible }
+      }
+    }
+    """)
+    |> get_in(["data", "getMetric", "metadata", "isAccessible"])
   end
 
   defp execute(conn, query) do

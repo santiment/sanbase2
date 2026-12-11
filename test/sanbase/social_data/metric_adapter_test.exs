@@ -2,6 +2,7 @@ defmodule Sanbase.SocialData.MetricAdapterTest do
   use SanbaseWeb.ConnCase, async: true
 
   alias Sanbase.SocialData.MetricAdapter
+  alias Sanbase.SocialData.SocialHelper
 
   describe "first_datetime/3" do
     test "for metrics with a source suffix" do
@@ -38,8 +39,14 @@ defmodule Sanbase.SocialData.MetricAdapterTest do
 
   describe "bullish/bearish/neutral sentiment metrics" do
     @sentiment_bb_metrics for type <- ["bearish", "bullish", "neutral"],
-                              source <- ["total", "telegram", "reddit"],
+                              source <- ["total"] ++ SocialHelper.sources(),
                               do: "sentiment_#{type}_#{source}"
+
+    test "exist for every source" do
+      for metric <- @sentiment_bb_metrics do
+        assert metric in MetricAdapter.available_metrics()
+      end
+    end
 
     test "are released" do
       for metric <- @sentiment_bb_metrics do

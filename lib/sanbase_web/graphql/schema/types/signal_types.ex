@@ -133,7 +133,8 @@ defmodule SanbaseWeb.Graphql.SignalTypes do
     end
 
     field :metadata, :signal_metadata do
-      cache_resolve(&SignalResolver.get_metadata/3)
+      # The metadata includes the user's access restrictions for the signal
+      cache_resolve(&SignalResolver.get_metadata/3, include_subscription_in_key: true)
     end
   end
 

@@ -114,36 +114,16 @@ defmodule Sanbase.Clickhouse.Exchanges do
     }
 
     sql = """
-    WITH address_hashes AS (
-        SELECT
-            cityHash64(address) AS address_hash, address,
-            if(
-                dictGet('labels', 'key', label_id) = 'centralized_exchange',
-                'centralized_exchange',
-                'decentralized_exchange'
-            ) AS cex_or_dex_label
-        FROM current_label_addresses
+    WITH owner_label_ids AS (
+        SELECT label_id, cex_or_dex
+        FROM labeled_entities_cex_or_dex
         WHERE blockchain = {{blockchain}}
-            AND label_id IN (
-                dictGet('default.labels_by_fqn', 'label_id', tuple('santiment/centralized_exchange:v1')),
-                dictGet('default.labels_by_fqn', 'label_id', tuple('santiment/decentralized_exchange:v1'))
-            )
-    ),
-    exchange_label_ids AS (
-        SELECT label_id, cex_or_dex_label
-        FROM current_label_addresses cla
-        LEFT JOIN address_hashes ah USING address
-        WHERE
-            blockchain = {{blockchain}}
-            AND label_id IN (SELECT label_id FROM label_metadata WHERE key = 'owner')
-            AND cityHash64(address) IN (SELECT address_hash FROM address_hashes)
-            AND dictGet('labels', 'value', label_id) != ''
     ),
     interesting_metrics AS (
         SELECT label_id, dt, value
         FROM labeled_intraday_metrics_v2
         WHERE
-            label_id IN (SELECT label_id FROM exchange_label_ids)
+            label_id IN (SELECT label_id FROM owner_label_ids)
             AND blockchain = {{blockchain}}
             AND #{asset_id_filter(%{slug: slug}, argument_name: "slug")}
             AND metric_id = dictGet(metrics_by_name, 'metric_id', 'combined_labeled_balance')
@@ -161,14 +141,14 @@ defmodule Sanbase.Clickhouse.Exchanges do
     )
     SELECT DISTINCT
         dictGet(labels, 'value', all_balances.label_id) AS owner,
-        exchange_label_ids.cex_or_dex_label,
+        owner_label_ids.cex_or_dex,
         all_balances.latest_balance,
         all_balances.balance_1d - all_balances.latest_balance AS balance_change_1d,
         all_balances.balance_7d - all_balances.latest_balance AS balance_change_7d,
         all_balances.balance_30d - all_balances.latest_balance AS balance_change_30d,
         toUnixTimestamp(all_balances.first_seen) AS first_seen_ts
     FROM all_balances
-    LEFT JOIN exchange_label_ids ON (exchange_label_ids.label_id = all_balances.label_id)
+    LEFT JOIN owner_label_ids ON (owner_label_ids.label_id = all_balances.label_id)
     ORDER BY latest_balance DESC
     LIMIT {{limit}}
     """

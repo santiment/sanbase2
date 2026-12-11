@@ -4,6 +4,7 @@ defmodule Sanbase.Billing.UserPromoCode do
   alias Sanbase.Repo
   alias Sanbase.Accounts.User
   alias Sanbase.Billing.Plan
+  alias Sanbase.StripeApi
 
   import Ecto.Query
   import Ecto.Changeset
@@ -75,15 +76,30 @@ defmodule Sanbase.Billing.UserPromoCode do
     {:ok, Repo.all(query)}
   end
 
+  @doc ~s"""
+  Check if `coupon` can be redeemed on `plan`.
+
+  Returns `true` or `{:error, reason}`. Codes issued through the `user_promo_codes`
+  table are checked against their row first. Every coupon is then checked against
+  the restrictions stored in its Stripe metadata, which Stripe itself cannot
+  enforce - see `check_stripe_restrictions/2`.
+  """
   def is_coupon_usable(nil, _), do: true
 
   def is_coupon_usable(coupon, %Plan{} = plan) do
+    with true <- check_promo_code_row(coupon, plan),
+         :ok <- check_stripe_restrictions(coupon, plan) do
+      true
+    end
+  end
+
+  defp check_promo_code_row(coupon, plan) do
     case Repo.get_by(__MODULE__, coupon: coupon) do
       nil ->
         # If there is no information in this table, this means that the coupon
-        # is issued in another way, e.g. by Stripe directly. In this case, we
-        # cannot check if the coupon is usable, so we assume it is. If it is not
-        # the step that submits it to the Stripe API will fail
+        # is issued in another way, e.g. by Stripe directly. Its restrictions,
+        # if any, are in its Stripe metadata. If it is not usable at all, the
+        # step that submits it to the Stripe API will fail
         true
 
       %__MODULE__{} = promo ->
@@ -113,6 +129,40 @@ defmodule Sanbase.Billing.UserPromoCode do
           true ->
             true
         end
+    end
+  end
+
+  # A Stripe coupon can be limited to products (`applies_to`), but not to a billing
+  # interval: the monthly and the annual price of a product are the same product to
+  # it. A coupon meant only for annual (or only for monthly) subscriptions carries
+  # `interval` in its Stripe metadata - `year` or `month` - and it is enforced here.
+  # A coupon without it applies to both.
+  defp check_stripe_restrictions(coupon, %Plan{} = plan) do
+    case StripeApi.retrieve_coupon(coupon) do
+      {:ok, %Stripe.Coupon{metadata: metadata}} ->
+        check_interval(Map.get(metadata || %{}, "interval"), plan)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp check_interval(nil, _plan), do: :ok
+
+  defp check_interval(interval, %Plan{interval: plan_interval}) when is_binary(interval) do
+    case normalize_interval(interval) do
+      ^plan_interval -> :ok
+      "year" -> {:error, "The coupon is valid only for annual subscriptions."}
+      "month" -> {:error, "The coupon is valid only for monthly subscriptions."}
+      :unknown -> {:error, "The coupon is not valid for this plan."}
+    end
+  end
+
+  defp normalize_interval(interval) do
+    case interval |> String.trim() |> String.downcase() do
+      i when i in ["year", "yearly", "annual", "annually"] -> "year"
+      i when i in ["month", "monthly"] -> "month"
+      _ -> :unknown
     end
   end
 

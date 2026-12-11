@@ -362,8 +362,62 @@ defmodule Sanbase.StripeApi do
     {:ok, []}
   end
 
+  # Stripe refuses the upcoming invoice API for subscriptions in the flexible
+  # billing mode. Those are previewed with the create preview API instead.
   def upcoming_invoice(stripe_id) do
-    Stripe.Invoice.upcoming(%{subscription: stripe_id})
+    case Stripe.Invoice.upcoming(%{subscription: stripe_id}) do
+      {:error, %Stripe.Error{message: message} = error} ->
+        if is_binary(message) and String.contains?(message, "billing_mode = flexible"),
+          do: preview_invoice(stripe_id),
+          else: {:error, error}
+
+      result ->
+        result
+    end
+  end
+
+  # stripity_stripe has no create preview function, so this request is made
+  # with Req, on an API version that has the endpoint.
+  @preview_invoice_api_version "2025-11-17.clover"
+
+  defp preview_invoice(stripe_id) do
+    opts =
+      [
+        url: "https://api.stripe.com/v1/invoices/create_preview",
+        auth: {:bearer, Sanbase.StripeConfig.api_key()},
+        headers: [{"stripe-version", @preview_invoice_api_version}],
+        form: [subscription: stripe_id]
+      ] ++ req_options()
+
+    case Req.post(opts) do
+      {:ok, %Req.Response{status: 200, body: %{"object" => "invoice"} = body}} ->
+        {:ok, Stripe.Converter.convert_result(body)}
+
+      {:ok, %Req.Response{status: status, body: body} = response} when status in 400..599 ->
+        error_data = if is_map(body), do: body["error"]
+        request_id = response |> Req.Response.get_header("request-id") |> List.first()
+        {:error, Stripe.Error.from_stripe_error(status, error_data, request_id)}
+
+      {:ok, %Req.Response{status: status}} ->
+        {:error,
+         %Stripe.Error{
+           source: :stripe,
+           code: :api_error,
+           message: "Unexpected response from the create preview API (HTTP #{status})"
+         }}
+
+      {:error, exception} ->
+        {:error,
+         %Stripe.Error{
+           source: :network,
+           code: :network_error,
+           message: Exception.message(exception)
+         }}
+    end
+  end
+
+  defp req_options do
+    Application.get_env(:sanbase, __MODULE__, []) |> Keyword.get(:req_options, [])
   end
 
   def list_invoices(params, kw_list \\ []) do

@@ -127,6 +127,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       arg(:sql_query_text, non_null(:string))
       arg(:sql_query_parameters, non_null(:json), default_value: "{}")
 
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
+
       middleware(UserAuth)
 
       resolve(&QueriesResolver.run_raw_sql_query/3)
@@ -137,10 +145,19 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       arg(:query, non_null(:string))
       arg(:parameters, non_null(:json))
 
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
+
       middleware(UserAuth)
 
-      # Not cached: the cache key has no user, so a cache hit would skip the plan,
-      # credit and rate-limit checks of the resolver.
+      # Not wrapped in cache_resolve: its key has no user, so a cache hit would skip
+      # the plan, credit and rate-limit checks of the resolver. With cachingParams the
+      # resolver caches the result itself, after those checks (Queries.run_query_maybe_cached).
       resolve(&QueriesResolver.compute_raw_clickhouse_query/3)
     end
 
@@ -171,6 +188,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       meta(access: :free)
 
       arg(:id, non_null(:integer))
+
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
 
       middleware(UserAuth)
 
@@ -232,6 +257,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       of the query parameters are also stored.
       """
       arg(:store_execution, :boolean, default_value: false)
+
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
 
       middleware(UserAuth)
 
@@ -816,10 +849,19 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       arg(:query, non_null(:string))
       arg(:parameters, non_null(:json))
 
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
+
       middleware(UserAuth)
 
-      # Not cached: the cache key has no user, so a cache hit would skip the plan,
-      # credit and rate-limit checks of the resolver.
+      # Not wrapped in cache_resolve: its key has no user, so a cache hit would skip
+      # the plan, credit and rate-limit checks of the resolver. With cachingParams the
+      # resolver caches the result itself, after those checks (Queries.run_query_maybe_cached).
       resolve(&QueriesResolver.compute_raw_clickhouse_query/3)
     end
   end

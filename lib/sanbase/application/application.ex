@@ -337,6 +337,10 @@ defmodule Sanbase.Application do
          acquire_lock_timeout: 102_000
        ]},
 
+      # Results of SQL queries run with caching params (see Sanbase.Queries).
+      # Separate from the general purpose cache so its size is bounded on its own.
+      Sanbase.Queries.result_cache_child_spec(),
+
       # GraphQL in-memory cache
       start_if(
         fn ->

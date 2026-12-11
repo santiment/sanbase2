@@ -42,12 +42,17 @@ defmodule Sanbase.MCP.Dev.ListTablesTool do
     )
   end
 
+  # Table metadata changes rarely and agents list the tables at the start of most sessions.
+  @caching_params %{base_ttl: 600, max_ttl_offset: 60}
+
   @impl true
   def execute(params, frame) do
     name_filter = params |> Map.get(:name_filter) |> to_string() |> String.trim()
     user = frame.assigns.current_user
 
-    case SQL.run(@sql, %{"name_filter" => name_filter}, user, store_execution_details: false) do
+    opts = [store_execution_details: false, caching_params: @caching_params]
+
+    case SQL.run(@sql, %{"name_filter" => name_filter}, user, opts) do
       {:ok, result} ->
         tables = SQL.rows_as_maps(result)
 

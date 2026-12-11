@@ -57,7 +57,7 @@ defmodule Sanbase.Metric.Catalog.Directory do
   """
   @spec metrics(keyword()) :: %{total_count: non_neg_integer(), metrics: [entry()]}
   def metrics(opts \\ []) do
-    matching = all_entries() |> filter(opts)
+    matching = all_entries() |> filter(opts) |> Enum.sort_by(&(&1.docs == []))
 
     page = opts |> Keyword.get(:page) |> normalize_page()
     page_size = opts |> Keyword.get(:page_size) |> normalize_page_size()

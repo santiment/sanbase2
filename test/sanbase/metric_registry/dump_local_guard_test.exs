@@ -72,6 +72,68 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuardTest do
     end
   end
 
+  describe "the CI test database" do
+    @ci_url "postgres://postgres:password@test-db-p1:5432/postgres"
+    @ci [env: :test, pool: Ecto.Adapters.SQL.Sandbox, database_url: @ci_url]
+
+    test "is accepted with the test env, the sandbox pool and a container host" do
+      assert LocalGuard.ci_test_database?(@ci)
+
+      assert :ok =
+               LocalGuard.check_config!(
+                 Keyword.merge(@local, env: :test, database: "sanbase_test1") ++
+                   [pool: Ecto.Adapters.SQL.Sandbox]
+               )
+
+      assert :ok =
+               LocalGuard.check_config!(
+                 Keyword.merge(@local,
+                   env: :test,
+                   database_url: @ci_url,
+                   database: "sanbase_test1",
+                   pool: Ecto.Adapters.SQL.Sandbox
+                 )
+               )
+    end
+
+    test "is refused outside the test env or the sandbox pool" do
+      refute LocalGuard.ci_test_database?(Keyword.put(@ci, :env, :dev))
+      refute LocalGuard.ci_test_database?(Keyword.put(@ci, :env, :prod))
+      refute LocalGuard.ci_test_database?(Keyword.put(@ci, :pool, DBConnection.ConnectionPool))
+      refute LocalGuard.ci_test_database?(Keyword.put(@ci, :pool, nil))
+    end
+
+    test "is refused for a domain name, an IP address or an aws/amazon host" do
+      for host <- [
+            "postgres-rds-stage.example.amazonaws.com",
+            "db.stage.san",
+            "10.0.3.17",
+            "[::1]",
+            "aws-db",
+            "AmazonDb",
+            "test-db-amazonaws"
+          ] do
+        url = "postgres://postgres:password@#{host}:5432/postgres"
+        refute LocalGuard.ci_test_database?(Keyword.put(@ci, :database_url, url)), host
+
+        assert_raise RuntimeError, ~r/DATABASE_URL/, fn ->
+          LocalGuard.check_config!(
+            Keyword.merge(@local,
+              env: :test,
+              database_url: url,
+              database: "sanbase_test1",
+              pool: Ecto.Adapters.SQL.Sandbox
+            )
+          )
+        end
+      end
+
+      for url <- [nil, "", "not a url"] do
+        refute LocalGuard.ci_test_database?(Keyword.put(@ci, :database_url, url))
+      end
+    end
+  end
+
   describe "check_connection!/1" do
     test "accepts a unix socket or loopback connection to a local database" do
       for address <- [nil, "127.0.0.1", "::1"] do
@@ -94,8 +156,15 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuardTest do
   end
 
   test "the test database is disposable, the dev database is not" do
-    assert LocalGuard.disposable_test_database?("sanbase_test")
-    assert LocalGuard.disposable_test_database?("sanbase_test2")
-    refute LocalGuard.disposable_test_database?("sanbase_dev")
+    local = [env: :test, ci_test_database?: false]
+
+    assert LocalGuard.disposable_test_database?("sanbase_test", local)
+    assert LocalGuard.disposable_test_database?("sanbase_test2", local)
+    refute LocalGuard.disposable_test_database?("sanbase_dev", local)
+    refute LocalGuard.disposable_test_database?("sanbase_test", Keyword.put(local, :env, :dev))
+  end
+
+  test "the CI test database is disposable, whatever its name" do
+    assert LocalGuard.disposable_test_database?("postgres", env: :test, ci_test_database?: true)
   end
 end

@@ -16,6 +16,8 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
       overridden at runtime is still caught: the server address must be a unix
       socket or loopback, and the connected database name must be a local one.
 
+  The one exception is the CI test database, see `ci_test_database?/0`.
+
   Both are called by `Sanbase.Metric.Registry.Dump`, not only by the mix tasks, so
   calling the functions from a remote console on a release is refused as well.
   """
@@ -34,6 +36,7 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
       env: Sanbase.Utils.Config.module_get(Sanbase, :env),
       deployment_env: Sanbase.Utils.Config.module_get(Sanbase, :deployment_env),
       database_url: System.get_env("DATABASE_URL"),
+      pool: repo_config[:pool],
       repo_url: resolve(repo_config[:url]),
       hostname: resolve(repo_config[:hostname]),
       database: resolve(repo_config[:database])
@@ -49,6 +52,7 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
     repo_url = Keyword.fetch!(opts, :repo_url)
     hostname = Keyword.fetch!(opts, :hostname)
     database = Keyword.fetch!(opts, :database)
+    pool = Keyword.get(opts, :pool)
 
     cond do
       env not in [:dev, :test] ->
@@ -57,7 +61,8 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
       deployment_env not in ["dev", "test"] ->
         refuse!("DEPLOYMENT_ENVIRONMENT is #{inspect(deployment_env)}")
 
-      database_url not in [nil, ""] ->
+      database_url not in [nil, ""] and
+          not ci_test_database?(env: env, pool: pool, database_url: database_url) ->
         refuse!("the DATABASE_URL env var is set, which indicates a deployed environment")
 
       repo_url not in [nil, ""] ->
@@ -80,10 +85,14 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
   """
   @spec ensure_local_connection!(module()) :: :ok
   def ensure_local_connection!(repo) do
-    %{rows: [[database, server_address]]} =
-      repo.query!("SELECT current_database(), host(inet_server_addr())")
+    if ci_test_database?() do
+      :ok
+    else
+      %{rows: [[database, server_address]]} =
+        repo.query!("SELECT current_database(), host(inet_server_addr())")
 
-    check_connection!(database: database, server_address: server_address)
+      check_connection!(database: database, server_address: server_address)
+    end
   end
 
   @doc false
@@ -106,14 +115,61 @@ defmodule Sanbase.Metric.Registry.Dump.LocalGuard do
   end
 
   @doc """
-  A disposable test database: the app env is :test and the name is sanbase_test*.
-  Loading into it does not need a confirmation.
+  A disposable test database: the app env is :test and the name is sanbase_test*,
+  or the CI test database. Loading into it does not need a confirmation.
   """
   @spec disposable_test_database?(String.t()) :: boolean()
   def disposable_test_database?(database) do
-    Sanbase.Utils.Config.module_get(Sanbase, :env) == :test and
-      is_binary(database) and database =~ ~r/^sanbase_test\d*$/
+    disposable_test_database?(database,
+      env: Sanbase.Utils.Config.module_get(Sanbase, :env),
+      ci_test_database?: ci_test_database?()
+    )
   end
+
+  @doc false
+  @spec disposable_test_database?(String.t(), Keyword.t()) :: boolean()
+  def disposable_test_database?(database, opts) do
+    Keyword.fetch!(opts, :ci_test_database?) or
+      (Keyword.fetch!(opts, :env) == :test and is_binary(database) and
+         database =~ ~r/^sanbase_test\d*$/)
+  end
+
+  @doc """
+  The CI test database: a throwaway Postgres container that the test run reaches
+  by its docker network alias, e.g. `postgres://postgres:password@test-db-p1/postgres`.
+
+  Requires the :test app env and the SQL sandbox pool, which no deployment uses, and
+  a `DATABASE_URL` host with a single label and no "aws" or "amazon" in it. Stage and
+  prod hosts are domain names and IP addresses have dots, so neither matches.
+  """
+  @spec ci_test_database?() :: boolean()
+  def ci_test_database?() do
+    ci_test_database?(
+      env: Sanbase.Utils.Config.module_get(Sanbase, :env),
+      pool: Application.get_env(:sanbase, Sanbase.Repo, [])[:pool],
+      database_url: System.get_env("DATABASE_URL")
+    )
+  end
+
+  @doc false
+  @spec ci_test_database?(Keyword.t()) :: boolean()
+  def ci_test_database?(opts) do
+    Keyword.fetch!(opts, :env) == :test and
+      Keyword.fetch!(opts, :pool) == Ecto.Adapters.SQL.Sandbox and
+      container_host?(Keyword.fetch!(opts, :database_url))
+  end
+
+  defp container_host?(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{host: host} when is_binary(host) ->
+        host =~ ~r/^[a-z][a-z0-9-]*$/i and not (host =~ ~r/aws|amazon/i)
+
+      _ ->
+        false
+    end
+  end
+
+  defp container_host?(_url), do: false
 
   defp local_database_name?(database),
     do: is_binary(database) and database =~ @local_database_regex

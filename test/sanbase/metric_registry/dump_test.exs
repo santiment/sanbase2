@@ -152,7 +152,8 @@ defmodule Sanbase.Metric.Registry.DumpTest do
     test "the plan lists the tables the cascade wipes" do
       plan = Dump.plan!(empty_tables())
 
-      assert plan.database =~ ~r/^sanbase_test/
+      %{rows: [[database]]} = Repo.query!("SELECT current_database()")
+      assert plan.database == database
       assert "metric_registry_changelog" in plan.cascade_tables
       assert "notifications" in plan.cascade_tables
       refute Enum.any?(plan.cascade_tables, &(&1 in Dump.tables()))

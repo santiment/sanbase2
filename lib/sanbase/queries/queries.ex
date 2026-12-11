@@ -15,6 +15,7 @@ defmodule Sanbase.Queries do
   alias Sanbase.Dashboards.DashboardQueryMapping
   alias Sanbase.Accounts.User
   alias Sanbase.Clickhouse.Query.Environment
+  alias SanbaseWeb.Graphql.CachexProvider
 
   import Sanbase.Utils.ErrorHandling, only: [changeset_errors_string: 1]
 
@@ -106,23 +107,36 @@ defmodule Sanbase.Queries do
     end
   end
 
-  # The query results cache. It is bounded by its entry count times the per-entry
-  # size: at most @max_cache_entries entries of at most @max_cached_rows_bytes each.
+  # The query results cache, a Cachex cache (see SanbaseWeb.Graphql.CachexProvider)
+  # that holds at most @max_cache_entries entries: when it is full the oldest ones
+  # are evicted. Results whose rows are over @max_cached_rows_bytes are not cached.
+  # Entries are stored compressed; the provider's own size limit is set above any
+  # result this module caches, so it never drops one silently.
   @result_cache :queries_result_cache
   @max_cache_entries 200
   @max_cached_rows_bytes 1024 * 1024
+  @max_compressed_entry_bytes 2 * @max_cached_rows_bytes
   # Upper bounds for the client-provided caching params.
   @max_cache_base_ttl 900
   @max_cache_ttl_offset 300
   @default_cache_base_ttl 60
   @default_cache_ttl_offset 30
-  # How long a failed run is shared with identical requests, and how long a result
-  # is run without the lock while the cache is full.
+  # How long a failed run is shared with identical requests.
   @failed_run_ttl 5
-  @cache_full_ttl 10
 
   @doc "The name of the cache that holds the results of run_query_maybe_cached/5."
   def result_cache_name(), do: @result_cache
+
+  @doc "The child spec of the cache that holds the results of run_query_maybe_cached/5."
+  def result_cache_child_spec() do
+    CachexProvider.child_spec(
+      id: @result_cache,
+      name: @result_cache,
+      max_entries: @max_cache_entries,
+      max_compressed_bytes: @max_compressed_entry_bytes,
+      default_ttl_seconds: @max_cache_base_ttl + @max_cache_ttl_offset
+    )
+  end
 
   @doc ~s"""
   Run the query like run_query/4, serving the result from an in-memory cache
@@ -138,9 +152,10 @@ defmodule Sanbase.Queries do
   environment bindings like `@me`, `@owner` and `@executor`, so the same SQL text
   can return different data for different users.
 
-  Results over #{@max_cached_rows_bytes} bytes, and results while the cache holds
-  #{@max_cache_entries} entries, are returned but not cached. A failed run is
-  returned to the identical requests made in the next #{@failed_run_ttl} seconds.
+  The cache holds at most #{@max_cache_entries} entries and evicts the oldest ones
+  when it is full. Results whose rows are over #{@max_cached_rows_bytes} bytes are
+  returned but not cached. A failed run is returned to the identical requests made
+  in the next #{@failed_run_ttl} seconds.
 
   A cache hit does not execute the query, so it stores no execution data and costs
   no credits. The returned `clickhouse_query_id` is the one of the run that filled
@@ -157,23 +172,29 @@ defmodule Sanbase.Queries do
   def run_query_maybe_cached(%Query{} = query, user, query_metadata, %{} = caching_params, opts) do
     if cacheable_query?(query) do
       {key, ttl} = cache_key = run_query_cache_key(query, caching_params, opts)
-      # A run whose result is not cached (failed, too large or the cache is full)
-      # leaves a small marker under this key. Without it the requests waiting on the
-      # key's lock would each run the query in turn while holding the lock.
+      # A run whose result is not cached (failed or too large) leaves a small marker
+      # under this key. Without it the requests waiting on the key's lock would each
+      # run the query in turn while holding the lock.
       marker_key = {:run_query_marker, key}
       run = fn -> run_query(query, user, query_metadata, opts) end
 
       result =
-        case Sanbase.Cache.get(@result_cache, marker_key) do
+        case CachexProvider.get(@result_cache, marker_key) do
           nil ->
-            Sanbase.Cache.get_or_store(@result_cache, cache_key, fn ->
-              case Sanbase.Cache.get(@result_cache, marker_key) do
-                nil -> run.() |> mark_uncached_run(marker_key, ttl)
-                marker -> {:nocache, {:ok, {:run_query_marker, marker}}}
-              end
-            end)
+            CachexProvider.get_or_store(
+              @result_cache,
+              cache_key,
+              fn ->
+                case CachexProvider.get(@result_cache, marker_key) do
+                  nil -> run.() |> mark_uncached_run(marker_key, ttl)
+                  marker -> {:error, {:run_query_marker, marker}}
+                end
+              end,
+              fn _cache, _key, _middleware -> raise "run_query does not return middleware" end
+            )
             |> case do
-              {:ok, {:run_query_marker, marker}} -> run_for_marker(marker, run)
+              {:error, {:run_query_marker, marker}} -> run_for_marker(marker, run)
+              {:error, {:run_query_uncached, result}} -> result
               result -> result
             end
 
@@ -487,23 +508,20 @@ defmodule Sanbase.Queries do
 
   # Decide if the result of a run is cached. When it is not, leave a marker that
   # tells the waiting and the next identical requests what to do instead.
+  # CachexProvider caches only `{:ok, _}` values, so a result that must not be
+  # cached is returned wrapped in an error tuple and unwrapped by the caller.
+  # (`{:nocache, _}` would also set the :do_not_cache_query process flag.)
   defp mark_uncached_run({:error, error} = result, marker_key, _ttl) do
-    Sanbase.Cache.store(@result_cache, {marker_key, @failed_run_ttl}, {:failed, error})
+    CachexProvider.store(@result_cache, {marker_key, @failed_run_ttl}, {:failed, error})
     result
   end
 
   defp mark_uncached_run({:ok, %Queries.Executor.Result{rows: rows}} = result, marker_key, ttl) do
-    cond do
-      :erlang.external_size(rows) > @max_cached_rows_bytes ->
-        Sanbase.Cache.store(@result_cache, {marker_key, ttl}, :run_without_lock)
-        {:nocache, result}
-
-      Sanbase.Cache.count(@result_cache) >= @max_cache_entries ->
-        Sanbase.Cache.store(@result_cache, {marker_key, @cache_full_ttl}, :run_without_lock)
-        {:nocache, result}
-
-      true ->
-        result
+    if :erlang.external_size(rows) > @max_cached_rows_bytes do
+      CachexProvider.store(@result_cache, {marker_key, ttl}, :run_without_lock)
+      {:error, {:run_query_uncached, result}}
+    else
+      result
     end
   end
 

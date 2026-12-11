@@ -112,7 +112,7 @@ defmodule Sanbase.MCP.Dev.ToolsTest do
   describe "list_tables and describe_tables" do
     # Both tools cache their results; start each test with an empty cache.
     setup do
-      Sanbase.Cache.clear_all(Sanbase.Queries.result_cache_name())
+      SanbaseWeb.Graphql.CachexProvider.clear_all(Sanbase.Queries.result_cache_name())
       :ok
     end
 

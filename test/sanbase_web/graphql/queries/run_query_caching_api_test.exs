@@ -18,7 +18,7 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
       Application.delete_env(:__sanbase_queries__, :__store_execution_details__)
     end)
 
-    Sanbase.Cache.clear_all(Sanbase.Queries.result_cache_name())
+    SanbaseWeb.Graphql.CachexProvider.clear_all(Sanbase.Queries.result_cache_name())
 
     # Both users have no subscription, so they run on the same Clickhouse repo.
     user = insert(:user)
@@ -202,9 +202,11 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
     end)
   end
 
-  test "results are not cached while the cache is full", context do
+  test "results are still cached when the cache is full", context do
     cache = Sanbase.Queries.result_cache_name()
-    for i <- 1..200, do: Sanbase.Cache.store(cache, {"filler_#{i}", 60}, i)
+
+    for i <- 1..200,
+        do: SanbaseWeb.Graphql.CachexProvider.store(cache, {"filler_#{i}", 60}, {:ok, i})
 
     with_counted_clickhouse(fn calls ->
       args = raw_args(%{slug: "bitcoin", limit: 2}, @caching_params)
@@ -212,7 +214,8 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
       run_raw(context.conn, args)
       run_raw(context.conn, args)
 
-      assert calls.() == 2
+      # The oldest entries are evicted instead
+      assert calls.() == 1
     end)
   end
 

@@ -24,7 +24,7 @@ defmodule Sanbase.TestCacheScope do
 
   @table :__sanbase_test_cache_scopes__
   @terms :__sanbase_test_cache_scope_terms__
-  @scoped_caches [:sanbase_cache, :alerts_evaluator_cache, :graphql_cache]
+  @scoped_caches [:sanbase_cache, :alerts_evaluator_cache, :graphql_cache, :queries_result_cache]
 
   @doc "Create the registry. Called once from test_helper.exs."
   def init() do

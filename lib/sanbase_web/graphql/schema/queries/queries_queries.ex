@@ -129,7 +129,7 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       @desc ~s"""
       If provided, the result is served from a shared in-memory cache for
-      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
       Without it the query is always executed. A cached result costs no credits.
       Queries that use {% %} code templates are never cached.
       """
@@ -147,7 +147,7 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       @desc ~s"""
       If provided, the result is served from a shared in-memory cache for
-      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
       Without it the query is always executed. A cached result costs no credits.
       Queries that use {% %} code templates are never cached.
       """
@@ -155,8 +155,9 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       middleware(UserAuth)
 
-      # Not cached: the cache key has no user, so a cache hit would skip the plan,
-      # credit and rate-limit checks of the resolver.
+      # Not wrapped in cache_resolve: its key has no user, so a cache hit would skip
+      # the plan, credit and rate-limit checks of the resolver. With cachingParams the
+      # resolver caches the result itself, after those checks (Queries.run_query_maybe_cached).
       resolve(&QueriesResolver.compute_raw_clickhouse_query/3)
     end
 
@@ -190,7 +191,7 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       @desc ~s"""
       If provided, the result is served from a shared in-memory cache for
-      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
       Without it the query is always executed. A cached result costs no credits.
       Queries that use {% %} code templates are never cached.
       """
@@ -259,7 +260,7 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       @desc ~s"""
       If provided, the result is served from a shared in-memory cache for
-      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
       Without it the query is always executed. A cached result costs no credits.
       Queries that use {% %} code templates are never cached.
       """
@@ -850,7 +851,7 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       @desc ~s"""
       If provided, the result is served from a shared in-memory cache for
-      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 900 and 300).
       Without it the query is always executed. A cached result costs no credits.
       Queries that use {% %} code templates are never cached.
       """
@@ -858,8 +859,9 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
 
       middleware(UserAuth)
 
-      # Not cached: the cache key has no user, so a cache hit would skip the plan,
-      # credit and rate-limit checks of the resolver.
+      # Not wrapped in cache_resolve: its key has no user, so a cache hit would skip
+      # the plan, credit and rate-limit checks of the resolver. With cachingParams the
+      # resolver caches the result itself, after those checks (Queries.run_query_maybe_cached).
       resolve(&QueriesResolver.compute_raw_clickhouse_query/3)
     end
   end

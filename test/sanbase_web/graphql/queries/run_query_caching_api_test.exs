@@ -18,7 +18,7 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
       Application.delete_env(:__sanbase_queries__, :__store_execution_details__)
     end)
 
-    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(Sanbase.Queries.result_cache_name())
 
     # Both users have no subscription, so they run on the same Clickhouse repo.
     user = insert(:user)
@@ -110,7 +110,7 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
     end)
   end
 
-  test "errors are not cached", context do
+  test "a failed run is returned to identical requests for a short time", context do
     counter = :counters.new(1, [])
 
     mock_fun = fn _query, _args, _opts ->
@@ -122,12 +122,12 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
     |> Sanbase.Mock.run_with_mocks(fn ->
       args = raw_args(%{slug: "bitcoin", limit: 2}, @caching_params)
 
-      response = run_sql_query(context.conn, :run_raw_sql_query, args)
-      assert response["errors"] != nil
+      for _ <- 1..2 do
+        response = run_sql_query(context.conn, :run_raw_sql_query, args)
+        assert get_in(response, ["errors", Access.at(0), "message"]) =~ "Clickhouse is down"
+      end
 
-      run_sql_query(context.conn, :run_raw_sql_query, args)
-
-      assert :counters.get(counter, 1) == 2
+      assert :counters.get(counter, 1) == 1
     end)
   end
 
@@ -184,48 +184,83 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
   end
 
   test "results too large to cache are not cached and do not serialize requests", context do
-    # One row bigger than the 10 MB cache limit.
-    big_row = ["bitcoin", 250, ~N[2008-12-10 00:00:00], String.duplicate("a", 11_000_000), 1]
+    # One row bigger than the 1 MB per-entry limit.
+    big_row = ["bitcoin", 250, ~N[2008-12-10 00:00:00], String.duplicate("a", 2_000_000), 1]
+    big_result = mocked_clickhouse_result() |> Map.merge(%{rows: [big_row], num_rows: 1})
 
-    big_result =
-      mocked_clickhouse_result() |> Map.merge(%{rows: [big_row], num_rows: 1})
+    with_blocking_clickhouse({:ok, big_result}, fn run_calls ->
+      run = fn -> run_cached(context.user, %{slug: "bitcoin", limit: 1}) end
 
-    # Slots: 1 - total calls, 2 - calls in flight, 3 - most calls in flight at once.
-    counter = :counters.new(3, [])
+      # The first run finds the result too large and marks the key.
+      [first] = run_calls.(1, run)
+      assert {:ok, %{rows: [_]}} = first
 
-    mock_fun = fn _query, _args, _opts ->
-      :counters.add(counter, 1, 1)
-      :counters.add(counter, 2, 1)
-      in_flight = :counters.get(counter, 2)
-      if in_flight > :counters.get(counter, 3), do: :counters.put(counter, 3, in_flight)
-      # Long enough for the concurrent requests to overlap unless they are serialized.
-      Process.sleep(200)
-      :counters.sub(counter, 2, 1)
-      {:ok, big_result}
-    end
+      # Identical requests now run at the same time: all 3 reach Clickhouse
+      # before any of them is answered.
+      results = run_calls.(3, run)
+      assert Enum.all?(results, &match?({:ok, %{rows: [_]}}, &1))
+    end)
+  end
 
-    query =
-      Sanbase.Queries.get_ephemeral_query_struct(@sql, %{slug: "bitcoin", limit: 1}, context.user)
+  test "results are not cached while the cache is full", context do
+    cache = Sanbase.Queries.result_cache_name()
+    for i <- 1..200, do: Sanbase.Cache.store(cache, {"filler_#{i}", 60}, i)
 
-    caching_params = Map.delete(@caching_params, :map_as_input_object)
+    with_counted_clickhouse(fn calls ->
+      args = raw_args(%{slug: "bitcoin", limit: 2}, @caching_params)
 
-    Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
-    |> Sanbase.Mock.run_with_mocks(fn ->
-      run = fn ->
-        Sanbase.Queries.run_query_maybe_cached(query, context.user, %{}, caching_params)
+      run_raw(context.conn, args)
+      run_raw(context.conn, args)
+
+      assert calls.() == 2
+    end)
+  end
+
+  test "caching params that are not integers fall back to the defaults", context do
+    with_counted_clickhouse(fn calls ->
+      for _ <- 1..2 do
+        assert {:ok, _} =
+                 run_cached(context.user, %{slug: "bitcoin", limit: 1}, %{base_ttl: "600"})
       end
 
-      assert {:ok, %{rows: [_]}} = run.()
-
-      results =
-        1..3
-        |> Task.async_stream(fn _ -> run.() end, timeout: 10_000)
-        |> Enum.map(fn {:ok, result} -> result end)
-
-      assert Enum.all?(results, &match?({:ok, %{rows: [_]}}, &1))
-      assert :counters.get(counter, 1) == 4
-      assert :counters.get(counter, 3) > 1
+      assert calls.() == 1
     end)
+  end
+
+  defp run_cached(user, params, caching_params \\ %{base_ttl: 60, max_ttl_offset: 10}) do
+    query = Sanbase.Queries.get_ephemeral_query_struct(@sql, params, user)
+    Sanbase.Queries.run_query_maybe_cached(query, user, %{}, caching_params)
+  end
+
+  # Mock Clickhouse so every call blocks until the test releases it. Passes a function
+  # that starts `n` runs, waits until all `n` are inside Clickhouse at the same time,
+  # releases them and returns their results. Serialized runs would never all arrive.
+  defp with_blocking_clickhouse(response, fun) do
+    test_pid = self()
+
+    mock_fun = fn _query, _args, _opts ->
+      send(test_pid, {:clickhouse_called, self()})
+
+      receive do
+        :release -> response
+      end
+    end
+
+    run_calls = fn n, run ->
+      tasks = for _ <- 1..n, do: Task.async(run)
+
+      pids =
+        for _ <- 1..n do
+          assert_receive {:clickhouse_called, pid}, 5_000
+          pid
+        end
+
+      Enum.each(pids, &send(&1, :release))
+      Task.await_many(tasks, 10_000)
+    end
+
+    Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
+    |> Sanbase.Mock.run_with_mocks(fn -> fun.(run_calls) end)
   end
 
   defp raw_args(params, nil), do: %{sql_query_text: @sql, sql_query_parameters: params}

@@ -18,18 +18,23 @@ defmodule Sanbase.MCP.Dev.SQL do
   def dynamic_repo(), do: Queries.user_plan_to_dynamic_repo(@product_code, @plan_name)
 
   @doc """
-  Run `sql` with `{{key}}` `parameters`. `opts` are passed to `Sanbase.Queries.run_query/4`.
+  Run `sql` with `{{key}}` `parameters`. `opts` are passed to `Sanbase.Queries.run_query/4`,
+  except `:caching_params`, which serves the result from the shared query cache (see
+  `Sanbase.Queries.run_query_maybe_cached/5`).
   """
   @spec run(String.t(), map(), User.t(), Keyword.t()) :: {:ok, Result.t()} | {:error, String.t()}
   def run(sql, parameters, %User{} = user, opts \\ []) when is_binary(sql) do
     query = Queries.get_ephemeral_query_struct(sql, parameters || %{}, user)
+    {caching_params, opts} = Keyword.pop(opts, :caching_params)
     previous_repo = Process.get(:queries_dynamic_repo)
     # The executor also switches ClickhouseRepo's own dynamic repo.
     previous_clickhouse_repo = Sanbase.ClickhouseRepo.get_dynamic_repo()
     Process.put(:queries_dynamic_repo, dynamic_repo())
 
     try do
-      case Queries.run_query(query, user, QueryMetadata.from_mcp_dev(user.id), opts) do
+      metadata = QueryMetadata.from_mcp_dev(user.id)
+
+      case Queries.run_query_maybe_cached(query, user, metadata, caching_params, opts) do
         {:ok, %Result{} = result} -> {:ok, result}
         {:error, error} -> {:error, error_message(error)}
       end

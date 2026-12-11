@@ -127,6 +127,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       arg(:sql_query_text, non_null(:string))
       arg(:sql_query_parameters, non_null(:json), default_value: "{}")
 
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
+
       middleware(UserAuth)
 
       resolve(&QueriesResolver.run_raw_sql_query/3)
@@ -136,6 +144,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       meta(access: :free)
       arg(:query, non_null(:string))
       arg(:parameters, non_null(:json))
+
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
 
       middleware(UserAuth)
 
@@ -171,6 +187,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       meta(access: :free)
 
       arg(:id, non_null(:integer))
+
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
 
       middleware(UserAuth)
 
@@ -232,6 +256,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       of the query parameters are also stored.
       """
       arg(:store_execution, :boolean, default_value: false)
+
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
 
       middleware(UserAuth)
 
@@ -815,6 +847,14 @@ defmodule SanbaseWeb.Graphql.Schema.QueriesQueries do
       meta(access: :free)
       arg(:query, non_null(:string))
       arg(:parameters, non_null(:json))
+
+      @desc ~s"""
+      If provided, the result is served from a shared in-memory cache for
+      baseTtl seconds plus up to maxTtlOffset seconds (capped at 3600 and 600).
+      Without it the query is always executed. A cached result costs no credits.
+      Queries that use {% %} code templates are never cached.
+      """
+      arg(:caching_params, :caching_params_input_object)
 
       middleware(UserAuth)
 

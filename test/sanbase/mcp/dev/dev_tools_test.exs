@@ -110,6 +110,25 @@ defmodule Sanbase.MCP.Dev.ToolsTest do
   end
 
   describe "list_tables and describe_tables" do
+    # Both tools cache their results; start each test with an empty cache.
+    setup do
+      Sanbase.Cache.clear_all()
+      :ok
+    end
+
+    test "list_tables caches its result", %{frame: frame} do
+      rows = [["intraday_metrics", "Distributed", "asset_id, metric_id, dt", "", 10, ""]]
+      columns = ~w(name engine sorting_key partition_key total_rows comment)
+
+      with_ch([{:ok, ch_result(columns, rows)}], fn ->
+        assert {:ok, first} = call(Dev.ListTablesTool, %{name_filter: "intraday"}, frame)
+        assert {:ok, ^first} = call(Dev.ListTablesTool, %{name_filter: "intraday"}, frame)
+
+        assert_receive {:ch_query, _, _, _}
+        refute_receive {:ch_query, _, _, _}
+      end)
+    end
+
     test "list_tables filters by name", %{frame: frame} do
       rows = [["intraday_metrics", "Distributed", "asset_id, metric_id, dt", "", 10, ""]]
       columns = ~w(name engine sorting_key partition_key total_rows comment)

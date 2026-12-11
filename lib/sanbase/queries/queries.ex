@@ -106,6 +106,50 @@ defmodule Sanbase.Queries do
     end
   end
 
+  # Upper bounds for the client-provided caching params, so a client cannot pin
+  # large results in the shared in-memory cache for long.
+  @max_cache_base_ttl 3600
+  @max_cache_ttl_offset 600
+  @default_cache_base_ttl 60
+  @default_cache_ttl_offset 30
+  # Results bigger than this are returned but not cached.
+  @max_cached_rows_bytes 10 * 1024 * 1024
+
+  @doc ~s"""
+  Run the query like run_query/4, serving the result from an in-memory cache
+  when `caching_params` (`%{base_ttl: seconds, max_ttl_offset: seconds}`) are given.
+  With `nil` caching params the query is always executed.
+
+  The cache is shared between users. The key is built from the Clickhouse repo
+  (which is chosen by the user's plan), the SQL text, the parameters and the
+  caching params, so users whose plans give the same database access share entries.
+
+  Queries with `{% ... %}` code templates are never cached: they can read per-user
+  environment bindings like `@me`, `@owner` and `@executor`, so the same SQL text
+  can return different data for different users.
+
+  A cache hit does not execute the query, so it stores no execution data and costs
+  no credits. The returned `clickhouse_query_id` is the one of the run that filled
+  the cache, which may belong to another user.
+  """
+  @spec run_query_maybe_cached(Query.t(), User.t(), QueryMetadata.t(), map() | nil, Keyword.t()) ::
+          {:ok, Queries.Executor.Result.t()} | {:error, String.t()}
+  def run_query_maybe_cached(query, user, query_metadata, caching_params, opts \\ [])
+
+  def run_query_maybe_cached(%Query{} = query, user, query_metadata, nil, opts) do
+    run_query(query, user, query_metadata, opts)
+  end
+
+  def run_query_maybe_cached(%Query{} = query, user, query_metadata, %{} = caching_params, opts) do
+    if cacheable_query?(query) do
+      Sanbase.Cache.get_or_store(run_query_cache_key(query, caching_params, opts), fn ->
+        run_query(query, user, query_metadata, opts) |> nocache_if_too_large()
+      end)
+    else
+      run_query(query, user, query_metadata, opts)
+    end
+  end
+
   def user_executions_summary(user_id) do
     query = QueryExecution.executions_summary(user_id)
 
@@ -378,6 +422,36 @@ defmodule Sanbase.Queries do
   end
 
   # Private functions
+
+  defp cacheable_query?(%Query{sql_query_text: sql}), do: not String.contains?(sql, "{%")
+
+  defp run_query_cache_key(%Query{} = query, caching_params, opts) do
+    base_ttl = clamp(caching_params[:base_ttl] || @default_cache_base_ttl, @max_cache_base_ttl)
+
+    ttl_offset =
+      clamp(caching_params[:max_ttl_offset] || @default_cache_ttl_offset, @max_cache_ttl_offset)
+
+    # The same default as Sanbase.Queries.Executor uses when no repo is put.
+    dynamic_repo = Process.get(:queries_dynamic_repo, Sanbase.ClickhouseRepo.ReadOnly)
+
+    key =
+      {__MODULE__, :run_query, dynamic_repo, query.sql_query_text, query.sql_query_parameters,
+       Keyword.get(opts, :clickhouse_settings, []), base_ttl, ttl_offset}
+      |> Sanbase.Cache.hash()
+
+    # Spread the expiry of entries with the same caching params.
+    {key, base_ttl + :erlang.phash2(key, ttl_offset)}
+  end
+
+  defp clamp(value, max) when is_integer(value), do: value |> max(1) |> min(max)
+
+  defp nocache_if_too_large({:ok, %Queries.Executor.Result{rows: rows}} = result) do
+    if :erlang.external_size(rows) > @max_cached_rows_bytes,
+      do: {:nocache, result},
+      else: result
+  end
+
+  defp nocache_if_too_large(result), do: result
 
   defp get_store_execution_opts(opts) do
     # In test env allow the configuration to be provided as application env

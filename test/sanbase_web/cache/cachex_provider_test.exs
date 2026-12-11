@@ -59,7 +59,7 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     assert true == Process.get(:do_not_cache_query)
   end
 
-  test "complex Elixir terms survive the gzip + term_to_binary round-trip", %{cache: cache} do
+  test "complex Elixir terms survive the encode/decode round-trip", %{cache: cache} do
     value = {:ok, %{name: "Alice", tags: [:a, :b], nested: %{x: {1, 2}}}}
     CacheProvider.store(cache, "complex_key", value)
     assert value == CacheProvider.get(cache, "complex_key")
@@ -292,8 +292,9 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     await_polling(pids -- [winner])
     send(winner, :release)
 
+    # The waiters get the holder's error instead of computing one after another
     assert collect_results(n) == List.duplicate({:error, "transient failure"}, n)
-    assert count_received(:computed) == n
+    assert count_received(:computed) == 1
     assert nil == CacheProvider.get(cache, :concurrent_error_key)
   end
 
@@ -379,6 +380,8 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     await_polling(pids -- [winner])
     send(winner, :release)
 
+    # An exception message is not shared with the waiters (it may contain
+    # the caller's data), so each of them computes and fails on its own
     assert collect_results(n) == List.duplicate({:error, "something went wrong"}, n)
     assert count_received(:computed) == n
     assert nil == CacheProvider.get(cache, :concurrent_raise_key)
@@ -408,6 +411,78 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
 
     assert_received :retried
     assert {:ok, "success after crash"} == result
+  end
+
+  test "a value that is too big to cache is computed once for all concurrent callers", %{
+    cache: cache
+  } do
+    test_pid = self()
+    n = 5
+    # Incompressible and over the size cap
+    value = {:ok, :crypto.strong_rand_bytes(600_000)}
+    compute = gated_computation(test_pid, fn -> value end)
+    pids = spawn_callers(n, cache, :concurrent_oversized_key, compute)
+
+    assert_receive {:started, winner}, 5000
+    await_polling(pids -- [winner])
+    send(winner, :release)
+
+    assert collect_results(n) == List.duplicate(value, n)
+    assert count_received(:computed) == 1
+    assert nil == CacheProvider.get(cache, :concurrent_oversized_key)
+  end
+
+  test "waiting for the holder leaves nothing in the caller's mailbox", %{cache: cache} do
+    test_pid = self()
+
+    for {result, key} <- [
+          {{:ok, "cached"}, :mailbox_ok_key},
+          {{:error, "failed"}, :mailbox_error_key},
+          {{:nocache, {:ok, "not cached"}}, :mailbox_nocache_key}
+        ] do
+      compute = gated_computation(test_pid, fn -> result end)
+      [winner_or_waiter_1, winner_or_waiter_2] = spawn_mailbox_reporters(2, cache, key, compute)
+
+      assert_receive {:started, winner}, 5000
+      [waiter] = [winner_or_waiter_1, winner_or_waiter_2] -- [winner]
+      await_polling([waiter])
+      send(winner, :release)
+
+      assert_receive {:mailbox, ^waiter, 0}, 5000
+      assert_receive {:mailbox, ^winner, 0}, 5000
+    end
+  end
+
+  test "when the holder is killed, a waiter takes over and computes the value", %{cache: cache} do
+    test_pid = self()
+    compute = gated_computation(test_pid, fn -> {:ok, "from the survivor"} end)
+    pids = spawn_callers(2, cache, :holder_killed_key, compute)
+
+    assert_receive {:started, winner}, 5000
+    [waiter] = pids -- [winner]
+    await_polling([waiter])
+
+    ref = Process.monitor(winner)
+    Process.exit(winner, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^winner, :killed}
+
+    # No message comes from a dead holder: the waiter finds the lock free on
+    # its next periodic check
+    assert_receive {:result, {:ok, "from the survivor"}}, 5000
+    assert {:ok, "from the survivor"} == CacheProvider.get(cache, :holder_killed_key)
+  end
+
+  test "stopping the cache also stops the registry of its waiters" do
+    cache = :"graphql_cache_test_stop_#{System.unique_integer([:positive])}"
+    {:ok, supervisor} = start_supervised({CacheProvider, name: cache, id: cache})
+
+    assert supervisor == Process.whereis(CacheProvider.supervisor_name(cache))
+    assert is_pid(Process.whereis(:"#{cache}_waiters"))
+
+    stop_supervised!(cache)
+
+    assert nil == Process.whereis(cache)
+    assert nil == Process.whereis(:"#{cache}_waiters")
   end
 
   # ---------------------------------------------------------------------------
@@ -525,6 +600,20 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     end
   end
 
+  # Like spawn_callers/4, but each process reports how many messages are left
+  # in its mailbox after get_or_store/4 returned
+  defp spawn_mailbox_reporters(n, cache, key, compute) do
+    test_pid = self()
+
+    for _ <- 1..n do
+      spawn(fn ->
+        CacheProvider.get_or_store(cache, key, compute, & &1)
+        {:message_queue_len, len} = Process.info(self(), :message_queue_len)
+        send(test_pid, {:mailbox, self(), len})
+      end)
+    end
+  end
+
   defp collect_results(n) do
     for _ <- 1..n do
       assert_receive {:result, result}, 5000
@@ -532,12 +621,15 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
     end
   end
 
-  # Waits until each of `pids` lost the lock and sleeps between its polls of
-  # the cache (see get_or_store/4 in CachexProvider)
+  # Waits until each of `pids` lost the lock and waits for the holder's
+  # message (see receive_outcome/2 in CachexProvider)
   defp await_polling(pids) do
     assert eventually(fn ->
              Enum.all?(pids, fn pid ->
-               Process.info(pid, :current_function) == {:current_function, {Process, :sleep, 1}}
+               Process.info(pid, [:current_function, :status]) == [
+                 current_function: {CacheProvider, :receive_outcome, 2},
+                 status: :waiting
+               ]
              end)
            end),
            "callers did not reach the lock: " <>
@@ -565,7 +657,7 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
       CacheProvider.store(cache, "pb_2", {:ok, %{a: 1, b: [2, 3]}})
 
       bytes = CacheProvider.payload_bytes(cache)
-      # Exactly the sum of the two gzipped values — small but non-zero,
+      # Exactly the sum of the two encoded values — small but non-zero,
       # and strictly smaller than what a 1kb payload would produce
       assert bytes > 0 and bytes < 1000
     end

@@ -37,6 +37,46 @@ defmodule SanbaseWeb.Graphql.CacheMonitorTest do
     assert log =~ "payload_mb="
   end
 
+  test "logs the cache events since the previous tick", %{cache: cache} do
+    middleware = fn _, _, _ -> flunk("not expected") end
+
+    # Before the monitor starts: must not be part of its first tick
+    CachexProvider.get_or_store(cache, "before", fn -> {:ok, 0} end, middleware)
+
+    {:ok, pid} =
+      CacheMonitor.start_link(
+        name: :"#{cache}_monitor",
+        cache: cache,
+        # Ticks are sent by hand, so the test controls what each one covers
+        interval: :timer.hours(1)
+      )
+
+    CachexProvider.get_or_store(cache, "k1", fn -> {:ok, 1} end, middleware)
+    CachexProvider.get_or_store(cache, "k1", fn -> {:ok, 1} end, middleware)
+    CachexProvider.get_or_store(cache, "k1", fn -> {:ok, 1} end, middleware)
+
+    first_tick =
+      capture_log(fn ->
+        send(pid, :check)
+        _ = :sys.get_state(pid)
+      end)
+
+    assert first_tick =~ "hits=2 misses=1 hit_ratio=0.667 get_hits=0 get_misses=0"
+    assert first_tick =~ "lock_waits=0 lock_timeouts=0 writes=1 writes_shed=0 writes_oversized=0"
+
+    second_tick =
+      capture_log(fn ->
+        send(pid, :check)
+        _ = :sys.get_state(pid)
+      end)
+
+    # Nothing happened since the first tick; no ratio without lookups
+    assert second_tick =~ "hits=0 misses=0 get_hits=0"
+    refute second_tick =~ "hit_ratio"
+
+    GenServer.stop(pid)
+  end
+
   test "sweeps the oldest entries when the payload exceeds the bound", %{cache: cache} do
     # ~100kb of incompressible payload per entry, 20 entries => ~2MB total
     for i <- 1..20 do

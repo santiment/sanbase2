@@ -10,6 +10,8 @@ defmodule SanbaseWeb.Graphql.Cache do
 
   @ttl 300
   @max_ttl_offset 120
+  # Upper bound of an entry's TTL (base + offset), in seconds
+  @max_total_ttl 3600
   @cache_name :graphql_cache
 
   @compile {:inline,
@@ -289,8 +291,10 @@ defmodule SanbaseWeb.Graphql.Cache do
       args[:caching_params][:max_ttl_offset] ||
         Keyword.get(opts, :max_ttl_offset, @max_ttl_offset)
 
-    base_ttl = Enum.max([base_ttl, 1])
-    max_ttl_offset = Enum.max([max_ttl_offset, 1])
+    # `caching_params` come from the client, so the TTL is bounded on both
+    # sides: base_ttl + offset is never above @max_total_ttl.
+    base_ttl = base_ttl |> max(1) |> min(@max_total_ttl)
+    max_ttl_offset = max_ttl_offset |> min(@max_total_ttl - base_ttl) |> max(1)
 
     # Used to randomize the TTL for lists of objects like list of projects
     additional_args = Map.take(args, [:slug, :id, :word])
@@ -306,14 +310,13 @@ defmodule SanbaseWeb.Graphql.Cache do
 
     args = args |> convert_values(ttl)
 
-    # The datetime bucket is included so a never-released lock cannot pin the key forever -
-    # it changes after base_ttl + max_ttl_offset. The 0-180 offset derived from the query
-    # and slug spreads expirations and avoids a thundering herd.
-    bucket_ttl = base_ttl + max_ttl_offset + :erlang.phash2({name, args}, 180)
-    current_bucket = convert_values(DateTime.utc_now(), bucket_ttl)
-
+    # The key does not depend on the wall clock: an entry is reachable for its
+    # whole TTL. (It used to contain a time bucket, so a leaked lock could not
+    # pin a key forever. The lock's release guard and the unlocked fallback of
+    # the provider cover that now, and the bucket made still-valid entries
+    # unreachable every time it rolled over.)
     cache_key =
-      {__MODULE__, current_bucket, :__internal_graphql_api_caching__, name, args}
+      {__MODULE__, :__internal_graphql_api_caching__, name, args}
       |> Sanbase.Cache.hash()
 
     {cache_key, ttl}

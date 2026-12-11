@@ -165,6 +165,69 @@ defmodule SanbaseWeb.Graphql.RunQueryCachingApiTest do
     end)
   end
 
+  test "saved queries sharing an entry get their own query id", context do
+    query_args = %{sql_query_text: @sql, sql_query_parameters: %{slug: "bitcoin", limit: 10}}
+    {:ok, query} = Sanbase.Queries.create_query(query_args, context.user.id)
+    {:ok, query2} = Sanbase.Queries.create_query(query_args, context.user.id)
+
+    with_counted_clickhouse(fn calls ->
+      ids =
+        for q <- [query, query2] do
+          args = %{id: q.id, caching_params: @caching_params}
+          response = run_sql_query(context.conn, :run_sql_query, args)
+          get_in(response, ["data", "runSqlQuery", "queryId"])
+        end
+
+      assert ids == [query.id, query2.id]
+      assert calls.() == 1
+    end)
+  end
+
+  test "results too large to cache are not cached and do not serialize requests", context do
+    # One row bigger than the 10 MB cache limit.
+    big_row = ["bitcoin", 250, ~N[2008-12-10 00:00:00], String.duplicate("a", 11_000_000), 1]
+
+    big_result =
+      mocked_clickhouse_result() |> Map.merge(%{rows: [big_row], num_rows: 1})
+
+    # Slots: 1 - total calls, 2 - calls in flight, 3 - most calls in flight at once.
+    counter = :counters.new(3, [])
+
+    mock_fun = fn _query, _args, _opts ->
+      :counters.add(counter, 1, 1)
+      :counters.add(counter, 2, 1)
+      in_flight = :counters.get(counter, 2)
+      if in_flight > :counters.get(counter, 3), do: :counters.put(counter, 3, in_flight)
+      # Long enough for the concurrent requests to overlap unless they are serialized.
+      Process.sleep(200)
+      :counters.sub(counter, 2, 1)
+      {:ok, big_result}
+    end
+
+    query =
+      Sanbase.Queries.get_ephemeral_query_struct(@sql, %{slug: "bitcoin", limit: 1}, context.user)
+
+    caching_params = Map.delete(@caching_params, :map_as_input_object)
+
+    Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, mock_fun)
+    |> Sanbase.Mock.run_with_mocks(fn ->
+      run = fn ->
+        Sanbase.Queries.run_query_maybe_cached(query, context.user, %{}, caching_params)
+      end
+
+      assert {:ok, %{rows: [_]}} = run.()
+
+      results =
+        1..3
+        |> Task.async_stream(fn _ -> run.() end, timeout: 10_000)
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      assert Enum.all?(results, &match?({:ok, %{rows: [_]}}, &1))
+      assert :counters.get(counter, 1) == 4
+      assert :counters.get(counter, 3) > 1
+    end)
+  end
+
   defp raw_args(params, nil), do: %{sql_query_text: @sql, sql_query_parameters: params}
 
   defp raw_args(params, caching_params),

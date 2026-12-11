@@ -142,9 +142,31 @@ defmodule Sanbase.Queries do
 
   def run_query_maybe_cached(%Query{} = query, user, query_metadata, %{} = caching_params, opts) do
     if cacheable_query?(query) do
-      Sanbase.Cache.get_or_store(run_query_cache_key(query, caching_params, opts), fn ->
-        run_query(query, user, query_metadata, opts) |> nocache_if_too_large()
-      end)
+      {key, ttl} = cache_key = run_query_cache_key(query, caching_params, opts)
+      too_large_key = {:run_query_result_too_large, key}
+      run = fn -> run_query(query, user, query_metadata, opts) end
+
+      # A result too large to cache is never stored, so the requests waiting on the
+      # key's lock would each run the query in turn while holding it. Instead, the run
+      # that finds the result too large marks the key for the TTL: the waiters and later
+      # requests see the mark and run the query without the lock, concurrently.
+      result =
+        if Sanbase.Cache.get(too_large_key) do
+          run.()
+        else
+          Sanbase.Cache.get_or_store(cache_key, fn ->
+            if Sanbase.Cache.get(too_large_key),
+              do: {:nocache, {:ok, :result_too_large}},
+              else: run.() |> nocache_if_too_large(too_large_key, ttl)
+          end)
+          |> case do
+            {:ok, :result_too_large} -> run.()
+            result -> result
+          end
+        end
+
+      # Another saved query with the same SQL and parameters may have filled the entry.
+      put_requested_query_id(result, query)
     else
       run_query(query, user, query_metadata, opts)
     end
@@ -445,13 +467,21 @@ defmodule Sanbase.Queries do
 
   defp clamp(value, max) when is_integer(value), do: value |> max(1) |> min(max)
 
-  defp nocache_if_too_large({:ok, %Queries.Executor.Result{rows: rows}} = result) do
-    if :erlang.external_size(rows) > @max_cached_rows_bytes,
-      do: {:nocache, result},
-      else: result
+  defp nocache_if_too_large({:ok, %Queries.Executor.Result{rows: rows}} = result, mark_key, ttl) do
+    if :erlang.external_size(rows) > @max_cached_rows_bytes do
+      Sanbase.Cache.store({mark_key, ttl}, true)
+      {:nocache, result}
+    else
+      result
+    end
   end
 
-  defp nocache_if_too_large(result), do: result
+  defp nocache_if_too_large(result, _mark_key, _ttl), do: result
+
+  defp put_requested_query_id({:ok, %Queries.Executor.Result{} = result}, %Query{id: id}),
+    do: {:ok, %{result | query_id: id}}
+
+  defp put_requested_query_id(result, _query), do: result
 
   defp get_store_execution_opts(opts) do
     # In test env allow the configuration to be provided as application env

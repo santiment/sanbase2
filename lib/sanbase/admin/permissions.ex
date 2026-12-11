@@ -6,6 +6,7 @@ defmodule Sanbase.Admin.Permissions do
   @view "Admin Panel Viewer"
   @owner "Admin Panel Owner"
   @edit "Admin Panel Editor"
+  @trial_granter "Trial Granter"
 
   def can?(action, opts) do
     if @owner in Keyword.get(opts, :roles, []) do
@@ -21,6 +22,15 @@ defmodule Sanbase.Admin.Permissions do
   """
   def owner?(opts) do
     any_role?([@owner], opts)
+  end
+
+  @doc """
+  Whether the roles may grant, extend and cancel promo trials, in the admin panel and
+  with the knowledge MCP's `grant_trial` tool: Admin Panel Editor or Owner, or the
+  narrower Trial Granter role, which allows nothing else.
+  """
+  def can_grant_trials?(opts) do
+    can?(:edit, opts) or any_role?([@trial_granter], opts)
   end
 
   def raise_if_cannot(action, opts) do

@@ -21,6 +21,8 @@ defmodule Sanbase.MCP.Knowledge.Server do
   component(Sanbase.MCP.Knowledge.CreateFaqDraftTool)
   component(Sanbase.MCP.Knowledge.UpdateFaqDraftTool)
   component(Sanbase.MCP.Knowledge.GetUserAccountTool)
+  component(Sanbase.MCP.Knowledge.ListTrialPlansTool)
+  component(Sanbase.MCP.Knowledge.GrantTrialTool)
 
   @impl true
   def server_instructions() do
@@ -41,6 +43,12 @@ defmodule Sanbase.MCP.Knowledge.Server do
     For a question about one user's account (subscription, billing, API rate limits), call
     `get_user_account` with their user id, email or username. Its data is personal: never put
     it in FAQ drafts.
+
+    To grant a user a free trial: find them with `get_user_account`, pick the plan with
+    `list_trial_plans`, confirm the user, plan and length (at most 90 days) with the team
+    member, then call `grant_trial`. It changes a real customer's account: never call it
+    without that confirmation. Only team members with the Trial Granter, Admin Panel
+    Editor or Admin Panel Owner role may grant trials.
     """
   end
 

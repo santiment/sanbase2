@@ -100,7 +100,9 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
       true ->
         attrs = %{user_id: user.id, plans: MapSet.to_list(plans), trial_days: days}
 
-        case PromoTrial.create_promo_trial(attrs) do
+        opts = [granted_by: socket.assigns.current_user, source: :admin_panel]
+
+        case PromoTrial.create_promo_trial(attrs, opts) do
           {:ok, subs} when is_list(subs) ->
             {:noreply,
              socket

@@ -21,6 +21,8 @@ defmodule Sanbase.Accounts.Role do
   @mcp_knowledge_access_role_id 12
   @mcp_dev_access_role_id 13
 
+  @trial_granter_role_id 14
+
   # Every role, with the ids and names the migrations insert. A new role goes
   # both here and in its migration.
   @roles [
@@ -36,7 +38,8 @@ defmodule Sanbase.Accounts.Role do
     {@admin_panel_editor_role_id, "Admin Panel Editor"},
     {@admin_panel_owner_role_id, "Admin Panel Owner"},
     {@mcp_knowledge_access_role_id, "Knowledge MCP User"},
-    {@mcp_dev_access_role_id, "Dev MCP User"}
+    {@mcp_dev_access_role_id, "Dev MCP User"},
+    {@trial_granter_role_id, "Trial Granter"}
   ]
 
   schema "roles" do
@@ -69,6 +72,8 @@ defmodule Sanbase.Accounts.Role do
 
   def mcp_knowledge_access_role_id(), do: @mcp_knowledge_access_role_id
   def mcp_dev_access_role_id(), do: @mcp_dev_access_role_id
+
+  def trial_granter_role_id(), do: @trial_granter_role_id
 
   def metric_registry_viewer_role_id(), do: @registry_viewer_role_id
   def metric_registry_change_suggester_role_id(), do: @registry_change_suggester_role_id

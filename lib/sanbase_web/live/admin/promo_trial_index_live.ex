@@ -1,9 +1,10 @@
 defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
   use SanbaseWeb, :live_view
 
-  # A Viewer may read this page; these events write, so they need the Editor role.
+  # A Viewer may read this page; these events extend or cancel trials, so they need
+  # the Trial Granter, Editor or Owner role.
   on_mount {SanbaseWeb.AdminEditPermission,
-            {:write_events,
+            {:trial_write_events,
              ~w(edit_days save_days confirm_cancel_all confirm_cancel_subscription do_confirmed)}}
 
   import SanbaseWeb.AdminLiveHelpers, only: [parse_int: 2]
@@ -219,6 +220,18 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
     ~p"/admin/promo_trials?#{params}"
   end
 
+  defp granted_by_label(promo_trial) do
+    [
+      promo_trial.granted_by && "by #{user_label(promo_trial.granted_by)}",
+      promo_trial.source && "via #{source_label(promo_trial.source)}"
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.join(" ")
+  end
+
+  defp source_label(:mcp), do: "MCP"
+  defp source_label(:admin_panel), do: "admin panel"
+
   defp user_label(nil), do: "(no user)"
   defp user_label(user), do: user.email || user.username || "user ##{user.id}"
 
@@ -318,6 +331,13 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
                 </td>
                 <td class="whitespace-nowrap text-xs">
                   {format_datetime(row.promo_trial.inserted_at)}
+                  <div
+                    :if={row.promo_trial.granted_by || row.promo_trial.source}
+                    id={"promo-trial-#{row.promo_trial.id}-granted-by"}
+                    class="text-base-content/50"
+                  >
+                    {granted_by_label(row.promo_trial)}
+                  </div>
                 </td>
                 <td>
                   <div :if={@editing_id != row.promo_trial.id}>

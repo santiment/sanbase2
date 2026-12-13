@@ -356,6 +356,7 @@ defmodule Sanbase.Billing.Subscription do
     with {:ok, coupon} <- maybe_validate_san_holder_coupon(user, plan, coupon),
          :ok <- has_active_subscriptions(user, plan),
          :ok <- ensure_plan_is_for_sale(user, plan),
+         :ok <- ensure_payment_method_for_trial(user, plan, card_token),
          {:ok, user} <- Billing.create_or_update_stripe_customer(user, card_token),
          {:ok, stripe_subscription} <- create_stripe_subscription(user, plan, coupon),
          {:ok, db_subscription} <- create_subscription_db(stripe_subscription, user, plan) do
@@ -411,6 +412,40 @@ defmodule Sanbase.Billing.Subscription do
   end
 
   defp serialize_new_offering_purchase(_user, _plan, fun), do: fun.()
+
+  # A trial is only started for a customer who has a card. The trial ends in an
+  # invoice; without a card that invoice cannot be paid, the subscription goes
+  # `past_due`, and `past_due` still grants access - so a card-less trial is weeks
+  # of the plan for free, repeatable with every new account. Normal checkout never
+  # hits this: the payment dialog sends a new card (`card_token` here, or
+  # `payment_method_id` via `subscribe2/4`, which attaches it first) or relies on
+  # the card the customer already has saved.
+  defp ensure_payment_method_for_trial(_user, _plan, card_token) when is_binary(card_token),
+    do: :ok
+
+  defp ensure_payment_method_for_trial(user, plan, nil) do
+    cond do
+      not trial_eligible?(user, plan) -> :ok
+      customer_has_payment_method?(user) -> :ok
+      true -> {:error, %__MODULE__.Error{message: "A card is required to start the free trial."}}
+    end
+  end
+
+  defp customer_has_payment_method?(%User{stripe_customer_id: nil}), do: false
+
+  defp customer_has_payment_method?(%User{} = user) do
+    case StripeApi.customer_has_payment_method?(user) do
+      {:ok, has_payment_method?} ->
+        has_payment_method?
+
+      {:error, error} ->
+        Logger.error(
+          "Could not check the saved card of user #{user.id} before a trial: #{inspect(error)}"
+        )
+
+        false
+    end
+  end
 
   # Async so the request is not blocked. Failure is acceptable, but report it to sentry.
   def maybe_cancel_async(user_id, plan) do
@@ -997,22 +1032,11 @@ defmodule Sanbase.Billing.Subscription do
       off_session: true
     }
 
-    trial_end_unix = Sanbase.Utils.DateTime.days_after(@trial_days) |> DateTime.to_unix()
-
-    # Which plans are trialled at all is decided by `Billing.trial_plan?/1`, the same
-    # check `update_subscription/2` uses to stop a trial moving to another plan.
-    cond do
-      not Billing.trial_plan?(plan) ->
-        defaults
-
-      product_id == @product_sanbase and Billing.eligible_for_sanbase_trial?(user.id) ->
-        Map.put(defaults, :trial_end, trial_end_unix)
-
-      product_id == @product_api and Billing.eligible_for_api_trial?(user.id) ->
-        Map.put(defaults, :trial_end, trial_end_unix)
-
-      true ->
-        defaults
+    if trial_eligible?(user, plan) do
+      trial_end_unix = Sanbase.Utils.DateTime.days_after(@trial_days) |> DateTime.to_unix()
+      Map.put(defaults, :trial_end, trial_end_unix)
+    else
+      defaults
     end
   end
 
@@ -1022,6 +1046,17 @@ defmodule Sanbase.Billing.Subscription do
       items: [%{plan: plan.stripe_id}],
       off_session: true
     }
+  end
+
+  # Which plans are trialled at all is decided by `Billing.trial_plan?/1`, the same
+  # check `update_subscription/2` uses to stop a trial moving to another plan.
+  defp trial_eligible?(user, %Plan{product_id: product_id} = plan) do
+    cond do
+      not Billing.trial_plan?(plan) -> false
+      product_id == @product_sanbase -> Billing.eligible_for_sanbase_trial?(user.id)
+      product_id == @product_api -> Billing.eligible_for_api_trial?(user.id)
+      true -> false
+    end
   end
 
   defp update_subscription_with_coupon(subscription, %Stripe.Coupon{id: coupon_id}) do

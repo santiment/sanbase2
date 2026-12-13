@@ -546,6 +546,78 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
     end
 
+    test "a trial is not started without a card", context do
+      query = subscribe_without_card_mutation(context.plans.plan_pro_sanbase.id)
+
+      capture_log(fn ->
+        assert execute_mutation_with_error(context.conn, query) =~
+                 "A card is required to start the free trial."
+      end)
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_customer_with_card, [:_, :_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+    end
+
+    test "a trial is not started when the saved customer has no card", context do
+      set_stripe_customer(context.user)
+      stub_customer_has_payment_method({:ok, false})
+
+      query = subscribe_without_card_mutation(context.plans.plan_pro_sanbase.id)
+
+      capture_log(fn ->
+        assert execute_mutation_with_error(context.conn, query) =~
+                 "A card is required to start the free trial."
+      end)
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+    end
+
+    test "a trial is not started when the saved card cannot be checked", context do
+      set_stripe_customer(context.user)
+
+      stub_customer_has_payment_method(
+        {:error, %Stripe.Error{source: :network, code: :network_error, message: "timeout"}}
+      )
+
+      query = subscribe_without_card_mutation(context.plans.plan_pro_sanbase.id)
+
+      capture_log(fn ->
+        assert execute_mutation_with_error(context.conn, query) =~
+                 "A card is required to start the free trial."
+      end)
+
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+    end
+
+    test "a trial is started with the card the customer already has saved", context do
+      set_stripe_customer(context.user)
+      stub_customer_has_payment_method({:ok, true})
+
+      query = subscribe_without_card_mutation(context.plans.plan_pro_sanbase.id)
+      response = execute_mutation(context.conn, query, "subscribe")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
+      assert response["plan"]["name"] == context.plans.plan_pro_sanbase.name
+    end
+
+    test "no card is asked for when the plan gives no trial", context do
+      query = subscribe_without_card_mutation(context.plans.plan_max_sanbase.id)
+      execute_mutation(context.conn, query, "subscribe")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
+    end
+
+    test "no card is asked for when the user has already used the trial", context do
+      insert(:subscription_pro_sanbase, status: :canceled, user: context.user)
+
+      query = subscribe_without_card_mutation(context.plans.plan_pro_sanbase.id)
+      execute_mutation(context.conn, query, "subscribe")
+
+      assert Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
+      refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [%{trial_end: :_}])
+    end
+
     test "subscribe when already subscribed to this plan", context do
       insert(:subscription_pro_sanbase, status: :active, user: context.user)
 
@@ -1185,9 +1257,24 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       subscribe(plan_id: #{plan_id}) {
         id
         status
+        plan {
+          name
+        }
       }
     }
     """
+  end
+
+  defp set_stripe_customer(user) do
+    user
+    |> Ecto.Changeset.change(stripe_customer_id: "cus_saved_" <> Ecto.UUID.generate())
+    |> Sanbase.Repo.update!()
+  end
+
+  defp stub_customer_has_payment_method(result) do
+    Sanbase.MimicHelpers.stub_mocks([
+      {StripeApi, [:passthrough], [customer_has_payment_method?: fn _ -> result end]}
+    ])
   end
 
   defp subscribe_with_coupon_mutation(plan_id, coupon) do

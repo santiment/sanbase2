@@ -178,6 +178,26 @@ defmodule Sanbase.StripeApi do
     Stripe.Customer.retrieve(stripe_customer_id)
   end
 
+  @doc ~s"""
+  Whether the user's Stripe customer has a card Stripe charges by default: a default
+  payment method (set by `attach_payment_method_to_customer/2`) or a legacy default
+  source (set from a card token).
+  """
+  @spec customer_has_payment_method?(%User{}) :: {:ok, boolean()} | {:error, Stripe.Error.t()}
+  def customer_has_payment_method?(%User{stripe_customer_id: nil}), do: {:ok, false}
+
+  def customer_has_payment_method?(%User{stripe_customer_id: stripe_customer_id}) do
+    with {:ok, %Stripe.Customer{} = customer} <- Stripe.Customer.retrieve(stripe_customer_id) do
+      default_payment_method =
+        case customer.invoice_settings do
+          %{default_payment_method: payment_method} -> payment_method
+          _ -> nil
+        end
+
+      {:ok, not is_nil(default_payment_method) or not is_nil(customer.default_source)}
+    end
+  end
+
   def attach_payment_method_to_customer(user, payment_method_id) do
     with {:ok, user} <- Billing.create_or_update_stripe_customer(user),
          {:ok, pm} <-

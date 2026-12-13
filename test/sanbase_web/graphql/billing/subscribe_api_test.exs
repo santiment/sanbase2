@@ -295,8 +295,6 @@ defmodule SanbaseWeb.Graphql.Billing.SubscribeApiTest do
       query = subscribe_mutation(context.plans.plan_pro_sanbase.id)
       execute_mutation(context.conn, query, "subscribe")
 
-      Sanbase.EventBus.drain_topics(Sanbase.EventBus.BillingEventSubscriber.topics(), 10_000)
-
       updated_settings = Sanbase.Accounts.UserSettings.settings_for(context.user, force: true)
       assert updated_settings.is_subscribed_metric_updates
     end

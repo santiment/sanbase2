@@ -629,10 +629,13 @@ defmodule SanbaseWeb.ApiCallLimitTest do
 
       assert error_msg =~ "API Rate Limit Reached. Try again in"
 
-      Sanbase.Billing.Subscription.subscribe(
-        context.user,
-        context.plans.plan_pro
-      )
+      # A trial needs a card, so one is sent as the checkout would.
+      {:ok, _} =
+        Sanbase.Billing.Subscription.subscribe(
+          context.user,
+          context.plans.plan_pro,
+          "card_token"
+        )
 
       response = make_api_call(context.apikey_conn, [{"x-forwarded-for", @remote_ip}])
 

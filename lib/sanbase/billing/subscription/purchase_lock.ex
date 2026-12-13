@@ -1,11 +1,6 @@
 defmodule Sanbase.Billing.Subscription.PurchaseLock do
   @moduledoc ~s"""
-  One subscription purchase at a time, per user.
-
-  Every purchase takes it: `Subscription.subscribe/4`, `Subscription.subscribe2/4`
-  and `Bundle.Lifecycle.subscribe/2`. The rest of this note was written for the
-  new offering, where the race first mattered; the same reasoning holds for every
-  plan, where it would also let one account start several trials of one plan at once.
+  One SanAPI new-offering purchase at a time, per user.
 
   ## The race this closes
 
@@ -95,7 +90,7 @@ defmodule Sanbase.Billing.Subscription.PurchaseLock do
           end
         else
           Logger.info(
-            "[PurchaseLock] Refused a concurrent purchase for user #{user_id} - " <>
+            "[PurchaseLock] Refused a concurrent SanAPI purchase for user #{user_id} - " <>
               "another one is already in progress."
           )
 

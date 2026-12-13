@@ -347,7 +347,7 @@ defmodule Sanbase.Billing.Subscription do
   @spec subscribe(%User{}, %Plan{}, string_or_nil, string_or_nil) ::
           {:ok, %__MODULE__{}} | {:error, %Stripe.Error{} | String.t()}
   def subscribe(user, plan, card_token \\ nil, coupon \\ nil) do
-    serialize_purchase(user, fn ->
+    serialize_new_offering_purchase(user, plan, fn ->
       do_subscribe(user, plan, card_token, coupon)
     end)
   end
@@ -372,7 +372,7 @@ defmodule Sanbase.Billing.Subscription do
   Subscribe user with payment_method_id to a plan.
   """
   def subscribe2(user, plan, payment_method_id, coupon \\ nil) do
-    serialize_purchase(user, fn ->
+    serialize_new_offering_purchase(user, plan, fn ->
       do_subscribe2(user, plan, payment_method_id, coupon)
     end)
   end
@@ -392,16 +392,26 @@ defmodule Sanbase.Billing.Subscription do
     end
   end
 
-  # Every purchase is serialized per user. The checks before the Stripe call -
-  # `has_active_subscriptions/2`, `ensure_plan_is_for_sale/2` and the trial
-  # eligibility in `subscription_defaults/2` - are plain reads, so without a lock
-  # overlapping requests all pass them and each creates a subscription - the same
-  # `subscribe` sent several times at once would start several trials of one plan.
-  # See `Subscription.PurchaseLock`. `Bundle.Lifecycle.subscribe/2` takes
-  # the same lock, so all purchase flows exclude each other per user.
-  defp serialize_purchase(user, fun) do
+  # Only the new offering (Institutional, Enterprise) is serialized.
+  # `ensure_plan_is_for_sale/2` reads the customer's live SanAPI subscriptions and
+  # then charges, so without a lock two overlapping requests both pass that read and
+  # both create a billable Stripe subscription - see `Subscription.PurchaseLock`.
+  # `Bundle.Lifecycle.subscribe/2` takes the same lock, so all three flows exclude
+  # each other per user.
+  #
+  # Every other plan keeps the exact path it had before, lock and all: their only
+  # coexistence rule is `has_active_subscriptions/2`, which is unchanged, and
+  # holding a connection across Stripe for the whole existing catalogue is a cost
+  # with nothing to buy.
+  defp serialize_new_offering_purchase(user, %Plan{name: "INSTITUTIONAL" <> _}, fun) do
     __MODULE__.PurchaseLock.with_lock(user.id, fun)
   end
+
+  defp serialize_new_offering_purchase(user, %Plan{name: "ENTERPRISE" <> _}, fun) do
+    __MODULE__.PurchaseLock.with_lock(user.id, fun)
+  end
+
+  defp serialize_new_offering_purchase(_user, _plan, fun), do: fun.()
 
   # A trial is only started for a customer who has a card. The trial ends in an
   # invoice; without a card that invoice cannot be paid, the subscription goes

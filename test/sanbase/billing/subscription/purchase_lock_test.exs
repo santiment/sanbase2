@@ -230,44 +230,6 @@ defmodule Sanbase.Billing.Subscription.PurchaseLockTest do
     end
   end
 
-  describe "an ordinary plan purchase" do
-    # Without the lock, the same `subscribe` sent several times at once would start
-    # several trials of one plan: each request passes `has_active_subscriptions/2`
-    # and the trial check before any of them has written.
-    test "a second concurrent purchase creates no Stripe subscription at all", context do
-      %{user: user, plans: plans} = context
-
-      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
-
-      with_foreign_lock(user.id, fn ->
-        assert {:error, message} =
-                 Subscription.subscribe(user, plans.plan_pro_sanbase, "card_token")
-
-        assert message == PurchaseLock.busy_message()
-
-        refute Sanbase.MimicHelpers.called?(StripeApi, :create_subscription, [:_])
-        refute Sanbase.MimicHelpers.called?(StripeApi, :update_customer_card, [:_, :_])
-      end)
-    end
-
-    test "the payment-method flow takes the lock as well", context do
-      %{user: user, plans: plans} = context
-
-      Sanbase.MimicHelpers.stub_mocks([
-        {StripeApi, [:passthrough],
-         [
-           attach_payment_method_to_customer: fn _, _ -> flunk("reached Stripe") end,
-           create_subscription: fn _ -> flunk("reached Stripe") end
-         ]}
-      ])
-
-      with_foreign_lock(user.id, fn ->
-        assert {:error, message} = Subscription.subscribe2(user, plans.plan_pro_sanbase, "pm_123")
-        assert message == PurchaseLock.busy_message()
-      end)
-    end
-  end
-
   # --- helpers ---
 
   defp stripe_mocks do

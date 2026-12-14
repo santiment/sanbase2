@@ -142,6 +142,28 @@ defmodule SanbaseWeb.Graphql.ExchangeMetricsApiTest do
       end)
     end
 
+    test "reads the owners of a metric without an owner column from its labels", context do
+      test_pid = self()
+
+      Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, fn sql, _params, _opts ->
+        send(test_pid, {:sql, sql})
+        {:ok, %{rows: [["binance"]]}}
+      end)
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        result =
+          execute_query(
+            context.conn,
+            ~s|{ getLabelBasedMetricOwners(metric: "labelled_historical_balance" slug: "bitcoin") }|,
+            "getLabelBasedMetricOwners"
+          )
+
+        assert result == ["binance"]
+        assert_received {:sql, sql}
+        assert sql =~ "dictGet('labels_dict', 'value', label_id) AS owner"
+        refute sql =~ "SELECT DISTINCT owner"
+      end)
+    end
+
     test "returns error for non-label-based metric", context do
       error_msg =
         execute_query_with_error(

@@ -48,4 +48,8 @@ defmodule SanbaseWeb.UserChannel do
     # channels between users:common and users:<user_id>. Not used.
     {:reply, {:ok, socket.assigns.user.username}, socket}
   end
+
+  def handle_in(_event, _params, socket) do
+    {:reply, {:error, %{"reason" => "Unsupported message"}}, socket}
+  end
 end

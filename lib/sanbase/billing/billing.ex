@@ -376,7 +376,9 @@ defmodule Sanbase.Billing do
   def upcoming_invoice(%User{id: user_id}, subscription_id) do
     with %Subscription{user_id: ^user_id} = subscription <- Subscription.by_id(subscription_id),
          true <- subscription.status in [:active, :trialing, :past_due],
-         {:ok, %Stripe.Invoice{} = invoice} <- StripeApi.upcoming_invoice(subscription.stripe_id) do
+         # Subscriptions created without Stripe have no invoices to preview
+         stripe_id when is_binary(stripe_id) and stripe_id != "" <- subscription.stripe_id,
+         {:ok, %Stripe.Invoice{} = invoice} <- StripeApi.upcoming_invoice(stripe_id) do
       {:ok,
        %{
          period_start: DateTime.from_unix!(invoice.period_start),

@@ -390,6 +390,9 @@ defmodule Sanbase.WatchlistFunction do
      }}
   end
 
+  def evaluate(%__MODULE__{name: name}, _opts),
+    do: {:error, "Unsupported watchlist function: #{inspect(name)}"}
+
   def empty(), do: %__MODULE__{name: "empty", args: []}
 
   @impl Ecto.Type
@@ -399,16 +402,19 @@ defmodule Sanbase.WatchlistFunction do
   def cast(%__MODULE__{} = function), do: {:ok, function}
 
   def cast(%{} = function) do
-    atomized_fun =
-      for {key, val} <- function, into: %{} do
-        if is_binary(key) do
-          {key |> Sanbase.Utils.Inflect.underscore() |> String.to_existing_atom(), val}
-        else
-          {key, val}
-        end
-      end
+    {known, unknown} =
+      Enum.split_with(function, fn {key, _val} -> field_name(key) != nil end)
 
-    {:ok, struct!(__MODULE__, atomized_fun)}
+    case unknown do
+      [] ->
+        fields = Map.new(known, fn {key, val} -> {field_name(key), val} end)
+        {:ok, struct(__MODULE__, fields)}
+
+      _ ->
+        keys = Enum.map(unknown, fn {key, _} -> to_string(key) end)
+        # A keyword list is what both Ecto and Absinthe accept as an error
+        {:error, message: "Unsupported watchlist function fields: #{Enum.join(keys, ", ")}"}
+    end
   end
 
   def cast(_), do: :error
@@ -429,14 +435,15 @@ defmodule Sanbase.WatchlistFunction do
 
   # Private functions
 
-  defp parse(str) when is_binary(str) do
-    with {:ok, function} <- Jason.decode(str) do
-      atomized_fun =
-        for {key, val} <- function, into: %{} do
-          {String.to_existing_atom(key), val}
-        end
+  defp field_name(key) when key in [:name, :args], do: key
+  defp field_name(key) when key in ["name", "Name"], do: :name
+  defp field_name(key) when key in ["args", "Args"], do: :args
+  defp field_name(_key), do: nil
 
-      {:ok, atomized_fun}
+  defp parse(str) when is_binary(str) do
+    case Jason.decode(str) do
+      {:ok, %{} = function} -> cast(function)
+      _ -> {:error, message: "The watchlist function is not a valid JSON object"}
     end
   end
 

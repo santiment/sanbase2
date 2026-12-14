@@ -76,6 +76,20 @@ defmodule SanbaseWeb.Admin.MonitoredUsersLiveTest do
     assert has_element?(view, "a[phx-value-id='#{suspect.id}']")
   end
 
+  test "an id search lists that user first even when many newer emails contain the id",
+       %{suspect: suspect} do
+    for _ <- 1..8,
+        do:
+          insert(:user, email: "x#{suspect.id}y#{System.unique_integer([:positive])}@example.com")
+
+    {conn, _admin} = admin_conn(:admin_panel_editor)
+    {:ok, view, _html} = live(conn, "/admin/monitored_users")
+
+    view |> element("#monitored-user-search") |> render_keyup(%{"value" => "#{suspect.id}"})
+
+    assert has_element?(view, "li:first-child a[phx-value-id='#{suspect.id}']")
+  end
+
   test "a viewer can read the list but cannot ban", %{suspect: suspect} do
     {:ok, monitored_user} = Ban.add(suspect, %{"reason" => "Probing"}, insert(:user))
 

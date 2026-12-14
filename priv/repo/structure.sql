@@ -3163,6 +3163,44 @@ ALTER SEQUENCE public.monitored_twitter_handles_id_seq OWNED BY public.monitored
 
 
 --
+-- Name: monitored_users; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.monitored_users (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    status character varying(255) DEFAULT 'watching'::character varying NOT NULL,
+    reason text NOT NULL,
+    evidence text,
+    added_by_id bigint,
+    banned_by_id bigint,
+    banned_at timestamp(0) without time zone,
+    ban_summary text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: monitored_users_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.monitored_users_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: monitored_users_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.monitored_users_id_seq OWNED BY public.monitored_users.id;
+
+
+--
 -- Name: newsletter_tokens; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5934,7 +5972,10 @@ CREATE TABLE public.users (
     mcp_banned_at timestamp(0) without time zone,
     mcp_banned_reason text,
     are_activity_traces_hidden boolean DEFAULT false NOT NULL,
-    newsletter_opt_in_pending boolean DEFAULT false NOT NULL
+    newsletter_opt_in_pending boolean DEFAULT false NOT NULL,
+    is_banned boolean DEFAULT false NOT NULL,
+    banned_at timestamp(0) without time zone,
+    banned_reason text
 );
 
 
@@ -6697,6 +6738,13 @@ ALTER TABLE ONLY public.metrics ALTER COLUMN id SET DEFAULT nextval('public.metr
 --
 
 ALTER TABLE ONLY public.monitored_twitter_handles ALTER COLUMN id SET DEFAULT nextval('public.monitored_twitter_handles_id_seq'::regclass);
+
+
+--
+-- Name: monitored_users id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.monitored_users ALTER COLUMN id SET DEFAULT nextval('public.monitored_users_id_seq'::regclass);
 
 
 --
@@ -7909,6 +7957,14 @@ ALTER TABLE ONLY public.metrics
 
 ALTER TABLE ONLY public.monitored_twitter_handles
     ADD CONSTRAINT monitored_twitter_handles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: monitored_users monitored_users_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.monitored_users
+    ADD CONSTRAINT monitored_users_pkey PRIMARY KEY (id);
 
 
 --
@@ -9606,6 +9662,20 @@ CREATE UNIQUE INDEX metrics_name_index ON public.metrics USING btree (name);
 --
 
 CREATE UNIQUE INDEX monitored_twitter_handles_handle_index ON public.monitored_twitter_handles USING btree (handle);
+
+
+--
+-- Name: monitored_users_status_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX monitored_users_status_index ON public.monitored_users USING btree (status);
+
+
+--
+-- Name: monitored_users_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX monitored_users_user_id_index ON public.monitored_users USING btree (user_id);
 
 
 --
@@ -11327,6 +11397,30 @@ ALTER TABLE ONLY public.monitored_twitter_handles
 
 
 --
+-- Name: monitored_users monitored_users_added_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.monitored_users
+    ADD CONSTRAINT monitored_users_added_by_id_fkey FOREIGN KEY (added_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: monitored_users monitored_users_banned_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.monitored_users
+    ADD CONSTRAINT monitored_users_banned_by_id_fkey FOREIGN KEY (banned_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: monitored_users monitored_users_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.monitored_users
+    ADD CONSTRAINT monitored_users_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: notification_muted_users notification_muted_users_muted_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12719,7 +12813,6 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261028145234);
 INSERT INTO public."schema_migrations" (version) VALUES (20261102120000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261102130000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261102134701);
-INSERT INTO public."schema_migrations" (version) VALUES (20261104135841);
 INSERT INTO public."schema_migrations" (version) VALUES (20261105115831);
 INSERT INTO public."schema_migrations" (version) VALUES (20261112100000);
 INSERT INTO public."schema_migrations" (version) VALUES (20261112100001);
@@ -12727,3 +12820,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261117100213);
 INSERT INTO public."schema_migrations" (version) VALUES (20261123161103);
 INSERT INTO public."schema_migrations" (version) VALUES (20261124153353);
 INSERT INTO public."schema_migrations" (version) VALUES (20261204095923);
+INSERT INTO public."schema_migrations" (version) VALUES (20261214091719);

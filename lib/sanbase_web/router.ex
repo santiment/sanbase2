@@ -344,6 +344,12 @@ defmodule SanbaseWeb.Router do
       end
     end
 
+    scope "/monitored_users" do
+      live_session :monitored_users_admin, on_mount: @admin_panel_on_mount do
+        live("/", Admin.MonitoredUsersLive)
+      end
+    end
+
     scope "/metric_versions" do
       live_session :metric_versions_admin, on_mount: @admin_panel_on_mount do
         live("/", Admin.MetricVersionsLive.Index, :index)

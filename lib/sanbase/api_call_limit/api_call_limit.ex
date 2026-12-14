@@ -761,7 +761,20 @@ defmodule Sanbase.ApiCallLimit do
   def acl_to_api_call_limits(%__MODULE__{api_calls_limit_plan: plan} = acl) do
     case Sanbase.Billing.Plan.type_of_api_call_limit_plan(plan) do
       :bundle -> bundle_api_call_limits(acl)
+      :standard -> granted_or_plan_api_call_limits(acl, metered_standard_plan(plan))
       _other -> granted_or_plan_api_call_limits(acl, plan)
+    end
+  end
+
+  # A stored plan that has limits but no entry in `Restrictions` (Sanbase FREE is
+  # stored as `sanbase_free`) is enforced as `sanapi_free`. Its numbers would be
+  # `nil` otherwise, and every request of such a user crashes in the arithmetic.
+  # A plan without limits (`sanapi_custom`) is left as is - it is never checked.
+  defp metered_standard_plan(plan) do
+    cond do
+      plan in @plans_without_limits -> plan
+      Map.has_key?(@api_call_limits_per_month, plan) -> plan
+      true -> "sanapi_free"
     end
   end
 
@@ -827,21 +840,12 @@ defmodule Sanbase.ApiCallLimit do
         %{month: month, hour: hour, minute: minute}
 
       :standard ->
-        plan = metered_standard_plan(plan)
-
         %{
-          month: Map.fetch!(@api_call_limits_per_month, plan),
-          hour: Map.fetch!(@api_call_limits_per_hour, plan),
-          minute: Map.fetch!(@api_call_limits_per_minute, plan)
+          month: @api_call_limits_per_month[plan],
+          hour: @api_call_limits_per_hour[plan],
+          minute: @api_call_limits_per_minute[plan]
         }
     end
-  end
-
-  # A standard plan with no entry in `Restrictions` (Sanbase FREE is stored as
-  # `sanbase_free`) is metered as `sanapi_free`. Without this the missing numbers
-  # are `nil` and every request of such a user crashes in the limit arithmetic.
-  defp metered_standard_plan(plan) do
-    if Map.has_key?(@api_call_limits_per_month, plan), do: plan, else: "sanapi_free"
   end
 
   @doc false
@@ -867,9 +871,7 @@ defmodule Sanbase.ApiCallLimit do
 
       :standard ->
         %{
-          month:
-            Map.get(@response_size_limits_mb_per_month, plan) ||
-              Map.fetch!(@response_size_limits_mb_per_month, "sanapi_free")
+          month: @response_size_limits_mb_per_month[plan]
         }
     end
   end

@@ -76,4 +76,54 @@ defmodule SanbaseWeb.Graphql.HyperliquidTypes do
       cache_resolve(&HyperliquidBboResolver.available_non_crypto_assets/3, ttl: 300)
     end
   end
+
+  @desc ~s"""
+  One price bucket [priceFrom, priceTo) of a Hyperliquid liquidation heatmap: the open interest (in coins) whose
+  liquidation price falls in the bucket. Long liquidations sit below the mark price, short liquidations above it.
+  priceFrom = priceTo = 0 holds positions that cannot be liquidated; priceTo = 0 alone is the open-ended top bucket.
+  """
+  object :hyperliquid_liquidation_heatmap_bucket do
+    field(:price_from, non_null(:float))
+    field(:price_to, non_null(:float))
+    field(:longs_size, non_null(:float))
+    field(:shorts_size, non_null(:float))
+  end
+
+  @desc ~s"""
+  A Hyperliquid liquidation heatmap bucket that also carries the number of positions in it.
+  """
+  object :hyperliquid_liquidation_heatmap_bucket_with_positions do
+    field(:price_from, non_null(:float))
+    field(:price_to, non_null(:float))
+    field(:longs_size, non_null(:float))
+    field(:shorts_size, non_null(:float))
+    field(:longs_positions, non_null(:integer))
+    field(:shorts_positions, non_null(:integer))
+  end
+
+  object :hyperliquid_liquidations_timeseries_data do
+    field(:datetime, non_null(:datetime))
+    field(:long_liquidated_usd, non_null(:float))
+    field(:short_liquidated_usd, non_null(:float))
+  end
+
+  @desc ~s"""
+  The liquidated user's fill of a Hyperliquid liquidation.
+  """
+  object :hyperliquid_liquidation do
+    field(:datetime, non_null(:datetime))
+    field(:user, non_null(:string))
+    field(:price, non_null(:float))
+    field(:size, non_null(:float))
+    field(:usd_amount, non_null(:float))
+    field(:closed_pnl, :float)
+    field(:liquidation_mark_price, :float)
+    field(:liquidation_method, :string)
+    field(:hash, :string)
+  end
+
+  object :hyperliquid_liquidations do
+    field(:longs, non_null(list_of(non_null(:hyperliquid_liquidation))))
+    field(:shorts, non_null(list_of(non_null(:hyperliquid_liquidation))))
+  end
 end

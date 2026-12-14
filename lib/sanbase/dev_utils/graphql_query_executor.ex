@@ -19,12 +19,17 @@ defmodule Sanbase.DevUtils.GraphQLQueryExecutor do
           opts
 
         %User{} = current_user ->
-          conn = setup_jwt_auth(current_user)
-          context = conn.private.absinthe.context
-
-          Keyword.merge(opts, context: context)
+          with {:ok, conn} <- setup_jwt_auth(current_user) do
+            Keyword.merge(opts, context: conn.private.absinthe.context)
+          end
       end
 
+    with opts when is_list(opts) <- opts do
+      run_query(query, opts)
+    end
+  end
+
+  defp run_query(query, opts) do
     case Absinthe.run(query, SanbaseWeb.Graphql.Schema, opts) do
       {:ok, result} ->
         {:ok, result}
@@ -38,11 +43,12 @@ defmodule Sanbase.DevUtils.GraphQLQueryExecutor do
     conn = Plug.Test.conn("GET", "/")
     device_data = SanbaseWeb.Guardian.device_data(conn)
 
-    {:ok, tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user, device_data)
-
-    conn
-    |> init_test_session(tokens)
-    |> AuthPlug.call(%{})
-    |> ContextPlug.call(%{})
+    with {:ok, tokens} <- SanbaseWeb.Guardian.get_jwt_tokens(user, device_data) do
+      {:ok,
+       conn
+       |> init_test_session(tokens)
+       |> AuthPlug.call(%{})
+       |> ContextPlug.call(%{})}
+    end
   end
 end

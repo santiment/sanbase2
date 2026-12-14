@@ -74,7 +74,15 @@ defmodule Sanbase.Accounts.Ban do
   def remove(%MonitoredUser{status: "banned"}),
     do: {:error, "Unban the user before removing them from monitoring."}
 
-  def remove(%MonitoredUser{} = monitored_user), do: Repo.delete(monitored_user)
+  # Deletes only while the entry is still "watching": another admin may have
+  # banned the user since the entry was loaded.
+  def remove(%MonitoredUser{id: id} = monitored_user) do
+    case from(m in MonitoredUser, where: m.id == ^id and m.status == "watching")
+         |> Repo.delete_all() do
+      {1, _} -> {:ok, monitored_user}
+      {0, _} -> {:error, "Unban the user before removing them from monitoring."}
+    end
+  end
 
   @doc ~s"""
   Bans the monitored user: sets the ban on the user row, then cancels their live
@@ -110,7 +118,11 @@ defmodule Sanbase.Accounts.Ban do
       end)
 
     with {:ok, monitored_user} <- result do
+      # Sockets opened before the ban would otherwise stay connected
+      SanbaseWeb.Endpoint.broadcast("users_socket:#{monitored_user.user_id}", "disconnect", %{})
+
       %{cancelled: cancelled, failed: failed} = cancel_subscriptions(monitored_user.user_id)
+      update_api_call_limits(monitored_user.user_id)
 
       {:ok, monitored_user} =
         monitored_user
@@ -150,6 +162,20 @@ defmodule Sanbase.Accounts.Ban do
       preload: [plan: :product]
     )
     |> Repo.all()
+  end
+
+  # The plan limits are stored per user and would otherwise keep the cancelled
+  # plan, which matters if the user is unbanned.
+  defp update_api_call_limits(user_id) do
+    with {:ok, user} <- User.by_id(user_id),
+         {:ok, _} <- Sanbase.ApiCallLimit.update_user_plan(user) do
+      :ok
+    else
+      error ->
+        Logger.error(
+          "[Ban] Could not update the API call limits of user #{user_id}: #{inspect(error)}"
+        )
+    end
   end
 
   defp cancel_subscriptions(user_id) do

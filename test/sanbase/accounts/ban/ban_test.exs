@@ -42,6 +42,20 @@ defmodule Sanbase.Accounts.BanTest do
       assert changeset.errors[:reason]
     end
 
+    test "an emptied reason is a validation error, not a crash", %{monitored_user: m} do
+      assert {:error, changeset} = Ban.update_notes(m, %{"reason" => ""})
+      assert {"can't be blank", _} = changeset.errors[:reason]
+    end
+
+    test "removing refuses an entry banned since it was loaded", context do
+      %{admin: admin, monitored_user: stale} = context
+
+      {:ok, _} = Ban.ban(stale, admin)
+
+      assert {:error, _} = Ban.remove(stale)
+      assert {:ok, %{status: "banned"}} = Ban.get_monitored_user(stale.id)
+    end
+
     test "the notes can be updated", %{monitored_user: monitored_user} do
       assert {:ok, updated} =
                Ban.update_notes(monitored_user, %{"reason" => "New", "evidence" => "More"})
@@ -83,6 +97,24 @@ defmodule Sanbase.Accounts.BanTest do
       assert Repo.get!(Subscription, stripe_sub.id).status == :canceled
       assert Repo.get!(Subscription, local_sub.id).status == :canceled
       assert Repo.get!(Subscription, old_sub.id).status == :canceled
+    end
+
+    test "disconnects the user's open sockets and refreshes the API call limits", context do
+      %{admin: admin, user: user, monitored_user: monitored_user} = context
+
+      SanbaseWeb.Endpoint.subscribe("users_socket:#{user.id}")
+      test_pid = self()
+
+      Mimic.stub(Sanbase.ApiCallLimit, :update_user_plan, fn %User{id: id} ->
+        send(test_pid, {:limits_updated, id})
+        {:ok, nil}
+      end)
+
+      {:ok, _} = Ban.ban(monitored_user, admin)
+
+      assert_received %Phoenix.Socket.Broadcast{event: "disconnect"}
+      user_id = user.id
+      assert_received {:limits_updated, ^user_id}
     end
 
     test "a Stripe failure leaves the user banned and lists the subscription", context do

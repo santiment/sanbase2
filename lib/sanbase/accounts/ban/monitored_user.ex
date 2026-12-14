@@ -31,7 +31,7 @@ defmodule Sanbase.Accounts.Ban.MonitoredUser do
   def notes_changeset(%__MODULE__{} = monitored_user, attrs) do
     monitored_user
     |> cast(attrs, [:reason, :evidence])
-    |> update_change(:reason, &String.trim/1)
+    |> update_change(:reason, &(&1 && String.trim(&1)))
     |> validate_required([:reason])
     |> validate_length(:reason, max: 1_000)
     |> validate_length(:evidence, max: 50_000)

@@ -36,7 +36,13 @@ defmodule SanbaseWeb.Admin.MonitoredUsersLive do
 
   @impl true
   def handle_event("search_user", %{"value" => query}, socket) do
-    {:noreply, socket |> assign(:user_query, query) |> assign(:user_matches, search_users(query))}
+    # New search text drops the earlier pick, so the form never adds a user the
+    # input no longer shows
+    {:noreply,
+     socket
+     |> assign(:user_query, query)
+     |> assign(:selected_user, nil)
+     |> assign(:user_matches, search_users(query))}
   end
 
   def handle_event("select_user", %{"id" => id}, socket) do
@@ -201,10 +207,17 @@ defmodule SanbaseWeb.Admin.MonitoredUsersLive do
     |> assign(:subscription_counts, subscription_counts)
   end
 
-  defp search_users(query) when byte_size(query) < 2, do: []
-
   defp search_users(query) do
     query = String.trim(query)
+
+    case Integer.parse(query) do
+      {_id, ""} -> do_search_users(query)
+      _ when byte_size(query) < 2 -> []
+      _ -> do_search_users(query)
+    end
+  end
+
+  defp do_search_users(query) do
     pattern = "%" <> query <> "%"
 
     base =

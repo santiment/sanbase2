@@ -109,6 +109,11 @@ defmodule Sanbase.Accounts.User do
     field(:mcp_banned_at, :utc_datetime)
     field(:mcp_banned_reason, :string)
 
+    # A total ban, set only through `Sanbase.Accounts.Ban`. Never cast from params.
+    field(:is_banned, :boolean, default: false)
+    field(:banned_at, :utc_datetime)
+    field(:banned_reason, :string)
+
     field(:are_activity_traces_hidden, :boolean, default: false)
 
     has_one(:user_settings, UserSettings, on_delete: :delete_all)

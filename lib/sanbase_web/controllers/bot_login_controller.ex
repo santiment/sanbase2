@@ -18,14 +18,20 @@ defmodule SanbaseWeb.BotLoginController do
   defp send_response(user, conn) do
     device_data = SanbaseWeb.Guardian.device_data(conn)
 
-    {:ok, jwt_tokens} = SanbaseWeb.Guardian.get_jwt_tokens(user, device_data)
+    case SanbaseWeb.Guardian.get_jwt_tokens(user, device_data) do
+      {:ok, jwt_tokens} ->
+        conn
+        |> SanbaseWeb.Guardian.add_jwt_tokens_to_conn_session(jwt_tokens)
+        |> put_resp_header("cache-control", "no-store")
+        |> put_resp_header("pragma", "no-cache")
+        |> put_resp_content_type("text/plain")
+        |> resp(200, jwt_tokens.access_token)
+        |> send_resp()
 
-    conn
-    |> SanbaseWeb.Guardian.add_jwt_tokens_to_conn_session(jwt_tokens)
-    |> put_resp_header("cache-control", "no-store")
-    |> put_resp_header("pragma", "no-cache")
-    |> put_resp_content_type("text/plain")
-    |> resp(200, jwt_tokens.access_token)
-    |> send_resp()
+      {:error, reason} ->
+        conn
+        |> put_resp_content_type("text/plain")
+        |> send_resp(403, to_string(reason))
+    end
   end
 end

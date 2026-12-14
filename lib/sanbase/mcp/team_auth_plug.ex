@@ -32,6 +32,9 @@ defmodule Sanbase.MCP.TeamAuthPlug do
       nil ->
         reject(conn, opts, 401, "unauthorized", "Valid credentials required")
 
+      %{is_banned: true} ->
+        reject(conn, opts, 403, "forbidden", Sanbase.Accounts.Ban.suspended_message())
+
       %{is_mcp_banned: true} ->
         reject(conn, opts, 403, "forbidden", @banned_message)
 

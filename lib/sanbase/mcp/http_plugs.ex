@@ -51,10 +51,25 @@ defmodule Sanbase.MCP.AuthPlug do
         # that restarts their OAuth flow instead of silently degrading to
         # an anonymous session.
         case try_oauth(header_value) || try_apikey(header_value) do
+          {:ok, %{is_banned: true}} -> forbid_banned(conn)
           {:ok, user} -> assign(conn, :current_user, user)
           nil -> reject(conn, "Invalid credentials")
         end
     end
+  end
+
+  # 403, not 401: a 401 would restart the client's OAuth flow and loop.
+  defp forbid_banned(conn) do
+    body =
+      Jason.encode!(%{
+        error: "forbidden",
+        error_description: Sanbase.Accounts.Ban.suspended_message()
+      })
+
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(403, body)
+    |> halt()
   end
 
   defp public_request?(%Plug.Conn{method: "POST", body_params: body_params}) do

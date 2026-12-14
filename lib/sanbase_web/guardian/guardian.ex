@@ -65,7 +65,13 @@ defmodule SanbaseWeb.Guardian do
     |> Plug.Conn.delete_session(:refresh_token)
   end
 
-  def get_jwt_tokens(%User{} = user, args \\ %{}) do
+  # Every login path issues its tokens here, so a banned user cannot log in again.
+  def get_jwt_tokens(user, args \\ %{})
+
+  def get_jwt_tokens(%User{is_banned: true}, _args),
+    do: {:error, Sanbase.Accounts.Ban.suspended_message()}
+
+  def get_jwt_tokens(%User{} = user, args) do
     platform = Map.get(args, :platform, :unknown)
     client = Map.get(args, :client, :unknown)
 

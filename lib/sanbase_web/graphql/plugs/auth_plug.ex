@@ -79,6 +79,14 @@ defmodule SanbaseWeb.Graphql.AuthPlug do
     conn = conn |> put_private(:origin_url_map, get_origin(conn))
 
     case authenticate(conn, @authentication_methods) do
+      # A banned user is refused whatever they authenticated with. The flag comes
+      # with the user row that authentication loaded, so this is no extra query.
+      {:ok, %AuthStruct{auth: %{current_user: %User{is_banned: true}}}} ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(403, build_error_msg(Sanbase.Accounts.Ban.suspended_message()))
+        |> halt()
+
       {:ok, %AuthStruct{} = auth_struct} ->
         auth_struct = augment_auth(auth_struct, conn)
         conn = put_private(conn, :san_authentication, Map.from_struct(auth_struct))

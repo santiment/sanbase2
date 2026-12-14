@@ -217,22 +217,37 @@ defmodule SanbaseWeb.Admin.MonitoredUsersLive do
     end
   end
 
+  # A numeric query is matched as an id first: the text matches are sorted newest
+  # first and capped, so an old, low id would otherwise fall off the list.
   defp do_search_users(query) do
     pattern = "%" <> query <> "%"
 
-    base =
+    exact =
+      case Integer.parse(query) do
+        {id, ""} ->
+          from(u in User,
+            where: u.id == ^id,
+            select: %{id: u.id, email: u.email, username: u.username}
+          )
+          |> Repo.all()
+
+        _ ->
+          []
+      end
+
+    exact_ids = Enum.map(exact, & &1.id)
+
+    matches =
       from(u in User,
-        where: ilike(u.email, ^pattern) or ilike(u.username, ^pattern),
+        where:
+          (ilike(u.email, ^pattern) or ilike(u.username, ^pattern)) and u.id not in ^exact_ids,
         order_by: [desc: u.id],
-        limit: 8,
+        limit: ^(8 - length(exact)),
         select: %{id: u.id, email: u.email, username: u.username}
       )
+      |> Repo.all()
 
-    case Integer.parse(query) do
-      {id, ""} -> from(u in base, or_where: u.id == ^id)
-      _ -> base
-    end
-    |> Repo.all()
+    exact ++ matches
   end
 
   defp user_label(%{id: id} = user), do: user.email || user.username || "user ##{id}"

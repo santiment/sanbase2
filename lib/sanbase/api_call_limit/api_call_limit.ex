@@ -827,12 +827,21 @@ defmodule Sanbase.ApiCallLimit do
         %{month: month, hour: hour, minute: minute}
 
       :standard ->
+        plan = metered_standard_plan(plan)
+
         %{
-          month: @api_call_limits_per_month[plan],
-          hour: @api_call_limits_per_hour[plan],
-          minute: @api_call_limits_per_minute[plan]
+          month: Map.fetch!(@api_call_limits_per_month, plan),
+          hour: Map.fetch!(@api_call_limits_per_hour, plan),
+          minute: Map.fetch!(@api_call_limits_per_minute, plan)
         }
     end
+  end
+
+  # A standard plan with no entry in `Restrictions` (Sanbase FREE is stored as
+  # `sanbase_free`) is metered as `sanapi_free`. Without this the missing numbers
+  # are `nil` and every request of such a user crashes in the limit arithmetic.
+  defp metered_standard_plan(plan) do
+    if Map.has_key?(@api_call_limits_per_month, plan), do: plan, else: "sanapi_free"
   end
 
   @doc false
@@ -858,7 +867,9 @@ defmodule Sanbase.ApiCallLimit do
 
       :standard ->
         %{
-          month: @response_size_limits_mb_per_month[plan]
+          month:
+            Map.get(@response_size_limits_mb_per_month, plan) ||
+              Map.fetch!(@response_size_limits_mb_per_month, "sanapi_free")
         }
     end
   end

@@ -52,7 +52,16 @@ defmodule SanbaseWeb.Graphql.Resolvers.ApikeyResolver do
     {:error, "Only JWT authenticated users can access their apikeys."}
   end
 
-  def apikeys_list(%User{} = user, _args, _resolution) do
+  # Only the authenticated user's own keys are ever listed. The `user` field of other
+  # objects (e.g. a subscription) can resolve to an unloaded association or, in
+  # principle, to a different user, and neither may reach `Apikey.apikeys_list/1`.
+  def apikeys_list(%User{id: user_id} = user, _args, %{
+        context: %{auth: %{current_user: %User{id: user_id}}}
+      }) do
     Apikey.apikeys_list(user)
+  end
+
+  def apikeys_list(_root, _args, _resolution) do
+    {:error, "Apikeys are available only for the currently logged in user."}
   end
 end

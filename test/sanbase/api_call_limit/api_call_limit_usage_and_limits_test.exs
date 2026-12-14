@@ -25,6 +25,23 @@ defmodule Sanbase.ApiCallLimit.UsageAndLimitsTest do
     assert result.api_calls_remaining == %{month: 1000, hour: 500, minute: 100}
   end
 
+  test "a plan with no limits of its own is metered as the free API plan", %{user: user} do
+    # Sanbase FREE is stored as `sanbase_free`, which has no entry in the limits table.
+    {:ok, _} = ApiCallLimit.get_quota_db(:user, user)
+
+    {1, _} =
+      Sanbase.Repo.update_all(
+        Ecto.Query.from(acl in ApiCallLimit, where: acl.user_id == ^user.id),
+        set: [api_calls_limit_plan: "sanbase_free"]
+      )
+
+    ApiCallLimit.ETS.clear_all()
+
+    assert {:ok, _} = ApiCallLimit.get_quota_db(:user, user)
+    assert {:ok, result} = ApiCallLimit.usage_and_limits(:user, user)
+    assert result.api_calls_limits == %{month: 1000, hour: 500, minute: 100}
+  end
+
   test "the made and remaining calls reflect the recorded usage", %{user: user} do
     {:ok, _} = ApiCallLimit.get_quota_db(:user, user)
     {:ok, :updated} = ApiCallLimit.update_usage_db(:user, user, 10, 0)

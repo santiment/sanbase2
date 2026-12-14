@@ -10,7 +10,19 @@ defmodule SanbaseWeb.Graphql.Resolvers.FileResolver do
     The files are first uploaded to an AWS S3 bucket and then the image url,
     the content hash and used hash algorithm are stored in postgres.
   """
-  def upload_image(_root, %{images: images}, _resolution) do
+  def upload_image(_root, %{images: [_ | _] = images}, _resolution) do
+    if Enum.all?(images, &match?(%Plug.Upload{}, &1)) do
+      do_upload_image(images)
+    else
+      {:error, "Every image must be an uploaded file."}
+    end
+  end
+
+  def upload_image(_root, _args, _resolution) do
+    {:error, "No images to upload."}
+  end
+
+  defp do_upload_image(images) do
     # In S3 there are no folders so the file name just contains some random text
     # and a slash in it. Locally (in test and dev mode) the files are treated as if
     # they are located in a folder called `scope`

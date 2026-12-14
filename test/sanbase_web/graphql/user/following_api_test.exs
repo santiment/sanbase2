@@ -14,6 +14,13 @@ defmodule SanbaseWeb.Graphql.User.FollowingApiTest do
     {:ok, conn: conn, current_user: user}
   end
 
+  test "following the same user twice returns an error", %{current_user: current_user} do
+    user_to_follow = insert(:user)
+
+    assert {:ok, _} = UserFollower.follow(user_to_follow.id, current_user.id)
+    assert {:error, %Ecto.Changeset{}} = UserFollower.follow(user_to_follow.id, current_user.id)
+  end
+
   describe "current user following/followers lists" do
     test "when no followers/following - returns empty lists", %{conn: conn} do
       result = execute_query(conn, current_user_query(), "currentUser")

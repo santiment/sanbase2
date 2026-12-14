@@ -138,6 +138,49 @@ defmodule SanbaseWeb.Graphql.ProjectsByFunctionApiTest do
     assert error_msg =~ "Did you mean the timeseries metric 'daily_active_addresses'?"
   end
 
+  describe "malformed order_by returns an error" do
+    test "with an invalid dynamic datetime", %{conn: conn} do
+      error_msg =
+        order_by_error(conn, %{"dynamicFrom" => "1x", "dynamicTo" => "now"}, fn order_by ->
+          Map.drop(order_by, ["from", "to"])
+        end)
+
+      assert error_msg =~ "Invalid selector"
+      assert error_msg =~ "not a valid interval"
+    end
+
+    test "with an unknown direction", %{conn: conn} do
+      error_msg = order_by_error(conn, %{"direction" => "not_a_known_direction_atom"})
+      assert error_msg =~ "Invalid selector"
+    end
+
+    test "without from and to", %{conn: conn} do
+      error_msg =
+        order_by_error(conn, %{"from" => nil, "to" => nil}, fn order_by ->
+          Map.drop(order_by, ["from", "to"])
+        end)
+
+      assert error_msg =~ "It needs metric, from, to and direction"
+    end
+
+    defp order_by_error(conn, overrides, transform \\ & &1) do
+      order_by =
+        %{
+          "metric" => "daily_active_addresses",
+          "from" => "#{Timex.shift(Timex.now(), days: -7)}",
+          "to" => "#{Timex.now()}",
+          "direction" => "asc"
+        }
+        |> Map.merge(overrides)
+        |> transform.()
+
+      function = %{"name" => "selector", "args" => %{"orderBy" => order_by}}
+
+      execute_query(conn, query(function))
+      |> get_in(["errors", Access.at(0), "message"])
+    end
+  end
+
   test "wrong metric name in filters returns an error", context do
     %{conn: conn, p1: p1} = context
 

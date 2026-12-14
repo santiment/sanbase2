@@ -24,6 +24,14 @@ defmodule SanbaseWeb.UserChannelTest do
                )
     end
 
+    test "an unsupported message gets an error reply" do
+      {:ok, socket} = connect(SanbaseWeb.UserSocket, %{})
+      {:ok, _, socket} = subscribe_and_join(socket, SanbaseWeb.UserChannel, "users:common", %{})
+
+      ref = push(socket, "my_username", %{})
+      assert_reply(ref, :error, %{"reason" => "Unsupported message"})
+    end
+
     test "get users by username pattern" do
       u1 = insert(:user, username: "test2")
       u2 = insert(:user, username: "test")

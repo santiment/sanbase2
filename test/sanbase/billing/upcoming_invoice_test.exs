@@ -102,4 +102,17 @@ defmodule Sanbase.Billing.UpcomingInvoiceTest do
       assert {:error, ^error} = Billing.upcoming_invoice(user, subscription.id)
     end
   end
+
+  test "a subscription without a Stripe id has no upcoming invoice", %{user: user} do
+    subscription = insert(:subscription_pro_sanbase, user: user, stripe_id: nil, status: "active")
+    test_pid = self()
+
+    Mimic.stub(StripeApi, :upcoming_invoice, fn stripe_id ->
+      send(test_pid, {:stripe_called, stripe_id})
+      {:error, :unexpected}
+    end)
+
+    refute match?({:ok, _}, Billing.upcoming_invoice(user, subscription.id))
+    refute_received {:stripe_called, _}
+  end
 end

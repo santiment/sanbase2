@@ -96,12 +96,19 @@ defmodule Sanbase.Project.ListSelector do
       provided, only public watchlists are resolved.
   """
   def args_to_opts(args, opts \\ []) do
-    args = Sanbase.Utils.Map.atomize_keys(args)
     user_id = Keyword.get(opts, :user_id)
 
-    with {:ok, transformed} <- transform_args(args) do
+    with {:ok, args} <- atomize_args(args),
+         {:ok, transformed} <- transform_args(args) do
       build_opts(args, transformed, user_id)
     end
+  end
+
+  # Only keys that exist as atoms are accepted, so an unknown key is a user error
+  defp atomize_args(args) do
+    {:ok, Sanbase.Utils.Map.atomize_keys(args)}
+  rescue
+    ArgumentError -> {:error, "Invalid selector: it contains an unsupported key"}
   end
 
   # The transform functions raise `ArgumentError` on malformed input (an interval

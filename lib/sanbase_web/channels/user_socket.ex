@@ -14,8 +14,10 @@ defmodule SanbaseWeb.UserSocket do
 
   def connect(params, socket)
       when is_map_key(params, "jti") or is_map_key(params, "access_token") do
-    with {:ok, user} <- params_to_user(params) do
-      {:ok, assign(socket, auth: :user, user_id: user.id, user: user)}
+    case params_to_user(params) do
+      {:ok, %{is_banned: true}} -> {:error, %{reason: Sanbase.Accounts.Ban.suspended_message()}}
+      {:ok, user} -> {:ok, assign(socket, auth: :user, user_id: user.id, user: user)}
+      error -> error
     end
   end
 

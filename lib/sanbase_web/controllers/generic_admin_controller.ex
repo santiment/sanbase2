@@ -188,6 +188,7 @@ defmodule SanbaseWeb.GenericAdminController do
       {"Bundle Packages", ~p"/admin/bundle_packages"},
       {"Bundle Subscriptions", ~p"/admin/bundle_subscriptions"},
       {"Subscription Grants", ~p"/admin/subscription_grants"},
+      {"Monitored Users", ~p"/admin/monitored_users"},
       {"Broadcast Notifications Overview", ~p"/admin/notifications/broadcast/overview"}
     ]
   end

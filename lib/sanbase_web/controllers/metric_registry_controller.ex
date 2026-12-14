@@ -60,6 +60,12 @@ defmodule SanbaseWeb.MetricRegistryController do
     end
   end
 
+  def sync(conn, _params) do
+    conn
+    |> resp(403, "Unauthorized")
+    |> send_resp()
+  end
+
   def mark_sync_as_completed(conn, %{
         "sync_uuid" => sync_uuid,
         "actual_changes" => actual_changes,

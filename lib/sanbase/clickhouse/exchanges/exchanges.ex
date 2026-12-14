@@ -4,6 +4,8 @@ defmodule Sanbase.Clickhouse.Exchanges do
 
   import Sanbase.Metric.SqlQuery.Helper, only: [asset_id_filter: 2]
 
+  @labeled_v2_table "labeled_intraday_metrics_v2"
+
   def top_exchanges_by_balance(%{slug: slug}, limit, _opts \\ []) when is_binary(slug) do
     case top_exchanges_by_balance_query(slug, limit) do
       {:error, _} = error ->
@@ -50,20 +52,50 @@ defmodule Sanbase.Clickhouse.Exchanges do
   def labels_by_slug_metric_and_owner(metric, slug, owner) do
     table = Map.get(Registry.table_map(), metric)
 
-    case not is_nil(table) && table =~ "label" do
-      true ->
+    cond do
+      # Rows in this table carry only the owner label, not the exchange type
+      table == @labeled_v2_table ->
+        {:error, "The labels of #{metric} cannot be listed"}
+
+      not is_nil(table) && table =~ "label" ->
         query_struct = labels_by_slug_metric_and_owner_query(metric, slug, owner)
 
         ClickhouseRepo.query_transform(query_struct, fn [label] -> label end)
 
-      false ->
+      true ->
         {:error, "The provided metric #{metric} is not a label-based metric"}
     end
   end
 
   # Private functions
 
-  defp owners_by_slug_and_metric_query(metric, slug) do
+  # This table has no owner column: the owner is the row's label
+  defp owners_by_slug_and_metric_query(metric, slug) when is_binary(metric) do
+    if Map.get(Registry.table_map(), metric) == @labeled_v2_table,
+      do: owners_from_labels_query(metric, slug),
+      else: owners_from_owner_column_query(metric, slug)
+  end
+
+  defp owners_from_labels_query(metric, slug) do
+    params = %{
+      metric: Map.get(Registry.name_to_metric_map(), metric),
+      slug: slug
+    }
+
+    sql = """
+    SELECT DISTINCT dictGet('labels_dict', 'value', label_id) AS owner
+    FROM #{@labeled_v2_table}
+    WHERE
+      label_id IN (SELECT label_id FROM label_metadata WHERE key = 'owner') AND
+      dt >= now() - INTERVAL 365 DAY AND
+      metric_id = get_metric_id({{metric}})
+      #{if slug, do: "AND asset_id = get_asset_id({{slug}})"}
+    """
+
+    Sanbase.Clickhouse.Query.new(sql, params)
+  end
+
+  defp owners_from_owner_column_query(metric, slug) do
     params = %{
       metric: Map.get(Registry.name_to_metric_map(), metric),
       slug: slug

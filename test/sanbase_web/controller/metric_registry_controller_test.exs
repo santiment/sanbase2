@@ -8,6 +8,14 @@ defmodule SanbaseWeb.MetricRegistryControllerTest do
     %{secret: secret}
   end
 
+  describe "POST /sync_metric_registry" do
+    test "returns 403 without secret", %{conn: conn} do
+      conn
+      |> post("/sync_metric_registry", %{"content" => "[]"})
+      |> response(403)
+    end
+  end
+
   describe "GET /metric_registry_export" do
     test "returns JSONL of all registry entries when secret is valid", %{
       conn: conn,

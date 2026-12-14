@@ -44,6 +44,30 @@ defmodule SanbaseWeb.Graphql.ApikeyResolverTest do
     assert error["message"] =~ "Only JWT authenticated users can access their apikeys"
   end
 
+  test "apikeys are not listed through a subscription's user", %{conn2: conn2} do
+    _ = generate_apikey(conn2)
+
+    query = """
+    {
+      currentUser {
+        subscriptions {
+          user { apikeys }
+        }
+      }
+    }
+    """
+
+    result = conn2 |> post("/graphql", query_skeleton(query)) |> json_response(200)
+
+    assert [%{"user" => user}] = get_in(result, ["data", "currentUser", "subscriptions"])
+    refute is_list(user["apikeys"])
+
+    assert Enum.any?(
+             result["errors"],
+             &(&1["message"] =~ "only for the currently logged in user")
+           )
+  end
+
   test "generate a valid apikey", %{conn: conn} do
     apikeys =
       generate_apikey(conn)

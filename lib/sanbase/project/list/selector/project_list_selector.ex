@@ -96,14 +96,45 @@ defmodule Sanbase.Project.ListSelector do
       provided, only public watchlists are resolved.
   """
   def args_to_opts(args, opts \\ []) do
-    args = Sanbase.Utils.Map.atomize_keys(args)
     user_id = Keyword.get(opts, :user_id)
 
-    filters = Transform.args_to_filters(args)
-    base_projects_selector = Transform.args_to_base_projects(args)
-    order_by = Transform.args_to_order_by(args)
-    pagination = Transform.args_to_pagination(args)
-    filters_combinator = Transform.args_to_filters_combinator(args)
+    with {:ok, args} <- atomize_args(args),
+         {:ok, transformed} <- transform_args(args) do
+      build_opts(args, transformed, user_id)
+    end
+  end
+
+  # Only keys that exist as atoms are accepted, so an unknown key is a user error
+  defp atomize_args(args) do
+    {:ok, Sanbase.Utils.Map.atomize_keys(args)}
+  rescue
+    ArgumentError -> {:error, "Invalid selector: it contains an unsupported key"}
+  end
+
+  # The transform functions raise `ArgumentError` on malformed input (an interval
+  # like `1d'`, a `direction` that is not a known atom), which is a user error.
+  defp transform_args(args) do
+    {:ok,
+     %{
+       filters: Transform.args_to_filters(args),
+       base_projects_selector: Transform.args_to_base_projects(args),
+       order_by: Transform.args_to_order_by(args),
+       pagination: Transform.args_to_pagination(args),
+       filters_combinator: Transform.args_to_filters_combinator(args)
+     }}
+  rescue
+    e in ArgumentError -> {:error, "Invalid selector: #{Exception.message(e)}"}
+  end
+
+  defp build_opts(args, transformed, user_id) do
+    %{
+      filters: filters,
+      base_projects_selector: base_projects_selector,
+      order_by: order_by,
+      pagination: pagination,
+      filters_combinator: filters_combinator
+    } = transformed
+
     include_hidden = Map.get(args, :include_hidden, false)
 
     with {:ok, base_slugs} <- base_slugs(base_projects_selector, user_id),
@@ -345,8 +376,11 @@ defmodule Sanbase.Project.ListSelector do
 
   defp ordered_slugs_by_order_by(nil, slugs), do: {:ok, slugs}
 
-  defp ordered_slugs_by_order_by(order_by, slugs) do
-    %{metric: metric, from: from, to: to, direction: direction} = order_by
+  defp ordered_slugs_by_order_by(
+         %{metric: metric, from: from, to: to, direction: direction} = order_by,
+         slugs
+       )
+       when is_binary(metric) do
     opts = [aggregation: Map.get(order_by, :aggregation)]
 
     with {:ok, ordered_slugs} <- Sanbase.Metric.slugs_order(metric, from, to, direction, opts) do
@@ -365,5 +399,10 @@ defmodule Sanbase.Project.ListSelector do
           {:ok, slugs}
       end
     end
+  end
+
+  defp ordered_slugs_by_order_by(order_by, _slugs) do
+    {:error,
+     "The orderBy #{inspect(order_by)} is not valid. It needs metric, from, to and direction."}
   end
 end

@@ -242,6 +242,23 @@ defmodule SanbaseWeb.Graphql.DashboardsApiTest do
       assert %{"settings" => %{"layout" => [1, 2, 1, 0]}} = mapping
     end
 
+    test "a dashboard query mapping id that is not a UUID returns an error", context do
+      {:ok, dashboard} =
+        Sanbase.Dashboards.create_dashboard(%{name: "My Dashboard"}, context.user.id)
+
+      for mutation <- [:update_dashboard_query, :delete_dashboard_query] do
+        args = %{dashboard_id: dashboard.id, dashboard_query_mapping_id: "272"}
+
+        args =
+          if mutation == :update_dashboard_query, do: Map.put(args, :settings, %{}), else: args
+
+        result = execute_dashboard_query_mutation(context.conn, mutation, args)
+
+        assert [%{"message" => message}] = result["errors"]
+        assert message =~ "272"
+      end
+    end
+
     test "delete dashboard query", context do
       {:ok, query} = create_query(context.user.id)
 

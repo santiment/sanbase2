@@ -29,6 +29,41 @@ defmodule SanbaseWeb.Graphql.FileUploadTest do
   @invalid_test_file_path "#{File.cwd!()}/test/sanbase_web/graphql/assets/image_not_supported_extension.vxml"
   @invalid_test_file_name "image_not_supported_extension.vxml"
 
+  test "a file sent inside the variables is rejected", %{conn: conn} do
+    mutation = """
+      mutation($images: [Upload]) {
+        uploadImage(images: $images){ fileName }
+      }
+    """
+
+    upload = %Plug.Upload{
+      content_type: "application/octet-stream",
+      filename: @test_file_name,
+      path: @test_file_path
+    }
+
+    result =
+      conn
+      |> post("/graphql", %{"query" => mutation, "variables" => %{"images" => [upload]}})
+      |> json_response(400)
+
+    assert [%{"message" => message}] = result["errors"]
+    assert message =~ "separate multipart parts"
+  end
+
+  test "uploading without images returns an error", %{conn: conn} do
+    mutation = """
+      mutation {
+        uploadImage(images: [null]){ fileName }
+      }
+    """
+
+    result = conn |> post("/graphql", %{"query" => mutation}) |> json_response(200)
+
+    assert [%{"message" => message}] = result["errors"]
+    assert message =~ "uploaded file"
+  end
+
   test "upload an image", %{conn: conn} do
     mutation = """
       mutation {

@@ -192,6 +192,7 @@ defmodule Sanbase.Utils.DateTime do
       "d" -> int_interval * 24 * 60 * 60
       "w" -> int_interval * 7 * 24 * 60 * 60
       "y" -> int_interval * 365 * 24 * 60 * 60
+      _ -> raise(ArgumentError, "The interval #{interval} is not a valid interval")
     end
   end
 

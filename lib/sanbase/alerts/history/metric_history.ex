@@ -40,9 +40,9 @@ defmodule Sanbase.Alert.History.MetricHistory do
         when has_binary_key?(target, :slug) or has_binary_key?(target, :text) do
       %{metric: metric, time_window: time_window} = settings
 
-      case get_data(metric, target, time_window) do
-        {:ok, data} -> ResultBuilder.build(data, settings, cooldown, value_key: :value)
-        {:error, error} -> {:error, error}
+      with :ok <- Sanbase.Utils.Validation.valid_time_window?(time_window),
+           {:ok, data} <- get_data(metric, target, time_window) do
+        ResultBuilder.build(data, settings, cooldown, value_key: :value)
       end
     end
 

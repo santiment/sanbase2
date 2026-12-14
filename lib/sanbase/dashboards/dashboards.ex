@@ -978,7 +978,7 @@ defmodule Sanbase.Dashboards do
        ) do
     query = DashboardQueryMapping.by_id(dashboard_query_mapping_id, lock_for_update: true)
 
-    case Repo.one(query) do
+    case get_mapping(dashboard_query_mapping_id, query) do
       %{dashboard: %{id: ^dashboard_id, user_id: ^querying_user_id} = dashboard} ->
         {:ok, dashboard}
 
@@ -1036,10 +1036,19 @@ defmodule Sanbase.Dashboards do
   defp process_transaction_result({:error, _, error, _}, _ok_field),
     do: {:error, error}
 
+  # The mapping id is a UUID. Anything else matches no mapping, and must not reach
+  # the query, where Ecto raises on the cast.
+  defp get_mapping(dashboard_query_mapping_id, query) do
+    case Ecto.UUID.cast(dashboard_query_mapping_id) do
+      {:ok, _} -> Repo.one(query)
+      :error -> nil
+    end
+  end
+
   defp fetch_dashboard_query_mapping(dashboard_id, dashboard_query_mapping_id, querying_user_id) do
     query = DashboardQueryMapping.by_id(dashboard_query_mapping_id)
 
-    case Repo.one(query) do
+    case get_mapping(dashboard_query_mapping_id, query) do
       %DashboardQueryMapping{dashboard: %{id: ^dashboard_id, user_id: ^querying_user_id}} = dqm ->
         {:ok, dqm}
 

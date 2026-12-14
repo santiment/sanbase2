@@ -24,6 +24,9 @@ defmodule Sanbase.Accounts.UserFollower do
     user_follower
     |> cast(attrs, [:user_id, :follower_id, :is_notification_disabled])
     |> unique_constraint(:user_id_follower_id, name: :user_followers_user_id_follower_id_index)
+    # Two concurrent `follow` calls for the same pair both pass the changeset and the
+    # second insert hits the primary key, not the unique index above.
+    |> unique_constraint(:user_id_follower_id, name: :user_followers_pkey)
   end
 
   def follow(user_id, follower_id) when user_id != follower_id do

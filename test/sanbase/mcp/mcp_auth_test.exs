@@ -321,7 +321,10 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
     assert {:error,
             %Anubis.MCP.Error{
               reason: :send_failure,
-              data: %{original_reason: {:http_error, 401, _}}
+              data: %{
+                original_reason:
+                  {:authorization_required, %Anubis.Client.Authorization.Challenge{status: 401}}
+              }
             }} = Sanbase.MCP.Client.call_tool("check_authentication", %{})
   end
 
@@ -369,8 +372,6 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
   test "unauthenticated - invalid bearer token returns 401", _context do
     port = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, [:http, :port])
 
-    Process.flag(:trap_exit, true)
-
     {:ok, client} =
       Sanbase.MCP.Client.start_link(
         transport:
@@ -388,14 +389,16 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
         protocol_version: "2025-03-26"
       )
 
-    # The client should shut down because the 401 prevents initialization
-    assert_receive {:EXIT, ^client, :shutdown}, 5000
+    # The 401 prevents initialization. The client stays up (so the caller can
+    # run the OAuth flow from the challenge) and reports why it is not ready.
+    assert Process.alive?(client)
+
+    assert {:error, %Anubis.MCP.Error{data: %{original_reason: {:authorization_required, _}}}} =
+             Anubis.Client.await_ready(Sanbase.MCP.Client)
   end
 
   test "unauthenticated - invalid apikey returns 401", _context do
     port = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, [:http, :port])
-
-    Process.flag(:trap_exit, true)
 
     {:ok, client} =
       Sanbase.MCP.Client.start_link(
@@ -414,7 +417,11 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
         protocol_version: "2025-03-26"
       )
 
-    # The client should shut down because the 401 prevents initialization
-    assert_receive {:EXIT, ^client, :shutdown}, 5000
+    # The 401 prevents initialization. The client stays up (so the caller can
+    # run the OAuth flow from the challenge) and reports why it is not ready.
+    assert Process.alive?(client)
+
+    assert {:error, %Anubis.MCP.Error{data: %{original_reason: {:authorization_required, _}}}} =
+             Anubis.Client.await_ready(Sanbase.MCP.Client)
   end
 end

@@ -5,7 +5,8 @@ defmodule Sanbase.MCP.AuthPlug do
   Rejects unauthenticated requests with 401 before they reach the MCP server.
 
   The MCP handshake and surface introspection (`initialize`, `ping`, the
-  `notifications/initialized` notification and the `*/list` methods) are
+  `notifications/initialized` notification, the stateless-era
+  `server/discover` probe and the `*/list` methods) are
   allowed without credentials so MCP directory probes and anonymous clients
   can discover the available tools, prompts and resources. No data is
   reachable this way: `Sanbase.MCP.Server` rejects `tools/call` and
@@ -20,6 +21,9 @@ defmodule Sanbase.MCP.AuthPlug do
   @public_methods [
     "initialize",
     "notifications/initialized",
+    # Stateless-era (protocol 2026-07-28) replacement for the handshake:
+    # clients send it before anything else to learn what the server speaks.
+    "server/discover",
     "ping",
     "tools/list",
     "prompts/list",

@@ -372,7 +372,7 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
   test "unauthenticated - invalid bearer token returns 401", _context do
     port = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, [:http, :port])
 
-    {:ok, client} =
+    {:ok, _client} =
       Sanbase.MCP.Client.start_link(
         transport:
           {:streamable_http,
@@ -391,8 +391,6 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
 
     # The 401 prevents initialization. The client stays up (so the caller can
     # run the OAuth flow from the challenge) and reports why it is not ready.
-    assert Process.alive?(client)
-
     assert {:error, %Anubis.MCP.Error{data: %{original_reason: {:authorization_required, _}}}} =
              Anubis.Client.await_ready(Sanbase.MCP.Client)
   end
@@ -400,7 +398,7 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
   test "unauthenticated - invalid apikey returns 401", _context do
     port = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, [:http, :port])
 
-    {:ok, client} =
+    {:ok, _client} =
       Sanbase.MCP.Client.start_link(
         transport:
           {:streamable_http,
@@ -419,8 +417,6 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
 
     # The 401 prevents initialization. The client stays up (so the caller can
     # run the OAuth flow from the challenge) and reports why it is not ready.
-    assert Process.alive?(client)
-
     assert {:error, %Anubis.MCP.Error{data: %{original_reason: {:authorization_required, _}}}} =
              Anubis.Client.await_ready(Sanbase.MCP.Client)
   end

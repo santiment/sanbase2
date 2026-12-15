@@ -7,6 +7,7 @@ defmodule Sanbase.MCP.ProtocolErasTest do
   """
   use SanbaseWeb.ConnCase, async: false
 
+  import ExUnit.CaptureLog
   import Sanbase.Factory
 
   @moduletag capture_log: true
@@ -112,15 +113,24 @@ defmodule Sanbase.MCP.ProtocolErasTest do
       assert id == context.user.id
     end
 
-    test "a request on an unknown session gets 404 so the client re-initializes", context do
-      conn =
-        legacy_post(
-          %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"},
-          context.authorization,
-          "unknown-session-id"
-        )
+    test "a request on an unknown session gets 404 and is logged", context do
+      log =
+        capture_log(fn ->
+          conn =
+            legacy_post(
+              %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"},
+              context.authorization,
+              "unknown-session-id"
+            )
 
-      assert conn.status == 404
+          assert conn.status == 404
+        end)
+
+      assert log =~ "MCP request on unknown session"
+      assert log =~ "server=mcp "
+      assert log =~ "mcp_method=tools/list"
+      assert log =~ "session_id=unknown-session-id"
+      assert log =~ "user_id=#{context.user.id}"
     end
   end
 

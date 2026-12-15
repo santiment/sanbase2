@@ -370,8 +370,13 @@ defmodule Sanbase.Comments.Notification do
   defp recent_votes_query() do
     yesterday = Timex.shift(Timex.now(), days: -1)
 
+    # Votes can also be for alerts, dashboards and queries, which are not part of
+    # the notification. Keep the conditions in sync with separate_into_entities/1
     from(v in Sanbase.Vote,
       where: v.inserted_at > ^yesterday,
+      where:
+        not is_nil(v.post_id) or not is_nil(v.watchlist_id) or
+          not is_nil(v.chart_configuration_id),
       preload: [:post, :watchlist, :chart_configuration, :user],
       order_by: [asc: :inserted_at]
     )

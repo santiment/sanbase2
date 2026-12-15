@@ -35,6 +35,18 @@ defmodule Sanbase.Billing.CreditPaymentsSyncTest do
       assert Store.invoices(Date.add(@today, -1), @today) == []
     end
 
+    test "the email of a deleted account is not imported again" do
+      Repo.insert!(%Sanbase.Accounts.Deletion.UserDeletion{
+        user_id: 1,
+        status: "completed",
+        stripe_customer_ids: ["cus_test"]
+      })
+
+      {:ok, _} = sync([invoice(customer_email: "deleted@example.com")], [adjustment()])
+
+      assert [%{customer_email: nil, credit_applied: 6_000}] = Repo.all(CreditInvoice)
+    end
+
     test "running it twice writes one row, not two" do
       {:ok, _} = sync([invoice()], [adjustment()])
       {:ok, _} = sync([invoice()], [adjustment()])

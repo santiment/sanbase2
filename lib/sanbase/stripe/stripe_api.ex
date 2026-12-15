@@ -170,6 +170,75 @@ defmodule Sanbase.StripeApi do
     end
   end
 
+  @customers_url "https://api.stripe.com/v1/customers"
+
+  @doc ~s"""
+  Permanently delete a customer. Stripe cancels their subscriptions immediately and
+  removes their cards. The invoices and payments stay in Stripe.
+
+  Deleting an already deleted customer is a success. A customer Stripe has never seen
+  is an error: it means the request went to the wrong Stripe account.
+
+  Made with Req because stripity_stripe drops the `deleted` flag of a customer.
+  """
+  @spec delete_customer_by_id(String.t()) :: :ok | {:error, String.t()}
+  def delete_customer_by_id(stripe_customer_id) when is_binary(stripe_customer_id) do
+    url = @customers_url <> "/" <> stripe_customer_id
+
+    case customer_request(method: :delete, url: url) do
+      {:ok, %{"deleted" => true}} ->
+        :ok
+
+      {:ok, _} ->
+        {:error, "Stripe did not confirm that #{stripe_customer_id} is deleted"}
+
+      {:error, {404, _} = not_found} ->
+        case customer_request(method: :get, url: url) do
+          {:ok, %{"deleted" => true}} -> :ok
+          _ -> {:error, customer_error(not_found)}
+        end
+
+      {:error, error} ->
+        {:error, customer_error(error)}
+    end
+  end
+
+  @doc "The ids of the not deleted customers that have exactly this email."
+  @spec customer_ids_by_email(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def customer_ids_by_email(email) when is_binary(email) do
+    case customer_request(method: :get, url: @customers_url, params: [email: email, limit: 100]) do
+      {:ok, %{"data" => customers}} -> {:ok, Enum.map(customers, & &1["id"])}
+      {:ok, _} -> {:error, "Unexpected response from Stripe"}
+      {:error, error} -> {:error, customer_error(error)}
+    end
+  end
+
+  defp customer_request(opts) do
+    opts =
+      opts ++
+        [
+          auth: {:bearer, Sanbase.StripeConfig.api_key()},
+          headers: [{"stripe-version", "2022-11-15"}],
+          receive_timeout: 30_000,
+          retry: false
+        ] ++ req_options()
+
+    case Req.request(opts) do
+      {:ok, %Req.Response{status: 200, body: %{} = body}} -> {:ok, body}
+      {:ok, %Req.Response{status: status, body: body}} -> {:error, {status, body}}
+      {:error, exception} -> {:error, exception}
+    end
+  end
+
+  # Not the whole message: Stripe can repeat the request parameters in it.
+  defp customer_error({status, %{"error" => %{} = error}}),
+    do: "Stripe responded with HTTP #{status} #{error["code"] || error["type"]}"
+
+  defp customer_error({status, _body}), do: "Stripe responded with HTTP #{status}"
+
+  defp customer_error(exception),
+    do: "Could not reach Stripe: #{Exception.message(exception)}"
+
   def retrieve_payment_method(payment_method_id) do
     Stripe.PaymentMethod.retrieve(payment_method_id)
   end

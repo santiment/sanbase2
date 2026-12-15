@@ -21,6 +21,7 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
 
   import Ecto.Query
 
+  alias Sanbase.Accounts.Deletion
   alias Sanbase.Accounts.User
   alias Sanbase.Billing.CreditPayments
   alias Sanbase.Billing.InvoiceMirror.{Invoice, InvoiceLine, SyncRun}
@@ -308,6 +309,7 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
 
   defp write_invoices(invoices) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
+    invoices = erase_deleted_customers(invoices)
     users = user_ids(Enum.map(invoices, &elem(&1, 0)))
     plans = plan_ids(Enum.flat_map(invoices, &elem(&1, 1)))
 
@@ -320,6 +322,21 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
         invoices_upserted: acc.invoices_upserted + invoice_count,
         lines_upserted: acc.lines_upserted + line_count
       }
+    end)
+  end
+
+  # Stripe keeps the email on the invoices of a deleted customer. Importing it again
+  # would bring back what the deletion of the account erased.
+  defp erase_deleted_customers(invoices) do
+    erased =
+      invoices
+      |> Enum.map(fn {invoice, _lines} -> Map.get(invoice, :customer) end)
+      |> Deletion.erased_stripe_customer_ids()
+
+    Enum.map(invoices, fn {invoice, lines} ->
+      if Map.get(invoice, :customer) in erased,
+        do: {Map.put(invoice, :customer_email, nil), lines},
+        else: {invoice, lines}
     end)
   end
 

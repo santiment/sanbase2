@@ -94,7 +94,72 @@ defmodule Sanbase.FileStore do
     [cache_control: "max-age=#{@cache_max_age}"]
   end
 
+  @doc ~s"""
+  Delete every version of a stored file.
+
+  Unlike `delete/1`, which ignores the response of S3, this reports a failure.
+  """
+  @spec delete_all_versions(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def delete_all_versions(file_name, scope) do
+    case __storage() do
+      Waffle.Storage.S3 ->
+        @versions
+        |> Enum.map(&Waffle.Storage.S3.s3_key(__MODULE__, &1, {%{file_name: file_name}, scope}))
+        |> delete_s3_keys()
+
+      _ ->
+        delete({file_name, scope})
+    end
+  end
+
+  @doc ~s"""
+  The S3 keys of every version of the file with this URL, or an empty list when the URL
+  is not of a file in our bucket.
+
+  For files we know only the URL of. `filename/2` puts the version in front of the name.
+  """
+  @spec s3_keys_from_url(String.t()) :: [String.t()]
+  def s3_keys_from_url(url) do
+    with bucket when is_binary(bucket) <- s3_bucket(),
+         %URI{host: host, path: "/" <> path} when path != "" <- URI.parse(url),
+         true <- host == bucket <> ".s3.amazonaws.com" do
+      key = URI.decode(path)
+      {dir, name} = {Path.dirname(key), Path.basename(key)}
+
+      for version <- @versions do
+        name = if version == :original, do: name, else: "#{version}_#{name}"
+        if dir == ".", do: name, else: Path.join(dir, name)
+      end
+    else
+      _ -> []
+    end
+  end
+
+  @doc "Delete S3 objects. A key that does not exist is a success, as S3 reports it."
+  @spec delete_s3_keys([String.t()]) :: :ok | {:error, String.t()}
+  def delete_s3_keys(keys) do
+    Enum.reduce_while(keys, :ok, fn key, :ok ->
+      case s3_bucket() |> ExAws.S3.delete_object(key) |> ExAws.request() do
+        {:ok, _} ->
+          {:cont, :ok}
+
+        {:error, {:http_error, status, _}} ->
+          {:halt, {:error, "S3 responded with HTTP #{status}"}}
+
+        {:error, _} ->
+          {:halt, {:error, "Could not reach S3"}}
+      end
+    end)
+  end
+
   # Helper functions
+
+  defp s3_bucket() do
+    case Application.get_env(:waffle, :bucket) do
+      {:system, env_var} -> System.get_env(env_var)
+      bucket -> bucket
+    end
+  end
 
   defp allowed_extension?(file) do
     extension = file.file_name |> Path.extname() |> String.downcase()

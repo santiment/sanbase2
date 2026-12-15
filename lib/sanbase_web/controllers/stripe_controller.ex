@@ -3,12 +3,21 @@ defmodule SanbaseWeb.StripeController do
 
   require Logger
 
+  alias Sanbase.Accounts.Deletion
   alias Sanbase.Billing.StripeEvent
 
   def webhook(conn, _params) do
     stripe_event = conn.assigns[:stripe_event]
     Logger.info("Stripe event received: type=#{stripe_event["type"]} id=#{stripe_event["id"]}")
 
+    # Deleting a customer makes Stripe send events about them. Once the account is
+    # deleted there is nothing to process, and storing one would bring its data back.
+    if Deletion.erased_stripe_event?(stripe_event),
+      do: success_response(conn),
+      else: process_event(conn, stripe_event)
+  end
+
+  defp process_event(conn, stripe_event) do
     case StripeEvent.by_id(stripe_event["id"]) do
       nil ->
         case StripeEvent.create(stripe_event) do

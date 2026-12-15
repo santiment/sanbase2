@@ -177,7 +177,7 @@ defmodule Sanbase.Mixfile do
       {:websockex, "~> 0.5.1"},
       {:mox, "~> 1.2", only: :test},
       {:ex_audit, "~> 0.10.0"},
-      {:anubis_mcp, "~> 1.0"},
+      {:anubis_mcp, "~> 2.2"},
       {:langfuse_sdk, github: "workera-ai/langfuse_sdk"}
     ]
   end

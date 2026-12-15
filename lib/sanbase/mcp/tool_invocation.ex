@@ -30,6 +30,9 @@ defmodule Sanbase.MCP.ToolInvocation do
     field(:user_agent, :string)
     field(:client, :string)
     field(:session_id, :string)
+    # MCP protocol version the call was made in, e.g. "2025-06-18" for the
+    # session-based era or "2026-07-28" for the stateless one.
+    field(:protocol_version, :string)
     field(:kind, :string, default: "tool")
     field(:server, :string, default: "mcp")
     field(:product_code, :string)
@@ -52,6 +55,7 @@ defmodule Sanbase.MCP.ToolInvocation do
     :user_agent,
     :client,
     :session_id,
+    :protocol_version,
     :kind,
     :server,
     :product_code,

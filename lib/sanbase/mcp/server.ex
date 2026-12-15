@@ -208,6 +208,7 @@ defmodule Sanbase.MCP.Server do
       user_agent: ctx.user_agent,
       client: ctx.client,
       session_id: ctx.session_id,
+      protocol_version: ctx.mcp_protocol_version,
       kind: kind
     }
     |> Sanbase.MCP.Privacy.mask_attrs(

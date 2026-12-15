@@ -141,6 +141,13 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
     ],
     # Freezes each business client's numbers and the month's churn and renewal on the
     # 1st, after the invoice sync above has picked up the renewals of the last day.
+    # The Activity Matrix of yesterday, and a recompute of the 2 days before it.
+    # 13:00 UTC: by then the daily metrics and the 5-minute metrics of the
+    # previous day are mostly final.
+    activity_matrix: [
+      schedule: "0 13 * * *",
+      task: {Sanbase.ActivityMatrix, :run_daily, []}
+    ],
     business_clients_monthly_snapshot: [
       schedule: "30 03 1 * *",
       task: {Sanbase.Billing.BusinessClients.Snapshots, :run, []}

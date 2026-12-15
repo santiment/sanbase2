@@ -357,6 +357,30 @@ ALTER SEQUENCE public.active_widgets_id_seq OWNED BY public.active_widgets.id;
 
 
 --
+-- Name: activity_matrix_assets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.activity_matrix_assets (
+    date date NOT NULL,
+    slug character varying(255) NOT NULL,
+    market_cap_rank integer,
+    market_cap_usd double precision,
+    price_change_1d double precision,
+    price_change_7d double precision,
+    price_change_30d double precision,
+    price_change_90d double precision,
+    daily_price_changes double precision[],
+    metrics_available integer NOT NULL,
+    overall_rank double precision,
+    ranks jsonb NOT NULL,
+    "values" jsonb NOT NULL,
+    levels jsonb NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
 -- Name: ai_context; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7313,6 +7337,14 @@ ALTER TABLE ONLY public.active_widgets
 
 
 --
+-- Name: activity_matrix_assets activity_matrix_assets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.activity_matrix_assets
+    ADD CONSTRAINT activity_matrix_assets_pkey PRIMARY KEY (date, slug);
+
+
+--
 -- Name: ai_context ai_context_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12823,3 +12855,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261124153353);
 INSERT INTO public."schema_migrations" (version) VALUES (20261204095923);
 INSERT INTO public."schema_migrations" (version) VALUES (20261214091719);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215090022);
+INSERT INTO public."schema_migrations" (version) VALUES (20261215120846);

@@ -372,52 +372,70 @@ defmodule SanbaseWeb.Graphql.MCPAuthTest do
   test "unauthenticated - invalid bearer token returns 401", _context do
     port = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, [:http, :port])
 
-    {:ok, _client} =
-      Sanbase.MCP.Client.start_link(
-        transport:
-          {:streamable_http,
-           [
-             base_url: "http://localhost:#{port}",
-             headers: %{
-               "authorization" => "Bearer invalid_token_value",
-               "content-type" => "application/json",
-               "host" => "localhost:#{port}"
-             }
-           ]},
-        client_info: %{"name" => "SanbaseTestMCPClient", "version" => "1.0.0"},
-        capabilities: %{"tools" => %{}},
-        protocol_version: "2025-03-26"
-      )
+    start_mcp_client!(
+      transport:
+        {:streamable_http,
+         [
+           base_url: "http://localhost:#{port}",
+           headers: %{
+             "authorization" => "Bearer invalid_token_value",
+             "content-type" => "application/json",
+             "host" => "localhost:#{port}"
+           }
+         ]},
+      client_info: %{"name" => "SanbaseTestMCPClient", "version" => "1.0.0"},
+      capabilities: %{"tools" => %{}},
+      protocol_version: "2025-03-26"
+    )
 
     # The 401 prevents initialization. The client stays up (so the caller can
     # run the OAuth flow from the challenge) and reports why it is not ready.
-    assert {:error, %Anubis.MCP.Error{data: %{original_reason: {:authorization_required, _}}}} =
-             Anubis.Client.await_ready(Sanbase.MCP.Client)
+    assert {:error,
+            %Anubis.MCP.Error{
+              data: %{
+                original_reason:
+                  {:authorization_required, %Anubis.Client.Authorization.Challenge{status: 401}}
+              }
+            }} = Anubis.Client.await_ready(Sanbase.MCP.Client)
   end
 
   test "unauthenticated - invalid apikey returns 401", _context do
     port = Sanbase.Utils.Config.module_get(SanbaseWeb.Endpoint, [:http, :port])
 
-    {:ok, _client} =
-      Sanbase.MCP.Client.start_link(
-        transport:
-          {:streamable_http,
-           [
-             base_url: "http://localhost:#{port}",
-             headers: %{
-               "authorization" => "Apikey invalid_apikey_value",
-               "content-type" => "application/json",
-               "host" => "localhost:#{port}"
-             }
-           ]},
-        client_info: %{"name" => "SanbaseTestMCPClient", "version" => "1.0.0"},
-        capabilities: %{"tools" => %{}},
-        protocol_version: "2025-03-26"
-      )
+    start_mcp_client!(
+      transport:
+        {:streamable_http,
+         [
+           base_url: "http://localhost:#{port}",
+           headers: %{
+             "authorization" => "Apikey invalid_apikey_value",
+             "content-type" => "application/json",
+             "host" => "localhost:#{port}"
+           }
+         ]},
+      client_info: %{"name" => "SanbaseTestMCPClient", "version" => "1.0.0"},
+      capabilities: %{"tools" => %{}},
+      protocol_version: "2025-03-26"
+    )
 
     # The 401 prevents initialization. The client stays up (so the caller can
     # run the OAuth flow from the challenge) and reports why it is not ready.
-    assert {:error, %Anubis.MCP.Error{data: %{original_reason: {:authorization_required, _}}}} =
-             Anubis.Client.await_ready(Sanbase.MCP.Client)
+    assert {:error,
+            %Anubis.MCP.Error{
+              data: %{
+                original_reason:
+                  {:authorization_required, %Anubis.Client.Authorization.Challenge{status: 401}}
+              }
+            }} = Anubis.Client.await_ready(Sanbase.MCP.Client)
+  end
+
+  # Supervised by the test, so the client is stopped (and its name freed)
+  # before the next test starts.
+  defp start_mcp_client!(opts) do
+    start_supervised!(%{
+      id: Sanbase.MCP.Client,
+      start: {Sanbase.MCP.Client, :start_link, [opts]},
+      type: :supervisor
+    })
   end
 end

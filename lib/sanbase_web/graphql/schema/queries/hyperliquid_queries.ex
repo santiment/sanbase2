@@ -1,8 +1,7 @@
 defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
   use Absinthe.Schema.Notation
 
-  import SanbaseWeb.Graphql.Cache, only: [cache_resolve: 2]
-
+  alias SanbaseWeb.Graphql.Complexity
   alias SanbaseWeb.Graphql.Middlewares.UserAuth
   alias SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver
 
@@ -33,10 +32,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:datetime, non_null(:datetime))
 
-      cache_resolve(&HyperliquidLiquidationsResolver.liquidation_heatmap/3,
-        ttl: 300,
-        max_ttl_offset: 60
-      )
+      resolve(&HyperliquidLiquidationsResolver.liquidation_heatmap/3)
     end
 
     @desc ~s"""
@@ -49,10 +45,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:datetime, non_null(:datetime))
 
-      cache_resolve(&HyperliquidLiquidationsResolver.liquidation_heatmap/3,
-        ttl: 300,
-        max_ttl_offset: 60
-      )
+      resolve(&HyperliquidLiquidationsResolver.liquidation_heatmap/3)
     end
 
     @desc ~s"""
@@ -68,10 +61,8 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:to, non_null(:datetime))
       arg(:interval, :interval, default_value: "5m")
 
-      cache_resolve(&HyperliquidLiquidationsResolver.liquidations_timeseries/3,
-        ttl: 60,
-        max_ttl_offset: 30
-      )
+      complexity(&Complexity.from_to_interval/3)
+      resolve(&HyperliquidLiquidationsResolver.liquidations_timeseries/3)
     end
 
     @desc ~s"""
@@ -86,7 +77,8 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:to, non_null(:datetime))
       arg(:limit, :integer, default_value: 10_000)
 
-      cache_resolve(&HyperliquidLiquidationsResolver.liquidations/3, ttl: 60, max_ttl_offset: 30)
+      complexity(&HyperliquidLiquidationsResolver.liquidations_complexity/3)
+      resolve(&HyperliquidLiquidationsResolver.liquidations/3)
     end
   end
 end

@@ -4,8 +4,20 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
 
   alias Sanbase.Hyperliquid.Liquidations
 
+  # These resolvers are not wrapped in `cache_resolve`: its keys round datetime
+  # arguments into TTL-sized windows, so requests whose `from`/`to`/`datetime`
+  # differ by a few seconds would share a result. The keys here keep the exact
+  # datetimes (to the microsecond).
+  @heatmap_cache_ttl 300
+  @liquidations_cache_ttl 60
+
+  # A fixed-length interval: digits followed by a unit (5m, 1h, 1d...).
+  @interval_regex ~r/^\d+[smhdw]$/
+
   def liquidation_heatmap(_root, %{coin: coin, datetime: datetime}, _resolution) do
-    Liquidations.liquidation_heatmap(coin, datetime)
+    cached({:heatmap, coin, exact(datetime)}, @heatmap_cache_ttl, fn ->
+      Liquidations.liquidation_heatmap(coin, datetime)
+    end)
     |> maybe_handle_graphql_error(fn error ->
       handle_graphql_error("Hyperliquid Liquidation Heatmap", coin, error,
         description: "Hyperliquid coin"
@@ -18,7 +30,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
 
     with :ok <- validate_from_to(from, to),
          :ok <- validate_interval(interval) do
-      Liquidations.liquidations_timeseries(coin, from, to, interval)
+      key = {:timeseries, coin, exact(from), exact(to), interval}
+
+      cached(key, @liquidations_cache_ttl, fn ->
+        Liquidations.liquidations_timeseries(coin, from, to, interval)
+      end)
     end
     |> maybe_handle_graphql_error(fn error ->
       handle_graphql_error("Hyperliquid Liquidations Timeseries", coin, error,
@@ -32,7 +48,11 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
 
     with :ok <- validate_from_to(from, to),
          :ok <- validate_limit(limit) do
-      Liquidations.liquidations(coin, from, to, limit: limit)
+      key = {:liquidations, coin, exact(from), exact(to), limit}
+
+      cached(key, @liquidations_cache_ttl, fn ->
+        Liquidations.liquidations(coin, from, to, limit: limit)
+      end)
     end
     |> maybe_handle_graphql_error(fn error ->
       handle_graphql_error("Hyperliquid Liquidations", coin, error,
@@ -40,6 +60,29 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
       )
     end)
   end
+
+  @doc ~s"""
+  Complexity of `getHyperliquidLiquidations`: it grows with `limit`, the number of
+  liquidations the query can return. Internal services (basic auth) are not limited.
+  """
+  def liquidations_complexity(args, child_complexity, %Absinthe.Complexity{context: context}) do
+    case context do
+      %{auth: %{auth_method: :basic}} ->
+        0
+
+      _ ->
+        limit = Map.get(args, :limit, 10_000)
+        div(max(limit, 1) * max(child_complexity, 1), 100)
+    end
+  end
+
+  # Private functions
+
+  defp cached(key, ttl, fun) do
+    Sanbase.Cache.get_or_store({{__MODULE__, key}, ttl}, fun)
+  end
+
+  defp exact(%DateTime{} = datetime), do: DateTime.to_unix(datetime, :microsecond)
 
   defp validate_from_to(from, to) do
     if DateTime.compare(from, to) == :lt,
@@ -50,7 +93,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
   # Only fixed-length intervals (5m, 1h, 1d...) are supported. Requiring at least
   # a minute keeps the number of buckets reasonable.
   defp validate_interval(interval) do
-    if Sanbase.Utils.DateTime.valid_interval?(interval) and
+    if is_binary(interval) and Regex.match?(@interval_regex, interval) and
          Sanbase.Utils.DateTime.str_to_sec(interval) >= 60,
        do: :ok,
        else:

@@ -104,6 +104,18 @@ defmodule Sanbase.Hyperliquid.Liquidations do
 
   # Private functions
 
+  # `dt` is stored in whole seconds, so for a whole-second `dt`:
+  #   dt >= from  <=>  dt >= ceil(from)    and    dt < to  <=>  dt < ceil(to)
+  # Rounding both bounds up keeps a [from, to) range with fractional seconds exact.
+  defp ceil_unix_seconds(%DateTime{} = datetime) do
+    seconds = DateTime.to_unix(datetime)
+
+    case datetime.microsecond do
+      {0, _precision} -> seconds
+      _ -> seconds + 1
+    end
+  end
+
   defp liquidation_heatmap_query(coin, datetime) do
     # A coin lives on a single shard (the exporter routes by cityHash64(coin)), so FINAL collapses re-sent buckets.
     # The scalar subquery is evaluated once on the initiator.
@@ -149,8 +161,8 @@ defmodule Sanbase.Hyperliquid.Liquidations do
 
     params = %{
       coin: coin,
-      from: DateTime.to_unix(from),
-      to: DateTime.to_unix(to),
+      from: ceil_unix_seconds(from),
+      to: ceil_unix_seconds(to),
       interval: Sanbase.Utils.DateTime.str_to_sec(interval)
     }
 
@@ -181,8 +193,8 @@ defmodule Sanbase.Hyperliquid.Liquidations do
 
     params = %{
       coin: coin,
-      from: DateTime.to_unix(from),
-      to: DateTime.to_unix(to),
+      from: ceil_unix_seconds(from),
+      to: ceil_unix_seconds(to),
       limit: limit
     }
 

@@ -59,6 +59,9 @@ defmodule Sanbase.MCP.ProtocolErasTest do
       assert %{"result" => %{"isError" => false} = result} = Jason.decode!(conn.resp_body)
       assert %{"id" => id, "auth_method" => "apikey"} = decode_tool_text(result)
       assert id == context.user.id
+
+      assert [%{protocol_version: @stateless_version, session_id: nil}] =
+               invocations(context.user)
     end
   end
 
@@ -111,6 +114,9 @@ defmodule Sanbase.MCP.ProtocolErasTest do
       assert %{"result" => %{"isError" => false} = result} = Jason.decode!(conn.resp_body)
       assert %{"id" => id, "auth_method" => "apikey"} = decode_tool_text(result)
       assert id == context.user.id
+
+      assert [%{protocol_version: @legacy_version, session_id: ^session_id}] =
+               invocations(context.user)
     end
 
     test "a request on an unknown session gets 404 and is logged", context do
@@ -170,6 +176,11 @@ defmodule Sanbase.MCP.ProtocolErasTest do
 
   defp maybe_put_header(conn, _name, nil), do: conn
   defp maybe_put_header(conn, name, value), do: put_req_header(conn, name, value)
+
+  defp invocations(user) do
+    Sanbase.MCP.ToolInvocation.list_invocations([])
+    |> Enum.filter(&(&1.user_id == user.id))
+  end
 
   defp decode_tool_text(%{"content" => [%{"text" => text} | _]}), do: Jason.decode!(text)
 end

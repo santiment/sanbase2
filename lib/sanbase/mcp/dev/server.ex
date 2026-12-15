@@ -174,6 +174,7 @@ defmodule Sanbase.MCP.Dev.Server do
         user_agent: ctx.user_agent,
         client: ctx.client,
         session_id: ctx.session_id,
+        protocol_version: ctx.mcp_protocol_version,
         kind: "tool",
         server: "mcp_dev"
       }

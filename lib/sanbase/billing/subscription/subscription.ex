@@ -551,6 +551,7 @@ defmodule Sanbase.Billing.Subscription do
 
     # don't allow upgrade/downgrade for incomplete and canceled subscriptions
     with :ok <- check_can_upgrade_downgrade(db_subscription),
+         :ok <- check_not_active_promo(db_subscription),
          :ok <- check_same_product(db_subscription, plan),
          :ok <- check_trial_allowed_on_plan(db_subscription, plan),
          {:ok, stripe_subscription} <-
@@ -573,6 +574,22 @@ defmodule Sanbase.Billing.Subscription do
   end
 
   defp check_can_upgrade_downgrade(%__MODULE__{}), do: :ok
+
+  # A promo subscription granted as active is free because of a 100% coupon, which Stripe
+  # keeps when the plan or the cancellation date changes. Any of these changes would give
+  # the user a higher plan or a longer period for free.
+  @doc false
+  def check_not_active_promo(%__MODULE__{} = subscription) do
+    if __MODULE__.PromoTrial.active_grant?(subscription) do
+      {:error,
+       %__MODULE__.Error{
+         message:
+           "This is a free promotional subscription. It ends automatically and cannot be changed."
+       }}
+    else
+      :ok
+    end
+  end
 
   # Trial eligibility is "the user has no subscription for this product", answered from
   # the plan each subscription is on *now*. Moving a subscription to another product's
@@ -634,7 +651,8 @@ defmodule Sanbase.Billing.Subscription do
   """
   def cancel_subscription_at_period_end(%__MODULE__{stripe_id: stripe_id} = db_subscription)
       when is_binary(stripe_id) do
-    with {:ok, stripe_subscription} <- StripeApi.cancel_subscription_at_period_end(stripe_id),
+    with :ok <- check_not_active_promo(db_subscription),
+         {:ok, stripe_subscription} <- StripeApi.cancel_subscription_at_period_end(stripe_id),
          {:ok, _canceled_sub} <-
            sync_subscription_with_stripe(stripe_subscription, db_subscription),
          db_subscription <- default_preload(db_subscription, force: true) do
@@ -660,6 +678,7 @@ defmodule Sanbase.Billing.Subscription do
     dt_comparison = DateTime.compare(Timex.now(), db_sub.current_period_end)
 
     with {_, :lt} <- {:end_period_reached?, dt_comparison},
+         :ok <- check_not_active_promo(db_sub),
          {:ok, stripe_sub} <-
            StripeApi.update_subscription(db_sub.stripe_id, %{cancel_at_period_end: false}),
          {:ok, db_sub} <- sync_subscription_with_stripe(stripe_sub, db_sub),

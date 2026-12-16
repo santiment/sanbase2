@@ -249,7 +249,12 @@ defmodule Sanbase.MCP.Knowledge.GetUserAccountTool do
     from(pt in PromoTrial, where: pt.user_id == ^user_id, order_by: [desc: pt.inserted_at])
     |> Repo.all()
     |> Enum.map(fn pt ->
-      %{trial_days: pt.trial_days, plans: pt.plans, created_at: pt.inserted_at}
+      %{
+        trial_days: pt.trial_days,
+        plans: pt.plans,
+        grant_as_active: pt.grant_as_active,
+        created_at: pt.inserted_at
+      }
     end)
   end
 

@@ -243,7 +243,10 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
   defp status_class(:past_due), do: "badge-error"
   defp status_class(_), do: "badge-warning"
 
-  defp trialing_count(subscriptions), do: Enum.count(subscriptions, &(&1.status == :trialing))
+  defp running?(%{promo_trial: promo_trial, subscriptions: subscriptions}) do
+    status = PromoTrial.running_status(promo_trial)
+    Enum.any?(subscriptions, &(&1.status == status))
+  end
 
   @impl true
   def render(assigns) do
@@ -395,7 +398,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
                         {subscription.status}
                       </span>
                       <span class="font-medium">{plan_label(subscription)}</span>
-                      <span class="text-base-content/50">
+                      <span :if={subscription.trial_end} class="text-base-content/50">
                         trial end {format_datetime(subscription.trial_end)}
                       </span>
                       <span class="font-mono text-base-content/40">{subscription.stripe_id}</span>
@@ -417,12 +420,9 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Index do
                     type="button"
                     phx-click="edit_days"
                     phx-value-id={row.promo_trial.id}
-                    disabled={trialing_count(row.subscriptions) == 0}
+                    disabled={not running?(row)}
                     title={
-                      if(trialing_count(row.subscriptions) == 0,
-                        do: "No trialing subscriptions left to change",
-                        else: nil
-                      )
+                      if(running?(row), do: nil, else: "No running subscriptions left to change")
                     }
                     class="btn btn-xs btn-ghost border border-base-300"
                   >

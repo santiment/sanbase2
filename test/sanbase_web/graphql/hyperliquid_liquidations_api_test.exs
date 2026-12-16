@@ -1,14 +1,60 @@
 defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
   use SanbaseWeb.ConnCase, async: true
 
+  import Sanbase.Factory
+  import SanbaseWeb.Graphql.TestHelpers, only: [setup_apikey_auth: 2, setup_jwt_auth: 2]
+
+  alias Sanbase.Accounts.Apikey
   alias Sanbase.ClickhouseFake
 
   @from "2026-12-13T00:00:00Z"
   @to "2026-12-14T00:00:00Z"
 
   # A unique coin per test, so a result cached by one test is never read by another
-  setup %{conn: conn} do
-    %{conn: conn, coin: "COIN#{System.unique_integer([:positive])}"}
+  setup do
+    user = insert(:user)
+    {:ok, apikey} = Apikey.generate_apikey(user)
+
+    %{
+      conn: setup_apikey_auth(build_conn(), apikey),
+      user: user,
+      coin: "COIN#{System.unique_integer([:positive])}"
+    }
+  end
+
+  describe "access" do
+    test "only requests with an API key are allowed", %{conn: conn, user: user, coin: coin} do
+      heatmap_args = ~s|coin: "#{coin}", datetime: "#{@to}"|
+
+      queries = [
+        "{ getHyperliquidLiquidationHeatmap(#{heatmap_args}) { priceFrom } }",
+        "{ getHyperliquidLiquidationHeatmapWithPositions(#{heatmap_args}) { priceFrom } }",
+        timeseries_query(coin),
+        liquidations_query(coin)
+      ]
+
+      with_rows([], fn ->
+        for query <- queries do
+          # First with an API key, so the result is cached when the others ask for it
+          refute Map.has_key?(execute(conn, query), "errors")
+
+          for rejected_conn <- [build_conn(), setup_jwt_auth(build_conn(), user)] do
+            assert error(rejected_conn, query) =~ "only with an API key"
+          end
+        end
+      end)
+    end
+
+    test "the user must have accepted the privacy policy", %{coin: coin} do
+      user = insert(:user, privacy_policy_accepted: false)
+      {:ok, apikey} = Apikey.generate_apikey(user)
+      conn = setup_apikey_auth(build_conn(), apikey)
+
+      with_rows([], fn ->
+        assert error(conn, liquidations_query(coin)) =~ "Accept the privacy policy"
+        assert ClickhouseFake.calls() == []
+      end)
+    end
   end
 
   describe "liquidation heatmaps" do

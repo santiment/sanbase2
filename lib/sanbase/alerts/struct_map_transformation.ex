@@ -36,6 +36,9 @@ defmodule Sanbase.Alert.StructMapTransformation do
     end
   end
 
+  def load_in_struct_if_valid(_),
+    do: {:error, "The trigger settings must be a JSON object."}
+
   def load_in_struct(map) when is_map(map) do
     result =
       map

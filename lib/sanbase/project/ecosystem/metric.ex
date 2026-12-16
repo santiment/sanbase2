@@ -10,6 +10,22 @@ defmodule Sanbase.Ecosystem.Metric do
 
   alias Sanbase.Clickhouse.MetricAdapter.Registry
 
+  @doc ~s"""
+  Check that the metric is in the ClickHouse metric registry. The queries take the
+  internal metric name and the default aggregation from there.
+  """
+  @spec validate_metric(String.t()) :: :ok | {:error, String.t()}
+  def validate_metric(metric) do
+    if metric in Registry.metrics_mapset() do
+      :ok
+    else
+      # A known metric can still be missing here, if it is not computed in ClickHouse
+      with true <- Sanbase.Metric.has_metric?(metric) do
+        {:error, "The metric '#{metric}' is not supported, is deprecated or is mistyped."}
+      end
+    end
+  end
+
   def aggregated_timeseries_data(ecosystems, metric, from, to, opts) do
     aggregation =
       Keyword.get(opts, :aggregation, nil) || Map.get(Registry.aggregation_map(), metric)

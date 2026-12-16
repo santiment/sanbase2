@@ -238,6 +238,38 @@ defmodule SanbaseWeb.Graphql.EcosystemsApiTest do
     end)
   end
 
+  # dev_activity is a supported metric, but it is not in the ClickHouse metric registry
+  for metric <- ["ecosystem_dev_activityy", "dev_activity"] do
+    test "the unsupported metric #{metric} returns an error without running a query", context do
+      args = %{
+        metric: unquote(metric),
+        from: ~U[2024-04-08 00:00:00Z],
+        to: ~U[2024-04-11 00:00:00Z]
+      }
+
+      Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, fn _, _, _ ->
+        flunk("No query must be executed")
+      end)
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        timeseries =
+          get_ecosystems_timeseries_data(
+            context.conn,
+            ["ethereum"],
+            Map.put(args, :interval, "1d")
+          )
+
+        aggregated = get_ecosystems_aggregated_timeseries_data(context.conn, ["ethereum"], args)
+
+        for result <- [timeseries, aggregated] do
+          assert [%{"message" => message}] = result["errors"]
+
+          assert message =~
+                   "The metric '#{unquote(metric)}' is not supported, is deprecated or is mistyped."
+        end
+      end)
+    end
+  end
+
   defp get_ecosystems_projects(conn, ecosystems) do
     query = """
     {

@@ -79,8 +79,8 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
 
       do_not_cache? = Process.get(:do_not_cache_query) == true
 
-      # Do not cache when a resolver returned `:nocache` (its result may depend on the
-      # user), when it set the do_not_cache_query flag, or when the result came from the
+      # Do not cache when a resolver returned `:nocache` (its result may be incomplete),
+      # when it set the do_not_cache_query flag, or when the result came from the
       # cache - storing it again `touch`es it and restarts the TTL, so with enough
       # requests it could live forever.
       case do_not_cache? or error_queries != [] do
@@ -202,7 +202,8 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
   defp maybe_cache_result(queries, blueprint) do
     all_queries_cachable? = queries |> Enum.all?(&Enum.member?(@cached_queries, &1))
 
-    if all_queries_cachable? do
+    # No key means the request was deliberately left out of the cache
+    if all_queries_cachable? and Map.has_key?(blueprint.execution.context, :query_cache_key) do
       Cache.store(
         get_cache_key(blueprint),
         blueprint.result

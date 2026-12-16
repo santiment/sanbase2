@@ -26,15 +26,15 @@ defmodule SanbaseWeb.Graphql.PaywalledInsightsDocumentCacheTest do
     %{author: author, text: text}
   end
 
-  test "the paywall applies to the author in a cached feed", context do
+  test "the author's full text in a cached feed is not served to other users", context do
     query = most_recent_query("")
 
     assert [author_text] = most_recent_texts(context.author, query)
-    assert author_text != context.text
-    assert author_text =~ "alabala"
+    assert author_text == context.text
 
     assert [other_text] = most_recent_texts(insert(:user), query)
-    assert other_text == author_text
+    assert other_text != context.text
+    assert other_text =~ "alabala"
   end
 
   test "the author sees the full text when fetching only their own entities", context do

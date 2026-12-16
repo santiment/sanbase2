@@ -119,6 +119,7 @@ defmodule Sanbase.Project.List do
     opts = Keyword.put(opts, :preload?, false)
 
     erc20_projects_query(opts)
+    |> exclude_ordering()
     |> select([p], fragment("count(*)"))
     |> Repo.one()
   end
@@ -167,6 +168,7 @@ defmodule Sanbase.Project.List do
     opts = Keyword.put(opts, :preload?, false)
 
     currency_projects_query(opts)
+    |> exclude_ordering()
     |> select([p], fragment("count(*)"))
     |> Repo.one()
   end
@@ -224,6 +226,7 @@ defmodule Sanbase.Project.List do
     opts = Keyword.put(opts, :preload?, false)
 
     projects_query(opts)
+    |> exclude_ordering()
     |> select([p], fragment("count(*)"))
     |> Repo.one()
   end
@@ -667,6 +670,11 @@ defmodule Sanbase.Project.List do
     |> order_by_rank(opts)
     |> page(page: page, page_size: page_size)
   end
+
+  # The min_volume option adds an ordering by rank next to its filter. Postgres
+  # rejects ordering by a non-aggregated column in a query that selects only an
+  # aggregate, so the count queries must drop it.
+  defp exclude_ordering(query), do: exclude(query, :order_by)
 
   defp page(query, opts) do
     {limit, offset} = Sanbase.Utils.Transform.opts_to_limit_offset(opts)

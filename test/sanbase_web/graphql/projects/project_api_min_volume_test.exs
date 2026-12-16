@@ -153,6 +153,53 @@ defmodule SanbaseWeb.Graphql.ProjectApiMinVolumeTest do
     end
   end
 
+  describe "projects_count query" do
+    test "no min_volume specified counts all projects", context do
+      result = projects_count(context.conn, "")
+
+      assert result == %{
+               "projectsCount" => context.projects_count,
+               "erc20ProjectsCount" => context.erc20_projects_count,
+               "currencyProjectsCount" => context.currency_projects_count
+             }
+    end
+
+    test "min_volume specified counts only projects above that volume", context do
+      result = projects_count(context.conn, "(minVolume: 0)")
+
+      assert result == %{
+               "projectsCount" => context.projects_with_volume_count,
+               "erc20ProjectsCount" => context.erc20_projects_with_volume_count,
+               "currencyProjectsCount" => context.currency_projects_with_volume_count
+             }
+
+      result = projects_count(context.conn, "(minVolume: 2000)")
+
+      assert result == %{
+               "projectsCount" => 3,
+               "erc20ProjectsCount" => 1,
+               "currencyProjectsCount" => 2
+             }
+    end
+
+    defp projects_count(conn, args) do
+      query = """
+      {
+        projectsCount#{args}{
+          projectsCount
+          erc20ProjectsCount
+          currencyProjectsCount
+        }
+      }
+      """
+
+      conn
+      |> post("/graphql", query_skeleton(query, "projectsCount"))
+      |> json_response(200)
+      |> get_in(["data", "projectsCount"])
+    end
+  end
+
   describe "all_erc20_projects query" do
     test "no min_volume specified fetches all projects", context do
       query = """

@@ -119,9 +119,7 @@ defmodule Sanbase.Project.List do
     opts = Keyword.put(opts, :preload?, false)
 
     erc20_projects_query(opts)
-    |> exclude_ordering()
-    |> select([p], fragment("count(*)"))
-    |> Repo.one()
+    |> count_projects()
   end
 
   @doc ~s"""
@@ -168,9 +166,7 @@ defmodule Sanbase.Project.List do
     opts = Keyword.put(opts, :preload?, false)
 
     currency_projects_query(opts)
-    |> exclude_ordering()
-    |> select([p], fragment("count(*)"))
-    |> Repo.one()
+    |> count_projects()
   end
 
   @doc ~s"""
@@ -226,9 +222,7 @@ defmodule Sanbase.Project.List do
     opts = Keyword.put(opts, :preload?, false)
 
     projects_query(opts)
-    |> exclude_ordering()
-    |> select([p], fragment("count(*)"))
-    |> Repo.one()
+    |> count_projects()
   end
 
   def projects_data_for_queries(opts \\ []) do
@@ -671,10 +665,18 @@ defmodule Sanbase.Project.List do
     |> page(page: page, page_size: page_size)
   end
 
+  # The joins with the contract addresses return a row per address, so the distinct
+  # projects are counted.
+  #
   # The min_volume option adds an ordering by rank next to its filter. Postgres
   # rejects ordering by a non-aggregated column in a query that selects only an
-  # aggregate, so the count queries must drop it.
-  defp exclude_ordering(query), do: exclude(query, :order_by)
+  # aggregate, so the ordering is dropped.
+  defp count_projects(query) do
+    query
+    |> exclude(:order_by)
+    |> select([p], count(p.id, :distinct))
+    |> Repo.one()
+  end
 
   defp page(query, opts) do
     {limit, offset} = Sanbase.Utils.Transform.opts_to_limit_offset(opts)

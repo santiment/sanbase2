@@ -182,6 +182,42 @@ defmodule SanbaseWeb.Graphql.ProjectApiMinVolumeTest do
              }
     end
 
+    test "a project with more than one contract address is counted once", context do
+      two_addresses = fn infrastructure_id ->
+        insert(:random_project, %{
+          infrastructure_id: infrastructure_id,
+          contract_addresses: [build(:contract_address), build(:contract_address)]
+        })
+        |> update_latest_coinmarketcap_data(%{volume_usd: 9000, rank: 1})
+      end
+
+      two_addresses.(context.project1.infrastructure_id)
+      two_addresses.(context.project3.infrastructure_id)
+
+      assert projects_count(context.conn, "") == %{
+               "projectsCount" => context.projects_count + 2,
+               "erc20ProjectsCount" => context.erc20_projects_count + 1,
+               "currencyProjectsCount" => context.currency_projects_count + 1
+             }
+
+      assert projects_count(context.conn, "(minVolume: 9000)") == %{
+               "projectsCount" => 2,
+               "erc20ProjectsCount" => 1,
+               "currencyProjectsCount" => 1
+             }
+
+      # The lists return the projects once too
+      for query <- ["allProjects", "allErc20Projects", "allCurrencyProjects"] do
+        result =
+          context.conn
+          |> post("/graphql", query_skeleton("{ #{query}(minVolume: 9000){ slug } }", query))
+          |> json_response(200)
+
+        slugs = Enum.map(result["data"][query], & &1["slug"])
+        assert slugs == Enum.uniq(slugs), "#{query} returns a project more than once"
+      end
+    end
+
     defp projects_count(conn, args) do
       query = """
       {

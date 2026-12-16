@@ -23,7 +23,11 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
   end
 
   describe "access" do
-    test "only requests with an API key are allowed", %{conn: conn, user: user, coin: coin} do
+    test "only logged in users are allowed, with an API key or JWT", %{
+      conn: conn,
+      user: user,
+      coin: coin
+    } do
       heatmap_args = ~s|coin: "#{coin}", datetime: "#{@to}"|
 
       queries = [
@@ -35,12 +39,12 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
 
       with_rows([], fn ->
         for query <- queries do
-          # First with an API key, so the result is cached when the others ask for it
-          refute Map.has_key?(execute(conn, query), "errors")
-
-          for rejected_conn <- [build_conn(), setup_jwt_auth(build_conn(), user)] do
-            assert error(rejected_conn, query) =~ "only with an API key"
+          for allowed_conn <- [conn, setup_jwt_auth(build_conn(), user)] do
+            refute Map.has_key?(execute(allowed_conn, query), "errors")
           end
+
+          # The result is already cached, but still not given to anonymous users
+          assert error(build_conn(), query) =~ "unauthorized"
         end
       end)
     end

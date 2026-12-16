@@ -300,7 +300,11 @@ defmodule SanbaseWeb.Graphql.UserTypes do
     end
 
     field :dashboards, list_of(:dashboard) do
-      cache_resolve(&QueriesResolver.get_all_current_user_dashboards/3, ttl: 60)
+      # Includes the user's private dashboards
+      cache_resolve(&QueriesResolver.get_all_current_user_dashboards/3,
+        ttl: 60,
+        include_user_id_in_key: true
+      )
     end
 
     field :chats, list_of(:chat_summary) do

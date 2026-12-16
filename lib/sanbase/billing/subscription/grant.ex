@@ -85,6 +85,37 @@ defmodule Sanbase.Billing.Subscription.Grant do
   @spec all_packages() :: String.t()
   def all_packages, do: @all_packages
 
+  @doc ~s"""
+  A small term identifying the data a grant gives access to, for cache keys.
+
+  The metric list is left out to keep it cheap: it is always the expansion of the
+  packages against the snapshot version, so these identify it.
+  """
+  @spec cache_key(t() | nil) :: {list(String.t()), integer() | nil} | nil
+  def cache_key(nil), do: nil
+
+  def cache_key(%__MODULE__{} = grant),
+    do: {Enum.sort(grant.full_history_packages || []), grant.package_snapshot_version}
+
+  @doc ~s"""
+  The grant with only what `cache_key/1` identifies, for code whose result is cached
+  and shared by every customer with the same key.
+
+  Leaves out the sales note, who granted it and when, and the extra API calls - none
+  of them change data access, and the note can name the customer.
+  """
+  @spec shared(t() | nil) :: t() | nil
+  def shared(nil), do: nil
+
+  def shared(%__MODULE__{} = grant) do
+    %__MODULE__{
+      full_history_packages: grant.full_history_packages,
+      full_history_metrics: grant.full_history_metrics,
+      package_snapshot_version: grant.package_snapshot_version,
+      extra_api_calls_per_month: 0
+    }
+  end
+
   def changeset(%__MODULE__{} = grant, attrs) do
     grant
     |> cast(attrs, @fields)

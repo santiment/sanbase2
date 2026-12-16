@@ -144,8 +144,20 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
   describe "getHyperliquidLiquidations" do
     test "splits liquidations into longs and shorts", %{conn: conn, coin: coin} do
       rows = [
-        [unix(@from), "A", "0xlong", 100.0, 2.0, 200.0, -15.5, 99.5, "market", "0xhash1"],
-        [unix(@from) + 1, "B", "0xshort", 101.0, 1.0, 101.0, -5.0, 101.5, "backstop", "0xhash2"]
+        [unix(@from), 11, "A", "0xlong", 100.0, 2.0, 200.0, -15.5, 99.5, "market", "0xhash1"],
+        [
+          unix(@from) + 1,
+          12,
+          "B",
+          "0xshort",
+          101.0,
+          1.0,
+          101.0,
+          -5.0,
+          101.5,
+          "backstop",
+          "0xhash2"
+        ]
       ]
 
       with_rows(rows, fn ->
@@ -175,10 +187,12 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
                      "liquidationMethod" => "backstop",
                      "hash" => "0xhash2"
                    }
-                 ]
+                 ],
+                 "nextCursor" => nil
                }
 
-        assert [%{args: %{"limit" => 10_000}}] = ClickhouseFake.calls()
+        # One more than the default limit, to know if there is a next page
+        assert [%{args: %{"limit" => 1001}}] = ClickhouseFake.calls()
       end)
     end
 
@@ -197,14 +211,14 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
                    execute(conn, liquidations_variable_query(coin), variables)
         end
 
-        assert Enum.map(ClickhouseFake.calls(), & &1.args["limit"]) == [10_000, 5]
+        assert Enum.map(ClickhouseFake.calls(), & &1.args["limit"]) == [1001, 6]
       end)
     end
 
     test "rejects a limit out of bounds", %{conn: conn, coin: coin} do
       with_rows([], fn ->
-        assert error(conn, liquidations_query(coin, limit: 0)) =~ "between 1 and 50000"
-        assert error(conn, liquidations_query(coin, limit: 50_001)) =~ "between 1 and 50000"
+        assert error(conn, liquidations_query(coin, limit: 0)) =~ "between 1 and 1000"
+        assert error(conn, liquidations_query(coin, limit: 1001)) =~ "between 1 and 1000"
         assert error(conn, liquidations_query(coin, limit: -1)) =~ "must not be negative"
         assert ClickhouseFake.calls() == []
       end)
@@ -213,12 +227,80 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
     test "a larger limit costs more", %{conn: conn, coin: coin} do
       with_rows([], fn ->
         # Over the complexity budget, even though the limit itself is allowed
-        fields = Enum.map_join(1..20, "\n", &liquidations_field(coin, "q#{&1}", limit: 50_000))
+        fields = Enum.map_join(1..300, "\n", &liquidations_field(coin, "q#{&1}", limit: 1000))
         assert error(conn, "{ #{fields} }") =~ "too complex"
         assert ClickhouseFake.calls() == []
 
-        fields = Enum.map_join(1..20, "\n", &liquidations_field(coin, "q#{&1}", limit: 10))
+        fields = Enum.map_join(1..300, "\n", &liquidations_field(coin, "q#{&1}", limit: 10))
         refute Map.has_key?(execute(conn, "{ #{fields} }"), "errors")
+      end)
+    end
+
+    test "pages through liquidations that share the same second", %{conn: conn, coin: coin} do
+      ts = unix(@from)
+      # Above the max Int64, which a UInt64 key can be
+      big_key = 18_446_744_073_709_551_000
+
+      rows =
+        for {key, side} <- [{1, "A"}, {2, "B"}, {3, "A"}, {big_key, "B"}, {big_key + 1, "A"}] do
+          [ts, key, side, "0x#{key}", 1.0, 1.0, 1.0, 0.0, 1.0, "market", "0xhash"]
+        end
+
+      # Answers like the database: the rows after the cursor, up to the limit
+      handler = fn _sql, args, _opts ->
+        after_key = args["cursor_primary_key"] || 0
+        rows = rows |> Enum.filter(&(Enum.at(&1, 1) > after_key)) |> Enum.take(args["limit"])
+        {:ok, %{rows: rows}}
+      end
+
+      ClickhouseFake.with_stub(handler, fn ->
+        fetch = fn cursor ->
+          query = liquidations_query(coin, limit: 2, cursor: cursor)
+          page = data(conn, query, "getHyperliquidLiquidations")
+          {Enum.map(page["longs"], & &1["user"]), Enum.map(page["shorts"], & &1["user"]), page}
+        end
+
+        assert {["0x1"], ["0x2"], %{"nextCursor" => cursor1}} = fetch.(nil)
+        assert {["0x3"], [short], %{"nextCursor" => cursor2}} = fetch.(cursor1)
+        assert short == "0x#{big_key}"
+        assert {[long], [], %{"nextCursor" => nil}} = fetch.(cursor2)
+        assert long == "0x#{big_key + 1}"
+
+        assert [first, second, third] = ClickhouseFake.calls()
+        refute first.sql =~ "primaryKey >"
+        assert second.sql =~ "primaryKey >"
+        assert %{"cursor_dt" => ^ts, "cursor_primary_key" => 2} = second.args
+        assert %{"cursor_dt" => ^ts, "cursor_primary_key" => ^big_key} = third.args
+      end)
+    end
+
+    test "there is no next page when the last one is exactly full", %{conn: conn, coin: coin} do
+      row = [unix(@from), 1, "A", "0xlong", 1.0, 1.0, 1.0, 0.0, 1.0, "market", "0xhash"]
+
+      with_rows([row], fn ->
+        assert %{"longs" => [_], "nextCursor" => nil} =
+                 data(conn, liquidations_query(coin, limit: 1), "getHyperliquidLiquidations")
+      end)
+    end
+
+    test "rejects an invalid cursor", %{conn: conn, coin: coin} do
+      encode = &Base.url_encode64(&1, padding: false)
+
+      with_rows([], fn ->
+        for cursor <- [
+              "",
+              "not a cursor",
+              encode.("1"),
+              encode.("1:2:3"),
+              encode.("1:x"),
+              encode.("-1:2"),
+              encode.("1:18446744073709551616")
+            ] do
+          assert error(conn, liquidations_query(coin, cursor: cursor)) =~
+                   "The `cursor` is not valid"
+        end
+
+        assert ClickhouseFake.calls() == []
       end)
     end
 
@@ -318,6 +400,7 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
     #{name}: getHyperliquidLiquidations(#{args(coin, opts)}) {
       longs { #{fields} }
       shorts { #{fields} }
+      nextCursor
     }
     """
   end

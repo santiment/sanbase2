@@ -18,8 +18,14 @@ defmodule Sanbase.Hyperliquid.Liquidations do
   # Heatmaps are exported hourly, so this tolerates missed exports without a costly scan.
   @heatmap_lookback_hours 24
 
-  @default_liquidations_limit 10_000
-  @max_liquidations_limit 50_000
+  # Every page is held in memory and cached, so it has to stay small.
+  @max_liquidations_limit 1000
+
+  @max_uint32 4_294_967_295
+  @max_uint64 18_446_744_073_709_551_615
+
+  @typedoc "The position of the last liquidation of a page: `{unix datetime, primaryKey}`."
+  @type cursor :: {non_neg_integer(), non_neg_integer()}
 
   def heatmap_lookback_hours(), do: @heatmap_lookback_hours
   def max_liquidations_limit(), do: @max_liquidations_limit
@@ -66,19 +72,29 @@ defmodule Sanbase.Hyperliquid.Liquidations do
   end
 
   @doc ~s"""
-  Every liquidation of `coin` in [from, to), oldest first, split into
-  `%{longs: [...], shorts: [...]}`. At most `limit` liquidations are returned in total.
+  A page of the liquidations of `coin` in [from, to), oldest first, split into longs and shorts.
+
+  Options:
+    * `:limit` - the size of the page, longs and shorts together. #{@max_liquidations_limit} by default.
+    * `:cursor` - return the liquidations after this position, see `decode_cursor/1`.
+
+  `next_cursor` is the encoded position to continue from, or nil when this is the last page.
   """
   @spec liquidations(String.t(), DateTime.t(), DateTime.t(), Keyword.t()) ::
-          {:ok, %{longs: [map()], shorts: [map()]}} | {:error, String.t()}
+          {:ok, %{longs: [map()], shorts: [map()], next_cursor: String.t() | nil}}
+          | {:error, String.t()}
   def liquidations(coin, from, to, opts \\ []) when is_binary(coin) do
-    limit = Keyword.get(opts, :limit, @default_liquidations_limit)
-    query = liquidations_query(coin, from, to, limit)
+    limit = Keyword.get(opts, :limit, @max_liquidations_limit)
+    cursor = Keyword.get(opts, :cursor)
+
+    # The extra row only tells whether there is a next page
+    query = liquidations_query(coin, from, to, limit + 1, cursor)
 
     ClickhouseRepo.query_transform(
       query,
-      fn [ts, side, user, px, sz, usd_amount, closed_pnl, mark_px, method, hash] ->
+      fn [ts, primary_key, side, user, px, sz, usd_amount, closed_pnl, mark_px, method, hash] ->
         %{
+          cursor: {ts, primary_key},
           position: if(side == "A", do: :long, else: :short),
           datetime: DateTime.from_unix!(ts),
           user: user,
@@ -94,15 +110,37 @@ defmodule Sanbase.Hyperliquid.Liquidations do
     )
     |> case do
       {:ok, rows} ->
-        {longs, shorts} = Enum.split_with(rows, &(&1.position == :long))
-        {:ok, %{longs: longs, shorts: shorts}}
+        {page, rest} = Enum.split(rows, limit)
+        {longs, shorts} = Enum.split_with(page, &(&1.position == :long))
+        next_cursor = if rest != [], do: encode_cursor(List.last(page).cursor)
+
+        {:ok, %{longs: longs, shorts: shorts, next_cursor: next_cursor}}
 
       {:error, error} ->
         {:error, error}
     end
   end
 
+  @doc ~s"""
+  Decode a `next_cursor` returned by `liquidations/4`.
+  """
+  @spec decode_cursor(String.t()) :: {:ok, cursor()} | {:error, String.t()}
+  def decode_cursor(cursor) when is_binary(cursor) do
+    with {:ok, decoded} <- Base.url_decode64(cursor, padding: false),
+         [ts, primary_key] <- String.split(decoded, ":"),
+         {ts, ""} when ts in 0..@max_uint32 <- Integer.parse(ts),
+         {primary_key, ""} when primary_key in 0..@max_uint64 <- Integer.parse(primary_key) do
+      {:ok, {ts, primary_key}}
+    else
+      _ -> {:error, "The `cursor` is not valid. Use the `nextCursor` of the previous page."}
+    end
+  end
+
   # Private functions
+
+  defp encode_cursor({ts, primary_key}) do
+    Base.url_encode64("#{ts}:#{primary_key}", padding: false)
+  end
 
   # `dt` is stored in whole seconds, so for a whole-second `dt`:
   #   dt >= from  <=>  dt >= ceil(from)    and    dt < to  <=>  dt < ceil(to)
@@ -169,10 +207,13 @@ defmodule Sanbase.Hyperliquid.Liquidations do
     Query.new(sql, params)
   end
 
-  defp liquidations_query(coin, from, to, limit) do
+  defp liquidations_query(coin, from, to, limit, cursor) do
+    {cursor_filter, cursor_params} = cursor_filter(cursor)
+
     sql = """
     SELECT
       toUnixTimestamp(dt),
+      primaryKey,
       side,
       user,
       px,
@@ -187,6 +228,7 @@ defmodule Sanbase.Hyperliquid.Liquidations do
       coin = {{coin}}
       AND dt >= toDateTime({{from}})
       AND dt < toDateTime({{to}})
+      #{cursor_filter}
     ORDER BY dt, primaryKey
     LIMIT {{limit}}
     """
@@ -198,6 +240,19 @@ defmodule Sanbase.Hyperliquid.Liquidations do
       limit: limit
     }
 
-    Query.new(sql, params)
+    Query.new(sql, Map.merge(params, cursor_params))
+  end
+
+  # Many liquidations can share the same second, so the datetime alone does not identify a position.
+  # (dt, primaryKey) is unique for a coin and follows the sorting key of the table.
+  defp cursor_filter(nil), do: {"", %{}}
+
+  defp cursor_filter({ts, primary_key}) do
+    filter = """
+    AND dt >= toDateTime({{cursor_dt}})
+      AND (dt > toDateTime({{cursor_dt}}) OR primaryKey > {{cursor_primary_key:UInt64}})
+    """
+
+    {filter, %{cursor_dt: ts, cursor_primary_key: primary_key}}
   end
 end

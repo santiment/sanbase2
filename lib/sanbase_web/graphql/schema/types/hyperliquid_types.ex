@@ -122,8 +122,14 @@ defmodule SanbaseWeb.Graphql.HyperliquidTypes do
     field(:hash, :string)
   end
 
+  @desc ~s"""
+  A page of Hyperliquid liquidations.
+  """
   object :hyperliquid_liquidations do
     field(:longs, non_null(list_of(non_null(:hyperliquid_liquidation))))
     field(:shorts, non_null(list_of(non_null(:hyperliquid_liquidation))))
+
+    @desc "Pass it as `cursor` to get the next page. Null when there are no more liquidations."
+    field(:next_cursor, :string)
   end
 end

@@ -44,14 +44,15 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
   end
 
   def liquidations(_root, %{coin: coin, from: from, to: to} = args, _resolution) do
-    limit = Map.get(args, :limit, 10_000)
+    limit = Map.get(args, :limit, Liquidations.max_liquidations_limit())
 
     with :ok <- validate_from_to(from, to),
-         :ok <- validate_limit(limit) do
-      key = {:liquidations, coin, exact(from), exact(to), limit}
+         :ok <- validate_limit(limit),
+         {:ok, cursor} <- decode_cursor(args[:cursor]) do
+      key = {:liquidations, coin, exact(from), exact(to), limit, cursor}
 
       cached(key, @liquidations_cache_ttl, fn ->
-        Liquidations.liquidations(coin, from, to, limit: limit)
+        Liquidations.liquidations(coin, from, to, limit: limit, cursor: cursor)
       end)
     end
     |> maybe_handle_graphql_error(fn error ->
@@ -71,7 +72,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
         0
 
       _ ->
-        limit = Map.get(args, :limit, 10_000)
+        limit = Map.get(args, :limit, Liquidations.max_liquidations_limit())
         div(max(limit, 1) * max(child_complexity, 1), 100)
     end
   end
@@ -100,6 +101,9 @@ defmodule SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver do
          {:error,
           "The interval `#{interval}` is not valid. Use an interval of at least 1m, e.g. 5m, 1h, 1d."}
   end
+
+  defp decode_cursor(nil), do: {:ok, nil}
+  defp decode_cursor(cursor), do: Liquidations.decode_cursor(cursor)
 
   defp validate_limit(limit) do
     max = Liquidations.max_liquidations_limit()

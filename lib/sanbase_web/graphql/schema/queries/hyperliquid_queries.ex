@@ -66,8 +66,10 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
     end
 
     @desc ~s"""
-    Every liquidation of a Hyperliquid coin in [from, to), oldest first, split into liquidated longs and shorts.
-    At most `limit` liquidations (default 10000, at most 50000) are returned in total.
+    The liquidations of a Hyperliquid coin in [from, to), oldest first, split into liquidated longs and shorts.
+
+    The result is paginated: a page has at most `limit` liquidations (default and maximum 1000), longs and shorts
+    together. To get the next page, repeat the query with `cursor` set to the returned `nextCursor`, until it is null.
     """
     field :get_hyperliquid_liquidations, :hyperliquid_liquidations do
       meta(access: :free)
@@ -75,7 +77,8 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:from, non_null(:datetime))
       arg(:to, non_null(:datetime))
-      arg(:limit, non_null(:integer), default_value: 10_000)
+      arg(:limit, non_null(:integer), default_value: 1000)
+      arg(:cursor, :string)
 
       complexity(&HyperliquidLiquidationsResolver.liquidations_complexity/3)
       resolve(&HyperliquidLiquidationsResolver.liquidations/3)

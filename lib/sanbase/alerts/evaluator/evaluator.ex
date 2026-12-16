@@ -82,6 +82,11 @@ defmodule Sanbase.Alert.Evaluator do
           Trigger.evaluate(trigger)
 
         key ->
+          # TODO: The result is shared by every trigger with this key, but it is computed
+          # with the first one's `owner_user_id`. The key holds the owner only for
+          # watchlist targets (`Trigger.cache_key/1`), the one place it is read today.
+          # Evaluate with `owner_user_id: nil` when the key does not hold it, so code that
+          # starts reading it later cannot compute with one user's id for everyone.
           cache_key = {key, {last_triggered, cooldown}}
 
           Cache.get_or_store(:alerts_evaluator_cache, cache_key, fn ->

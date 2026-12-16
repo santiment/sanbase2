@@ -323,6 +323,77 @@ defmodule SanbaseWeb.Graphql.ApiCallDataApiTest do
     assert %{query: "getMetric|mvrv_usd", version: "2.0"} in api_calls
   end
 
+  test "queries inside top-level fragments are exported", context do
+    %{conn: conn, apikey: apikey} = context
+
+    spread_query = """
+    query { ...rootFields }
+
+    fragment rootFields on RootQueryType {
+      allProjects { slug }
+      myProjects: allErc20Projects { slug }
+      ...nestedFields
+    }
+
+    fragment nestedFields on RootQueryType {
+      currentUser { id }
+    }
+    """
+
+    result = conn |> post("/graphql", %{"query" => spread_query}) |> json_response(200)
+
+    assert %{"allProjects" => _, "myProjects" => _, "currentUser" => _} = result["data"]
+
+    inline_query = """
+    {
+      ... on RootQueryType {
+        projectsCount { projectsCount }
+      }
+    }
+    """
+
+    result = conn |> post("/graphql", %{"query" => inline_query}) |> json_response(200)
+
+    assert %{"projectsCount" => _} = result["data"]
+
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    api_calls = get_exported_api_calls(apikey) |> Enum.map(& &1["query"]) |> Enum.sort()
+
+    assert api_calls == ["allErc20Projects", "allProjects", "currentUser", "projectsCount"]
+  end
+
+  test "invalid top-level fragments return a validation error", context do
+    %{conn: conn, apikey: apikey} = context
+
+    queries = [
+      # The fragment is on a type that cannot be spread at the top level
+      "query { ...f1 } fragment f1 on Project { slug }",
+      # The fragment is not defined
+      "query { ...f1 }",
+      # The fragments form a cycle
+      """
+      query { ...f1 }
+      fragment f1 on RootQueryType { ...f2 }
+      fragment f2 on RootQueryType { ...f1 }
+      """,
+      # The fragment selects a field that does not exist
+      "query { ...f1 } fragment f1 on RootQueryType { noSuchQuery }"
+    ]
+
+    for query <- queries do
+      result = conn |> post("/graphql", %{"query" => query}) |> json_response(200)
+
+      assert [%{"message" => message} | _] = result["errors"]
+      assert is_binary(message)
+      refute Map.has_key?(result, "data")
+    end
+
+    Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+    assert get_exported_api_calls(apikey) == []
+  end
+
   # InMemoryKafka.Producer is a global singleton Agent shared across all tests.
   # Other concurrent test modules can produce api_call_data messages to it.
   # Filter by api_token to isolate this test's messages from other tests' messages.

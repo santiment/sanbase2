@@ -23,6 +23,48 @@ defmodule SanbaseWeb.Graphql.DocumentProvider.Utils do
     )
   end
 
+  @doc ~s"""
+  Return the top-level fields of all operations in a document. These are the queries
+  and mutations that the document executes.
+
+  The top-level selections of an operation are not only fields - the queries can also
+  be wrapped in inline fragments and fragment spreads, which are expanded here.
+
+  This also runs for documents that failed validation, so a spread can name a fragment
+  that is not defined or that is part of a cycle. Such spreads expand to no fields.
+  """
+  @spec root_fields(Absinthe.Blueprint.t()) :: [Absinthe.Blueprint.Document.Field.t()]
+  def root_fields(%{operations: operations, fragments: fragments}) do
+    fragments_map = Map.new(fragments, &{&1.name, &1})
+
+    Enum.flat_map(operations, fn %{selections: selections} ->
+      expand_selections(selections, fragments_map)
+    end)
+  end
+
+  # A fragment is removed from the map when it is expanded, so a cycle stops.
+  defp expand_selections(selections, fragments_map) do
+    Enum.flat_map(selections, fn
+      %Absinthe.Blueprint.Document.Field{} = field ->
+        [field]
+
+      %Absinthe.Blueprint.Document.Fragment.Inline{selections: selections} ->
+        expand_selections(selections, fragments_map)
+
+      %Absinthe.Blueprint.Document.Fragment.Spread{name: name} ->
+        case Map.pop(fragments_map, name) do
+          {%{selections: selections}, fragments_map} ->
+            expand_selections(selections, fragments_map)
+
+          {nil, _fragments_map} ->
+            []
+        end
+
+      _ ->
+        []
+    end)
+  end
+
   defp variables_from_params(params) do
     params_variables_to_map(params)
     |> Enum.map(fn

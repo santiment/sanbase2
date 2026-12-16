@@ -154,12 +154,10 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
 
   # Private functions
 
-  defp queries_in_request(%{operations: operations}) do
-    operations
-    |> Enum.flat_map(fn %{selections: selections} ->
-      selections
-      |> Enum.map(fn %{name: name} -> Sanbase.Utils.Inflect.camelize(name, :lower) end)
-    end)
+  defp queries_in_request(blueprint) do
+    blueprint
+    |> SanbaseWeb.Graphql.DocumentProvider.Utils.root_fields()
+    |> Enum.map(fn %{name: name} -> Sanbase.Utils.Inflect.camelize(name, :lower) end)
   end
 
   defp add_cache_key_to_blueprint(

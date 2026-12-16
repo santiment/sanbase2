@@ -239,19 +239,16 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
 
   defp maybe_create_or_drop_session(conn, _), do: conn
 
-  defp queries_in_request(%{operations: operations}) do
+  defp queries_in_request(blueprint) do
     # Both the name and the alias are needed to export and count only the successful ones.
-    operations
-    |> Enum.flat_map(fn %{selections: selections} ->
-      selections
-      |> Enum.map(fn %{name: name, alias: alias} ->
-        # The alias is the key when there is one, so it maps back to the underlying query
-        # later. A document repeating a query must alias all but one of them anyway.
-        {Sanbase.Utils.Inflect.camelize(alias || name, :lower),
-         Sanbase.Utils.Inflect.camelize(name, :lower)}
-      end)
+    blueprint
+    |> SanbaseWeb.Graphql.DocumentProvider.Utils.root_fields()
+    |> Map.new(fn %{name: name, alias: alias} ->
+      # The alias is the key when there is one, so it maps back to the underlying query
+      # later. A document repeating a query must alias all but one of them anyway.
+      {Sanbase.Utils.Inflect.camelize(alias || name, :lower),
+       Sanbase.Utils.Inflect.camelize(name, :lower)}
     end)
-    |> Map.new()
   end
 
   # API Call exporting functions

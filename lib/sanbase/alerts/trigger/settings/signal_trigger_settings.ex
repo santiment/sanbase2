@@ -129,6 +129,7 @@ defmodule Sanbase.Alert.Trigger.SignalTriggerSettings do
     def cache_key(%SignalTriggerSettings{} = settings) do
       construct_cache_key([
         settings.type,
+        settings.signal,
         settings.target,
         settings.selector,
         settings.time_window,

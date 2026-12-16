@@ -64,7 +64,7 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreaker do
   """
   @type id ::
           {module(), selector :: any(), access_level :: String.t(),
-           lookback_days :: non_neg_integer() | nil}
+           lookback_days :: non_neg_integer() | nil, source :: String.t() | nil}
 
   @type probe_result :: {:ok, list(String.t())} | {:error, any()}
 
@@ -110,7 +110,7 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreaker do
   moduledoc).
   """
   @spec call(id, (-> any())) :: probe_result
-  def call({_module, _selector, _access_level, _lookback_days} = id, fun)
+  def call({_module, _selector, _access_level, _lookback_days, _source} = id, fun)
       when is_function(fun, 0) do
     case check(id) do
       {:open, reason} ->
@@ -168,8 +168,14 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreaker do
   `{:error, {:circuit_open, _}}` so they cannot inflate the score while the
   breaker is already open.
   """
-  @spec record_uncaught_failures([{module(), any()}], any(), String.t(), any()) :: :ok
-  def record_uncaught_failures(tagged_results, selector, access_level, lookback_days) do
+  @spec record_uncaught_failures([{module(), any()}], any(), String.t(), any(), any()) :: :ok
+  def record_uncaught_failures(
+        tagged_results,
+        selector,
+        access_level,
+        lookback_days,
+        source \\ nil
+      ) do
     if enabled?() do
       Enum.each(tagged_results, fn
         {_module, {:ok, _}} ->
@@ -179,7 +185,7 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreaker do
           :ok
 
         {module, failure} ->
-          record_failure(failure, {module, selector, access_level, lookback_days})
+          record_failure(failure, {module, selector, access_level, lookback_days, source})
       end)
     end
 
@@ -282,7 +288,10 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreaker do
     Sanbase.Cache.store({last_good_key(id), @last_good_ttl}, metrics)
   end
 
-  defp maybe_log_slow_probe({module, selector, _access_level, _lookback_days}, elapsed_us) do
+  defp maybe_log_slow_probe(
+         {module, selector, _access_level, _lookback_days, _source},
+         elapsed_us
+       ) do
     elapsed_ms = div(elapsed_us, 1000)
 
     if elapsed_ms >= @slow_probe_log_threshold_ms do
@@ -299,8 +308,8 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreaker do
   defp score_key(id), do: key(:available_metrics_circuit_score, id)
   defp last_good_key(id), do: key(:available_metrics_circuit_last_good, id)
 
-  defp key(tag, {module, selector, access_level, lookback_days}) do
-    {__MODULE__, tag, module, selector, access_level, lookback_days}
+  defp key(tag, {module, selector, access_level, lookback_days, source}) do
+    {__MODULE__, tag, module, selector, access_level, lookback_days, source}
     |> Sanbase.Cache.hash()
   end
 end

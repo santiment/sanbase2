@@ -8,8 +8,16 @@ defmodule Sanbase.Alert.EvaluatorCacheIsolationTest do
   import Sanbase.Factory
   import Sanbase.TestHelpers
 
-  alias Sanbase.Alert.{Evaluator, Trigger, UserTrigger}
-  alias Sanbase.Alert.Trigger.{MetricTriggerSettings, WalletAssetsHeldTriggerSettings}
+  alias Sanbase.Alert.{Evaluator, Settings, Trigger, UserTrigger}
+
+  alias Sanbase.Alert.Trigger.{
+    DailyMetricTriggerSettings,
+    MetricTriggerHelper,
+    MetricTriggerSettings,
+    RawSignalTriggerSettings,
+    SignalTriggerSettings,
+    WalletAssetsHeldTriggerSettings
+  }
 
   setup do
     clean_task_supervisor_children()
@@ -178,5 +186,73 @@ defmodule Sanbase.Alert.EvaluatorCacheIsolationTest do
       |> Enum.map(& &1.id)
 
     assert triggered_ids == [missing_san.id]
+  end
+
+  describe "Settings.cache_key/1 for signal triggers" do
+    test "RawSignalTriggerSettings includes signal in cache_key" do
+      base = %RawSignalTriggerSettings{
+        type: RawSignalTriggerSettings.type(),
+        signal: "anomaly_active_addresses",
+        target: %{slug: "santiment"},
+        channel: "telegram",
+        time_window: "1d"
+      }
+
+      refute Settings.cache_key(base) ==
+               Settings.cache_key(%{base | signal: "anomaly_transaction_volume"})
+    end
+
+    test "SignalTriggerSettings includes signal in cache_key" do
+      base = %SignalTriggerSettings{
+        type: SignalTriggerSettings.type(),
+        signal: "large_exchange_deposit",
+        target: %{slug: "santiment"},
+        channel: "telegram",
+        time_window: "1d",
+        operation: %{above: 100}
+      }
+
+      refute Settings.cache_key(base) ==
+               Settings.cache_key(%{base | signal: "large_exchange_withdrawal"})
+    end
+  end
+
+  test "MetricTriggerHelper.get_data/1 does not collide between rolling and daily metric triggers" do
+    Sanbase.Cache.clear_all()
+
+    parent = self()
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn _metric, _selector, from, to ->
+      send(parent, {:range, from, to})
+      {:ok, %{"santiment" => 100}}
+    end)
+
+    rolling = %MetricTriggerSettings{
+      type: MetricTriggerSettings.type(),
+      metric: "active_addresses_24h",
+      target: %{slug: "santiment"},
+      filtered_target: %{list: ["santiment"], type: :slug},
+      channel: "telegram",
+      time_window: "1d",
+      operation: %{above: 50}
+    }
+
+    daily = %DailyMetricTriggerSettings{
+      type: DailyMetricTriggerSettings.type(),
+      metric: "active_addresses_24h",
+      target: %{slug: "santiment"},
+      filtered_target: %{list: ["santiment"], type: :slug},
+      channel: "telegram",
+      time_window: "1d",
+      operation: %{above: 50}
+    }
+
+    assert {:ok, [{"santiment", [%{datetime: rolling_dt} | _]}]} =
+             MetricTriggerHelper.get_data(rolling)
+
+    assert {:ok, [{"santiment", [%{datetime: daily_dt} | _]}]} =
+             MetricTriggerHelper.get_data(daily)
+
+    refute rolling_dt == daily_dt
   end
 end

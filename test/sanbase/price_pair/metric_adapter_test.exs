@@ -27,4 +27,19 @@ defmodule Sanbase.PricePair.MetricAdapterTest do
                {:ok, Map.fetch!(slugs_per_quote_asset, quote_asset)}
     end
   end
+
+  test "available_metrics/2 with [source: nil] uses the default source and does not poison []" do
+    Sanbase.Cache.clear_all()
+    slug = "price-pair-nil-source-test"
+
+    Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, fn _sql, args, _opts ->
+      # `available_quote_assets_query` passes `source` in args
+      assert "cryptocompare" in Map.values(args)
+      {:ok, %{rows: [["USD"]]}}
+    end)
+    |> Sanbase.Mock.run_with_mocks(fn ->
+      assert MetricAdapter.available_metrics(%{slug: slug}, source: nil) == {:ok, ["price_usd"]}
+      assert MetricAdapter.available_metrics(%{slug: slug}, []) == {:ok, ["price_usd"]}
+    end)
+  end
 end

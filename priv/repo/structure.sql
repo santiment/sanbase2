@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict UBJaEJNfiMRvr2rvtiri7iN2VC38wqdNDzMdpAWUINgTY9dg3DlM2z4F2FK9IRC
+\restrict gy9cbw2f0JUuXSVQydnbDazXUjtXKJRxp9rfIbFqqVb4kexuBhfoYC0ctaaTjeF
 
 -- Dumped from database version 17.10 (Homebrew)
 -- Dumped by pg_dump version 17.10 (Homebrew)
@@ -2488,7 +2488,8 @@ CREATE TABLE public.mcp_tool_invocations (
     kind character varying(255) DEFAULT 'tool'::character varying NOT NULL,
     product_code character varying(16),
     plan_name character varying(32),
-    server character varying(32) DEFAULT 'mcp'::character varying NOT NULL
+    server character varying(32) DEFAULT 'mcp'::character varying NOT NULL,
+    protocol_version character varying(16)
 );
 
 
@@ -4219,7 +4220,8 @@ CREATE TABLE public.promo_trials (
     plans character varying(255)[] NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL
+    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL,
+    grant_as_active boolean DEFAULT false NOT NULL
 );
 
 
@@ -12184,7 +12186,7 @@ ALTER TABLE ONLY public.webinar_registrations
 -- PostgreSQL database dump complete
 --
 
-\unrestrict UBJaEJNfiMRvr2rvtiri7iN2VC38wqdNDzMdpAWUINgTY9dg3DlM2z4F2FK9IRC
+\unrestrict gy9cbw2f0JUuXSVQydnbDazXUjtXKJRxp9rfIbFqqVb4kexuBhfoYC0ctaaTjeF
 
 INSERT INTO public."schema_migrations" (version) VALUES (20171008200815);
 INSERT INTO public."schema_migrations" (version) VALUES (20171008203355);
@@ -12821,3 +12823,5 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261123161103);
 INSERT INTO public."schema_migrations" (version) VALUES (20261124153353);
 INSERT INTO public."schema_migrations" (version) VALUES (20261204095923);
 INSERT INTO public."schema_migrations" (version) VALUES (20261214091719);
+INSERT INTO public."schema_migrations" (version) VALUES (20261215090022);
+INSERT INTO public."schema_migrations" (version) VALUES (20261216081231);

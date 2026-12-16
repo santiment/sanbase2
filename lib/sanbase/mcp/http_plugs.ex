@@ -5,7 +5,8 @@ defmodule Sanbase.MCP.AuthPlug do
   Rejects unauthenticated requests with 401 before they reach the MCP server.
 
   The MCP handshake and surface introspection (`initialize`, `ping`, the
-  `notifications/initialized` notification and the `*/list` methods) are
+  `notifications/initialized` notification, the stateless-era
+  `server/discover` probe and the `*/list` methods) are
   allowed without credentials so MCP directory probes and anonymous clients
   can discover the available tools, prompts and resources. No data is
   reachable this way: `Sanbase.MCP.Server` rejects `tools/call` and
@@ -20,6 +21,9 @@ defmodule Sanbase.MCP.AuthPlug do
   @public_methods [
     "initialize",
     "notifications/initialized",
+    # Stateless-era (protocol 2026-07-28) replacement for the handshake:
+    # clients send it before anything else to learn what the server speaks.
+    "server/discover",
     "ping",
     "tools/list",
     "prompts/list",
@@ -168,6 +172,8 @@ defmodule Sanbase.MCP.StreamableHTTPPlug do
 
   import Plug.Conn, only: [get_req_header: 2, put_req_header: 3]
 
+  require Logger
+
   @impl Plug
   def init(opts), do: opts
 
@@ -175,14 +181,53 @@ defmodule Sanbase.MCP.StreamableHTTPPlug do
   def call(conn, _opts) do
     conn = normalize_post_accept_header(conn)
 
-    Anubis.Server.Transport.StreamableHTTP.Plug.call(
-      conn,
+    conn
+    |> Anubis.Server.Transport.StreamableHTTP.Plug.call(
       Anubis.Server.Transport.StreamableHTTP.Plug.init(
         server: Sanbase.MCP.Server,
         request_timeout: 150_000
       )
     )
+    |> log_unknown_session("mcp")
   end
+
+  @doc """
+  Logs a warning when Anubis answered a request on a session it does not know
+  with 404, which happens when a client keeps using a session from before a
+  restart or deploy. The client is expected to re-initialize after it.
+
+  `node_uptime_s` tells how long after the node started the request arrived,
+  so the warnings can be tied to deploys.
+  """
+  @spec log_unknown_session(Plug.Conn.t(), String.t()) :: Plug.Conn.t()
+  def log_unknown_session(%Plug.Conn{status: 404} = conn, server) do
+    case get_req_header(conn, "mcp-session-id") do
+      [session_id | _] ->
+        {uptime_ms, _} = :erlang.statistics(:wall_clock)
+        user = conn.assigns[:current_user]
+
+        method =
+          case conn.body_params do
+            %{"method" => method} when is_binary(method) -> method
+            _ -> nil
+          end
+
+        Logger.warning(
+          "MCP request on unknown session " <>
+            "server=#{server} http_method=#{conn.method} mcp_method=#{method} " <>
+            "session_id=#{session_id} user_id=#{user && user.id} " <>
+            "node_uptime_s=#{div(uptime_ms, 1000)} " <>
+            "user_agent=#{inspect(List.first(get_req_header(conn, "user-agent")))}"
+        )
+
+      [] ->
+        :ok
+    end
+
+    conn
+  end
+
+  def log_unknown_session(conn, _server), do: conn
 
   # When both JSON and SSE are advertised on POST, Anubis can choose SSE
   # response mode and keep the response stream open, causing client timeouts.

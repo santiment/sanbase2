@@ -250,6 +250,9 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetric do
   defp get_price_break_point(slug, from, to) do
     # Get the average price for the queried. time range. It will break the [X,Y]
     # price interval containing that price into [X, price_break] and [price_break, Y]
+    # `from` is optional for all_spent_coins_cost, which covers the whole history
+    from = from || ~U[2009-01-01 00:00:00Z]
+
     {:ok, %{^slug => price_break}} =
       Metric.aggregated_timeseries_data("price_usd", %{slug: slug}, from, to, aggregation: :avg)
 

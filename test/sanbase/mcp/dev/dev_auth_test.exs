@@ -18,6 +18,18 @@ defmodule Sanbase.MCP.Dev.AuthTest do
 
   @tools_list %{"jsonrpc" => "2.0", "id" => 2, "method" => "tools/list"}
 
+  @stateless_tools_list %{
+    "jsonrpc" => "2.0",
+    "id" => 2,
+    "method" => "tools/list",
+    "params" => %{
+      "_meta" => %{
+        "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities" => %{}
+      }
+    }
+  }
+
   defp mcp_request(conn, body, authorization \\ nil) do
     conn =
       conn
@@ -252,7 +264,13 @@ defmodule Sanbase.MCP.Dev.AuthTest do
 
   test "lists the dev tools to team members", %{conn: conn} = context do
     user = user_with_roles("dev@santiment.net", [context.dev_role])
-    conn = mcp_request(conn, @tools_list, dev_bearer(user))
+    # A session-less request has to be a stateless-era one (protocol
+    # 2026-07-28): a legacy request without a session gets 404.
+    conn =
+      conn
+      |> put_req_header("mcp-protocol-version", "2026-07-28")
+      |> put_req_header("mcp-method", "tools/list")
+      |> mcp_request(@stateless_tools_list, dev_bearer(user))
 
     assert %{"result" => %{"tools" => tools}} = Jason.decode!(conn.resp_body)
 

@@ -30,6 +30,7 @@ defmodule Sanbase.RequestContext do
     product_code: nil,
     request_id: nil,
     session_id: nil,
+    mcp_protocol_version: nil,
     remote_ip: nil,
     user_agent: nil,
     client: nil
@@ -43,6 +44,7 @@ defmodule Sanbase.RequestContext do
           product_code: String.t() | nil,
           request_id: String.t() | nil,
           session_id: String.t() | nil,
+          mcp_protocol_version: String.t() | nil,
           remote_ip: String.t() | nil,
           user_agent: String.t() | nil,
           client: String.t() | nil,
@@ -148,6 +150,7 @@ defmodule Sanbase.RequestContext do
       product_code: "SANAPI",
       request_id: header_value(headers, "x-request-id"),
       session_id: header_value(headers, "mcp-session-id"),
+      mcp_protocol_version: Map.get(context, :protocol_version),
       remote_ip: Map.get(context, :remote_ip) |> remote_ip_to_string(),
       user_agent:
         ua_header || Sanbase.MCP.ToolInvocation.user_agent_from_client_info(client_info),

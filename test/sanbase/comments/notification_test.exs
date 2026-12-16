@@ -127,6 +127,24 @@ defmodule Sanbase.Comments.NotificationTest do
     assert author_data.likes_count == 4
   end
 
+  test "ignores votes for entities that are not part of the notification", context do
+    voter = insert(:user)
+    dashboard = insert(:dashboard, user: context.author)
+    query = insert(:query, user: context.author)
+    user_trigger = insert(:user_trigger, user: context.author)
+
+    insert(:vote, dashboard: dashboard, user: voter)
+    insert(:vote, query: query, user: voter)
+    insert(:vote, user_trigger: user_trigger, user: voter)
+    insert(:vote, post: context.post, user: voter)
+
+    data = Notification.notify_users_map()[context.author.email]
+
+    assert data.likes_count == 1
+    assert [%{entity: "insight", entity_id: entity_id}] = data.likes
+    assert entity_id == context.post.id
+  end
+
   describe "email preferences" do
     setup context do
       {:ok, _} =

@@ -388,8 +388,7 @@ defmodule Sanbase.ClickhouseRepo do
       [_ | _] = split_error ->
         error = List.last(split_error)
 
-        [error_msg, error_code, _version_str] =
-          Regex.split(~r|\([A-Z_]+\)|, error, include_captures: true, trim: true)
+        {error_code, error_msg} = split_error_code(error)
 
         error_msg =
           case String.split(error_msg, "SETTINGS log_comment", parts: 2) do
@@ -403,6 +402,16 @@ defmodule Sanbase.ClickhouseRepo do
           end
 
         "#{error_code} #{error_msg}" |> String.trim()
+    end
+  end
+
+  # ClickHouse puts the code at the end: "<message> (CODE) (version ...)". The message can
+  # have uppercase words in parentheses too, like the failing token of a syntax error, so
+  # the code is the last match.
+  defp split_error_code(error) do
+    case Regex.run(~r/\A(.*)(\([A-Z][A-Z0-9_]*\))/s, error, capture: :all_but_first) do
+      [error_msg, error_code] -> {error_code, error_msg}
+      nil -> {"", error}
     end
   end
 

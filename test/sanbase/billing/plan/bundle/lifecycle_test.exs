@@ -615,6 +615,31 @@ defmodule Sanbase.Billing.Plan.Bundle.LifecycleTest do
       assert {:error, message} = Lifecycle.add_item(user, sub.id, "social")
       assert message =~ "already scheduled for cancellation"
     end
+
+    test "a promo subscription granted as active refuses further changes", %{user: user} do
+      Sanbase.MimicHelpers.stub_mocks(stripe_mocks())
+
+      assert {:ok, sub} = Lifecycle.subscribe(user, packages: ["market"], interval: "month")
+
+      Repo.insert!(%Subscription.PromoTrial{
+        user_id: user.id,
+        trial_days: 14,
+        plans: [],
+        subscription_ids: [sub.id],
+        grant_as_active: true
+      })
+
+      for result <- [
+            Lifecycle.add_item(user, sub.id, "social"),
+            Lifecycle.switch_interval(user, sub.id),
+            Lifecycle.cancel(user, sub.id)
+          ] do
+        assert {:error, %Subscription.Error{message: message}} = result
+        assert message =~ "free promotional subscription"
+      end
+
+      assert Enum.map(Item.by_subscription(sub.id), & &1.sku) == ["market"]
+    end
   end
 
   describe "ownership" do

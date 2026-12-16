@@ -4220,7 +4220,8 @@ CREATE TABLE public.promo_trials (
     plans character varying(255)[] NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
-    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL
+    subscription_ids integer[] DEFAULT ARRAY[]::integer[] NOT NULL,
+    grant_as_active boolean DEFAULT false NOT NULL
 );
 
 
@@ -12934,3 +12935,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261215090022);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215150722);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215150725);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215150727);
+INSERT INTO public."schema_migrations" (version) VALUES (20261216081231);

@@ -20,6 +20,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
      |> assign(:interval, "month")
      |> assign(:selected_plans, MapSet.new())
      |> assign(:trial_days, 14)
+     |> assign(:grant_as_active, false)
      |> assign(:user_query, "")
      |> assign(:user_matches, [])
      |> assign(:selected_user, nil)
@@ -87,6 +88,10 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
     end
   end
 
+  def handle_event("toggle_grant_as_active", _params, socket) do
+    {:noreply, assign(socket, :grant_as_active, not socket.assigns.grant_as_active)}
+  end
+
   def handle_event("submit", _params, socket) do
     %{selected_user: user, selected_plans: plans, trial_days: days} = socket.assigns
 
@@ -98,7 +103,12 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
         {:noreply, put_flash(socket, :error, "Pick at least one plan.")}
 
       true ->
-        attrs = %{user_id: user.id, plans: MapSet.to_list(plans), trial_days: days}
+        attrs = %{
+          user_id: user.id,
+          plans: MapSet.to_list(plans),
+          trial_days: days,
+          grant_as_active: socket.assigns.grant_as_active
+        }
 
         case PromoTrial.create_promo_trial(attrs) do
           {:ok, subs} when is_list(subs) ->
@@ -350,6 +360,26 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
                     </button>
                   </div>
                 </div>
+
+                <label
+                  for="grant-as-active"
+                  class="flex items-start gap-3 mt-4 pt-4 border-t border-base-200 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    id="grant-as-active"
+                    class="toggle toggle-sm toggle-primary mt-0.5"
+                    checked={@grant_as_active}
+                    phx-click="toggle_grant_as_active"
+                  />
+                  <span>
+                    <span class="block text-sm font-medium">Active instead of trialing</span>
+                    <span class="block text-xs text-base-content/60">
+                      The subscription is active with a 100% coupon, so it also gets what trials do
+                      not, such as point-in-time (PIT) metric versions. It still ends automatically.
+                    </span>
+                  </span>
+                </label>
               </div>
             </section>
 
@@ -428,6 +458,12 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
                     <dd class="col-span-2 font-medium tabular-nums">{@trial_days} days</dd>
                   </div>
                   <div class="grid grid-cols-3 gap-2 py-2">
+                    <dt class="text-base-content/60">Status</dt>
+                    <dd id="summary-status" class="col-span-2 font-medium">
+                      {if @grant_as_active, do: "active", else: "trialing"}
+                    </dd>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2 py-2">
                     <dt class="text-base-content/60">Plans</dt>
                     <dd class="col-span-2">
                       <span
@@ -462,7 +498,7 @@ defmodule SanbaseWeb.Admin.PromoTrialLive.Form do
                 </button>
 
                 <p class="text-xs text-base-content/60 mt-2 leading-relaxed">
-                  Creates one Stripe trial subscription per selected plan. Trials end automatically after
+                  Creates one free Stripe subscription per selected plan. They end automatically after
                   the configured length.
                 </p>
               </div>

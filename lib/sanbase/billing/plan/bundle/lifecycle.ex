@@ -124,7 +124,7 @@ defmodule Sanbase.Billing.Plan.Bundle.Lifecycle do
   def add_item(%User{} = user, subscription_id, sku) when is_binary(sku) do
     with :ok <- ensure_offering_visible(user),
          {:ok, sub} <- fetch_owned_bundle(user, subscription_id),
-         :ok <- validate_not_cancelling(sub),
+         :ok <- validate_can_change(sub),
          {:ok, price} <- sellable_price_for_sub(sku, sub),
          {:ok, item} <- claim_item(sub, price),
          {:ok, _item} <- mirror_item_in_stripe(sub, item, price),
@@ -178,7 +178,7 @@ defmodule Sanbase.Billing.Plan.Bundle.Lifecycle do
   def switch_interval(%User{} = user, subscription_id) do
     with :ok <- ensure_offering_visible(user),
          {:ok, sub} <- fetch_owned_bundle(user, subscription_id),
-         :ok <- validate_not_cancelling(sub),
+         :ok <- validate_can_change(sub),
          {:ok, staying, leaving} <- items_to_switch(sub),
          {:ok, new_interval} <- counterpart_interval(sub.plan.interval),
          {:ok, new_plan} <- fetch_bundle_plan(new_interval),
@@ -742,6 +742,10 @@ defmodule Sanbase.Billing.Plan.Bundle.Lifecycle do
       nil ->
         {:error, "Subscription not found"}
     end
+  end
+
+  defp validate_can_change(sub) do
+    with :ok <- validate_not_cancelling(sub), do: Subscription.check_not_active_promo(sub)
   end
 
   defp validate_not_cancelling(%Subscription{cancel_at_period_end: true}) do

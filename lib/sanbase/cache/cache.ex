@@ -83,6 +83,24 @@ defmodule Sanbase.Cache do
   end
 
   @doc ~s"""
+  Store `value` under `key` with an explicit `ttl` in seconds, without the `{key, ttl}`
+  tuple heuristic or its `@max_cache_ttl` cap.
+  """
+  def store_with_ttl(cache \\ @cache_name, key, value, ttl)
+      when is_integer(ttl) and ttl > 0 do
+    case value do
+      {:error, _} ->
+        :ok
+
+      value ->
+        ConCache.put(cache, scoped_key(cache, key), %ConCache.Item{
+          value: {:stored, value},
+          ttl: :timer.seconds(ttl)
+        })
+    end
+  end
+
+  @doc ~s"""
   Get the value from the cache, or, if it does not exist there, compute it after
   locking the key. This locking guarantees that if 100 concurrent processes try
   to get this value, only one of them will do the actual computation and all other

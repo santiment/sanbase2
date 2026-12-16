@@ -143,6 +143,7 @@ defmodule Sanbase.Alert.Trigger.RawSignalTriggerSettings do
     def cache_key(%RawSignalTriggerSettings{} = settings) do
       construct_cache_key([
         settings.type,
+        settings.signal,
         settings.target,
         settings.time_window
       ])

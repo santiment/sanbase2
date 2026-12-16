@@ -31,7 +31,7 @@ defmodule Sanbase.Metric do
              execute_if_aggregation_valid: 3,
              get_module: 1,
              get_module: 2,
-             combine_metrics_in_modules: 4
+             combine_metrics_in_modules: 5
            ]
 
   @type datetime :: DateTime.t()
@@ -908,6 +908,7 @@ defmodule Sanbase.Metric do
 
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     lookback_days = Keyword.get(opts, :lookback_days)
+    source = Keyword.get(opts, :source)
     # `ordered: true` so each result zips back to its module even on `{:exit, :timeout}`
     # (exit reasons carry no module reference). Without `on_timeout: :kill_task` a task
     # timeout crashes the caller; with it the slow task dies and the batch completes.
@@ -921,14 +922,14 @@ defmodule Sanbase.Metric do
     parallel_fun = fn module ->
       cache_key =
         {__MODULE__, :available_metrics_for_selector_in_module, module, selector,
-         user_metric_access_level, lookback_days}
+         user_metric_access_level, lookback_days, source}
         |> Sanbase.Cache.hash()
 
       ttl =
         @available_metrics_module_cache_ttl +
           :erlang.phash2({module, selector}, @available_metrics_module_cache_jitter)
 
-      breaker_id = {module, selector, user_metric_access_level, lookback_days}
+      breaker_id = {module, selector, user_metric_access_level, lookback_days, source}
 
       # CircuitBreaker.call runs INSIDE the compute function on purpose: the get_or_store
       # lock serializes computations of the same key, so once one caller trips the breaker
@@ -953,14 +954,16 @@ defmodule Sanbase.Metric do
         tagged_results,
         selector,
         user_metric_access_level,
-        lookback_days
+        lookback_days,
+        source
       )
 
     combine_metrics_in_modules(
       tagged_results,
       selector,
       user_metric_access_level,
-      lookback_days
+      lookback_days,
+      source
     )
   end
 
@@ -1278,7 +1281,7 @@ defmodule Sanbase.Metric do
     end
   end
 
-  defp combine_metrics_in_modules(tagged_results, selector, access_level, lookback_days) do
+  defp combine_metrics_in_modules(tagged_results, selector, access_level, lookback_days, source) do
     # A module that did not return `{:ok, _}` (error, open circuit, killed task)
     # contributes its last-known-good list instead of nothing, so a transient failure
     # never drops a module's metrics. The batch is tagged `:nocache` whenever any module
@@ -1292,7 +1295,7 @@ defmodule Sanbase.Metric do
           metrics
 
         {module, _failure} ->
-          CircuitBreaker.last_good({module, selector, access_level, lookback_days})
+          CircuitBreaker.last_good({module, selector, access_level, lookback_days, source})
       end)
       |> maybe_replace_metrics(selector)
       |> Enum.uniq()

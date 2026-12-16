@@ -99,26 +99,17 @@ defmodule SanbaseWeb.Graphql.Resolvers.InsightResolver do
 
   # Batched, so the user's access to paywalled insights is checked once per
   # response instead of once per insight.
+  # Authors see their own paywalled insights in full. The document cache has the user
+  # in its key, so the author's full text is never served to anyone else.
   defp batch_paywalled_texts(%Post{} = post, resolution, fun) do
-    batch_arg = {resolution.context[:auth], exempt_author?(resolution)}
-
-    batch({__MODULE__, :paywalled_texts, batch_arg}, post, fun)
-  end
-
-  # Authors see their own paywalled insights in full, except in responses stored in
-  # the document cache (getMostRecent, getMostVoted, the project lists). That cache
-  # has no user in its key, so there the paywall applies to the author as well.
-  # Fetching only the user's own entities sets :do_not_cache_query and is not stored.
-  defp exempt_author?(resolution) do
-    not Map.has_key?(resolution.context, :query_cache_key) or
-      Process.get(:do_not_cache_query) == true
+    batch({__MODULE__, :paywalled_texts, resolution.context[:auth]}, post, fun)
   end
 
   @doc false
-  def paywalled_texts({auth, exempt_author?}, posts) do
+  def paywalled_texts(auth, posts) do
     posts
     |> Enum.uniq_by(& &1.id)
-    |> Insights.filter_paywalled_with_access(auth, exempt_author: exempt_author?)
+    |> Insights.filter_paywalled_with_access(auth, exempt_author: true)
     |> Map.new(fn {post, full_access?} -> {post.id, {post.text, full_access?}} end)
   end
 

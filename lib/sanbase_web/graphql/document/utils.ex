@@ -24,36 +24,53 @@ defmodule SanbaseWeb.Graphql.DocumentProvider.Utils do
   end
 
   @doc ~s"""
-  Return the top-level fields of all operations in a document. These are the queries
-  and mutations that the document executes.
+  Return the top-level fields that the document executes. These are its queries or
+  mutations.
+
+  Only the operation that is executed is taken. A document can hold more than one
+  operation and the request names the one to run.
 
   The top-level selections of an operation are not only fields - the queries can also
   be wrapped in inline fragments and fragment spreads, which are expanded here.
 
-  This also runs for documents that failed validation, so a spread can name a fragment
-  that is not defined or that is part of a cycle. Such spreads expand to no fields.
+  The selections excluded by `@skip` and `@include` are not returned, as they are not
+  executed.
+
+  This also runs for documents that failed validation, so there can be no operation to
+  execute and a spread can name a fragment that is not defined or that is part of a
+  cycle. Such spreads expand to no fields.
 
   Every fragment is expanded only once, so the fields of a fragment that is spread more
   than once are returned once.
   """
   @spec root_fields(Absinthe.Blueprint.t()) :: [Absinthe.Blueprint.Document.Field.t()]
-  def root_fields(%{operations: operations, fragments: fragments}) do
-    fragments_map = Map.new(fragments, &{&1.name, &1})
+  def root_fields(%Absinthe.Blueprint{fragments: fragments} = blueprint) do
+    case Absinthe.Blueprint.current_operation(blueprint) do
+      %{selections: selections} ->
+        fragments_map = Map.new(fragments, &{&1.name, &1})
+        {fields, _fragments_map} = expand_selections(selections, fragments_map)
 
-    {fields, _fragments_map} =
-      Enum.flat_map_reduce(operations, fragments_map, fn %{selections: selections}, acc ->
-        expand_selections(selections, acc)
-      end)
+        fields
 
-    fields
+      nil ->
+        []
+    end
   end
 
   # A fragment is removed from the map when it is expanded and the map is threaded
   # through the whole traversal. Every fragment is expanded at most once per document,
   # so a cycle stops and fragments that spread each other many times cannot make the
   # work grow exponentially. Spreading a fragment again would only repeat its fields.
+  #
+  # A skipped spread does not remove its fragment from the map, so a later spread of
+  # the same fragment that is not skipped still expands it.
   defp expand_selections(selections, fragments_map) do
     Enum.flat_map_reduce(selections, fragments_map, fn
+      # Set by the Absinthe directives phase for `@skip(if: true)` and
+      # `@include(if: false)`
+      %{flags: %{skip: _}}, fragments_map ->
+        {[], fragments_map}
+
       %Absinthe.Blueprint.Document.Field{} = field, fragments_map ->
         {[field], fragments_map}
 

@@ -130,7 +130,7 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
         cache_key =
           SanbaseWeb.Graphql.Cache.cache_key(
             {"bp_root", additional_keys_hash},
-            sanitize_blueprint(bp_root),
+            sanitize_blueprint(executed_document(bp_root)),
             ttl: 30,
             max_ttl_offset: 30
           )
@@ -158,6 +158,13 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
     blueprint
     |> SanbaseWeb.Graphql.DocumentProvider.Utils.root_fields()
     |> Enum.map(fn %{name: name} -> Sanbase.Utils.Inflect.camelize(name, :lower) end)
+  end
+
+  # A document can hold more than one operation and the request names the one to
+  # execute. The others are dropped, so the same document executed with a different
+  # operation gets a different cache key.
+  defp executed_document(%{operations: operations} = blueprint) do
+    %{blueprint | operations: Enum.filter(operations, & &1.current)}
   end
 
   defp add_cache_key_to_blueprint(
@@ -192,6 +199,14 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
 
   defp sanitize_blueprint({:argument_data, _} = tuple), do: tuple
 
+  # The Absinthe directives phase flags a field or a fragment with `skip` or `include`
+  # after it evaluates `@skip` and `@include`. Their arguments can be variables, so the
+  # same document can execute different selections. The values of the flags are module
+  # names and the other flags do not affect the result.
+  defp sanitize_blueprint({:flags, flags}) when is_map(flags) do
+    {:flags, flags |> Map.take([:skip, :include]) |> Map.keys()}
+  end
+
   defp sanitize_blueprint({a, b}), do: {a, sanitize_blueprint(b)}
 
   @cache_fields [
@@ -201,7 +216,9 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
     :selections,
     :fragments,
     :operations,
-    :alias
+    :alias,
+    :flags,
+    :type_condition
   ]
   defp sanitize_blueprint(map) when is_map(map) do
     Map.take(map, @cache_fields)

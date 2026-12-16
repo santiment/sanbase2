@@ -389,6 +389,7 @@ defmodule SanbaseWeb.Graphql.ApiCallDataApiTest do
         %Absinthe.Blueprint.Document.Operation{
           name: nil,
           type: :query,
+          current: true,
           selections: [%Absinthe.Blueprint.Document.Fragment.Spread{name: "f1"}]
         }
       ]

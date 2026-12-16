@@ -2,6 +2,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetricTest do
   use Sanbase.DataCase, async: true
 
   alias Sanbase.Clickhouse.MetricAdapter.HistogramMetric
+  alias Sanbase.Clickhouse.MetricAdapter.HistogramSqlQuery
 
   test "staking pool valuations are returned as integers" do
     from = ~U[2026-11-01 00:00:00Z]
@@ -25,5 +26,24 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetricTest do
              %{staking_pool: "Lido", valuation: 120},
              %{staking_pool: "Coinbase", valuation: 0}
            ]
+  end
+
+  for metric <- ["all_spent_coins_cost", "spent_coins_cost", "price_histogram"] do
+    test "the #{metric} query has no AND without a condition after it" do
+      query =
+        HistogramSqlQuery.histogram_data_query(
+          unquote(metric),
+          "santiment",
+          ~U[2026-11-01 00:00:00Z],
+          ~U[2026-11-03 00:00:00Z],
+          "1d",
+          10
+        )
+
+      {:ok, %{sql: sql}} = Sanbase.Clickhouse.Query.get_sql_args(query)
+
+      assert sql =~ "GROUP BY dt"
+      refute sql =~ ~r/\bAND\s+GROUP BY\b/
+    end
   end
 end

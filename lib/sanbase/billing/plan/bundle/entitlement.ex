@@ -92,6 +92,20 @@ defmodule Sanbase.Billing.Plan.Bundle.Entitlement do
      entitlement.realtime_data_cut_off_in_days}
   end
 
+  @doc ~s"""
+  The entitlement with only what `cache_key/1` identifies, for code whose result is
+  cached and shared by every customer with the same key.
+
+  Leaves out `api_call_limits` - it does not change data access and varies per customer
+  with API call volume add-ons.
+  """
+  @spec shared(t() | nil) :: t() | nil
+  def shared(nil), do: nil
+
+  def shared(%__MODULE__{} = entitlement) do
+    %__MODULE__{entitlement | api_call_limits: nil}
+  end
+
   def changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
     |> cast(attrs, @fields)

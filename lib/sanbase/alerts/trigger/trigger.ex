@@ -208,10 +208,27 @@ defmodule Sanbase.Alert.Trigger do
     |> Sanbase.Cache.hash()
   end
 
+  defguardp is_watchlist_target(target)
+            when is_map_key(target, :watchlist_id) or is_map_key(target, :user_list)
+
+  @doc ~s"""
+  Drop `owner_user_id` from a trigger whose cache key does not include the owner, so a
+  shared cached evaluation cannot depend on the first caller's user id.
+  """
+  def strip_owner_unless_keyed(%Trigger{settings: %{target: target}} = trigger)
+      when is_watchlist_target(target),
+      do: trigger
+
+  def strip_owner_unless_keyed(%Trigger{settings: %{owner_user_id: _} = settings} = trigger) do
+    %{trigger | settings: %{settings | owner_user_id: nil}}
+  end
+
+  def strip_owner_unless_keyed(%Trigger{} = trigger), do: trigger
+
   # A watchlist target resolves to different projects for different owners, as
   # only public watchlists and the owner's private ones are resolved.
   defp maybe_add_owner_to_cache_key(key, %{target: target, owner_user_id: owner_user_id})
-       when is_map_key(target, :watchlist_id) or is_map_key(target, :user_list),
+       when is_watchlist_target(target),
        do: {key, owner_user_id}
 
   defp maybe_add_owner_to_cache_key(key, _settings), do: key

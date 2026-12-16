@@ -105,8 +105,6 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
   end
 
   defimpl Sanbase.Alert.Settings, for: WalletAssetsHeldTriggerSettings do
-    import Sanbase.Alert.Utils
-
     alias Sanbase.Alert.ResultBuilder
     alias Sanbase.Alert.Trigger.Settings.TriggerSettingsBase
 
@@ -130,21 +128,9 @@ defmodule Sanbase.Alert.Trigger.WalletAssetsHeldTriggerSettings do
       )
     end
 
-    def cache_key(%WalletAssetsHeldTriggerSettings{} = settings) do
-      target =
-        settings.target
-        |> Map.replace(
-          :address,
-          Sanbase.BlockchainAddress.to_internal_format(settings.target.address)
-        )
-
-      construct_cache_key([
-        settings.type,
-        target,
-        settings.selector,
-        settings.time_window,
-        settings.operation
-      ])
+    def cache_key(%WalletAssetsHeldTriggerSettings{}) do
+      # The result depends on the trigger's persisted state (`slugs_held_by_address`)
+      :nocache
     end
 
     defp template_kv(values, %WalletAssetsHeldTriggerSettings{} = settings) do

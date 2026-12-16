@@ -9,7 +9,7 @@ defmodule Sanbase.Alert.EvaluatorCacheIsolationTest do
   import Sanbase.TestHelpers
 
   alias Sanbase.Alert.{Evaluator, Trigger, UserTrigger}
-  alias Sanbase.Alert.Trigger.MetricTriggerSettings
+  alias Sanbase.Alert.Trigger.{MetricTriggerSettings, WalletAssetsHeldTriggerSettings}
 
   setup do
     clean_task_supervisor_children()
@@ -105,5 +105,78 @@ defmodule Sanbase.Alert.EvaluatorCacheIsolationTest do
       assert Trigger.cache_key(trigger(%{channel: "email"})) == base
       assert Trigger.cache_key(trigger(%{owner_user_id: 1, triggered?: true})) == base
     end
+
+    test "returns :nocache for stateful wallet assets held alerts" do
+      settings = %WalletAssetsHeldTriggerSettings{
+        type: WalletAssetsHeldTriggerSettings.type(),
+        target: %{address: "0x123"},
+        selector: %{infrastructure: "ETH"},
+        channel: "telegram",
+        state: %{slugs_held_by_address: ["ethereum"]}
+      }
+
+      assert Trigger.cache_key(%Trigger{settings: settings}) == :nocache
+    end
+  end
+
+  describe "Trigger.strip_owner_unless_keyed/1" do
+    test "clears owner_user_id for non-watchlist targets and keeps it for watchlists" do
+      slug_trigger = trigger(%{target: %{slug: "santiment"}, owner_user_id: 42})
+
+      assert Trigger.strip_owner_unless_keyed(slug_trigger).settings.owner_user_id == nil
+
+      for target <- [%{watchlist_id: 10}, %{user_list: 10}] do
+        watchlist_trigger = trigger(%{target: target, owner_user_id: 42})
+
+        assert Trigger.strip_owner_unless_keyed(watchlist_trigger).settings.owner_user_id == 42
+      end
+    end
+  end
+
+  test "wallet assets held alerts with different state do not collide in the evaluator cache" do
+    address = "0x0000000000000000000000000000000000000abc"
+
+    for slug <- ["ethereum", "santiment"] do
+      unless Sanbase.Project.by_slug(slug), do: insert(:random_erc20_project, slug: slug)
+    end
+
+    Sanbase.Cache.clear_all()
+    Sanbase.Cache.clear_all(:alerts_evaluator_cache)
+
+    Mimic.stub(Sanbase.Clickhouse.HistoricalBalance, :assets_held_by_address, fn _ ->
+      {:ok, [%{slug: "ethereum", balance: 10.0}, %{slug: "santiment", balance: 5.0}]}
+    end)
+
+    build_wallet_trigger = fn id, initial_slugs ->
+      %UserTrigger{
+        id: id,
+        user_id: id,
+        trigger: %Trigger{
+          title: "Wallet assets held",
+          is_active: true,
+          cooldown: "12h",
+          last_triggered: %{},
+          settings: %WalletAssetsHeldTriggerSettings{
+            type: WalletAssetsHeldTriggerSettings.type(),
+            target: %{address: address},
+            selector: %{infrastructure: "ETH"},
+            channel: "telegram",
+            state: %{slugs_held_by_address: %{address => initial_slugs}}
+          }
+        }
+      }
+    end
+
+    # First already holds both slugs (must not trigger); second only held ethereum (must trigger).
+    # Evaluating the non-triggering one first would suppress the second if they shared a cache entry.
+    already_synced = build_wallet_trigger.(1, ["ethereum", "santiment"])
+    missing_san = build_wallet_trigger.(2, ["ethereum"])
+
+    triggered_ids =
+      [already_synced, missing_san]
+      |> Evaluator.run()
+      |> Enum.map(& &1.id)
+
+    assert triggered_ids == [missing_san.id]
   end
 end

@@ -201,6 +201,33 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
       assert resolve_field(resolver, %User{id: 42, email: "other"}, {:any, :san_balance}) == user
     end
 
+    test "unsaved structs with nil id do not collide" do
+      resolver = resolver([])
+      field = {:blockchain_address_db_stored, :labels}
+
+      first =
+        resolve_field(
+          resolver,
+          %Sanbase.BlockchainAddress{id: nil, address: "0x1", infrastructure_id: 1},
+          field
+        )
+
+      second =
+        resolve_field(
+          resolver,
+          %Sanbase.BlockchainAddress{id: nil, address: "0x2", infrastructure_id: 1},
+          field
+        )
+
+      refute first == second
+
+      assert resolve_field(
+               resolver,
+               %Sanbase.BlockchainAddress{id: nil, address: "0x1", infrastructure_id: 1},
+               field
+             ) == first
+    end
+
     test "a map root is part of the key in full" do
       resolver = resolver([])
       field = {:blockchain_address_ephemeral, :labels}
@@ -236,7 +263,12 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
             user_id: 7,
             stripe_id: "sub_secret",
             status: :trialing,
-            bundle_entitlement: %Entitlement{},
+            bundle_entitlement: %Entitlement{
+              packages: ["market"],
+              metric_access: %{"accessible" => ["price_usd"]},
+              api_call_limits: %{"month" => 1_000_000},
+              package_snapshot_version: 3
+            },
             grant: %Grant{
               full_history_packages: ["market"],
               full_history_metrics: ["price_usd"],
@@ -299,7 +331,12 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
 
       # Only the fields the key holds, nothing that identifies the customer
       assert subscription == %Subscription{
-               bundle_entitlement: %Entitlement{},
+               bundle_entitlement: %Entitlement{
+                 packages: ["market"],
+                 metric_access: %{"accessible" => ["price_usd"]},
+                 api_call_limits: nil,
+                 package_snapshot_version: 3
+               },
                grant: %Grant{
                  full_history_packages: ["market"],
                  full_history_metrics: ["price_usd"],

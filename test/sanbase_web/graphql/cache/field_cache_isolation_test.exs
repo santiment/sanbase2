@@ -85,6 +85,29 @@ defmodule SanbaseWeb.Graphql.FieldCacheIsolationTest do
              )
   end
 
+  test "unsaved blockchain addresses do not share cached labels" do
+    labels_by_address = %{
+      "0xaaa" => [%{name: "label_a", origin: "santiment"}],
+      "0xbbb" => [%{name: "label_b", origin: "santiment"}]
+    }
+
+    Mimic.stub(Sanbase.Clickhouse.Label, :get_address_labels, fn _infra, addresses ->
+      {:ok, Map.take(labels_by_address, addresses)}
+    end)
+
+    query = fn address ->
+      """
+      { blockchainAddress(selector: {infrastructure: "ETH", address: "#{address}"}) { labels { name } } }
+      """
+    end
+
+    assert %{"labels" => [%{"name" => "label_a"}]} =
+             execute(build_conn(), query.("0xaaa"), "blockchainAddress")
+
+    assert %{"labels" => [%{"name" => "label_b"}]} =
+             execute(build_conn(), query.("0xbbb"), "blockchainAddress")
+  end
+
   defp execute(conn, query, query_name) do
     conn
     |> post("/graphql", query_skeleton(query))

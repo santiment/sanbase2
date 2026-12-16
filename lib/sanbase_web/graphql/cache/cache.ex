@@ -150,9 +150,12 @@ defmodule SanbaseWeb.Graphql.Cache do
     end
   end
 
-  # Context keys a cached resolver gets as they are. They do not identify the caller.
-  # Anything else in the context, now or added later, is left out unless the cache key
-  # covers it - see `resolver_context/4`.
+  # Context keys a cached resolver gets as they are. None of them change the returned
+  # data per caller (`:request_context` carries `user_id`/`remote_ip` only for ClickHouse
+  # `activity_traces_hidden` privacy masking and is stripped from cache keys by
+  # `Sanbase.Cache.RequestContextStripper` - resolvers must not read caller identity from
+  # it). Anything else in the context, now or added later, is left out unless the cache
+  # key covers it - see `resolver_context/4`.
   @shared_context_keys [
     :loader,
     :query_cache_key,
@@ -214,7 +217,7 @@ defmodule SanbaseWeb.Graphql.Cache do
 
   defp shared_subscription(%Subscription{} = subscription) do
     %Subscription{
-      bundle_entitlement: subscription.bundle_entitlement,
+      bundle_entitlement: Entitlement.shared(subscription.bundle_entitlement),
       grant: Grant.shared(subscription.grant)
     }
   end
@@ -296,10 +299,21 @@ defmodule SanbaseWeb.Graphql.Cache do
   defp identifier(%{identifier: identifier}), do: identifier
   defp identifier(_), do: nil
 
-  # The parent the field is resolved on. A struct is a stored entity, identified by its
-  # type and id/slug/word. Any other map is built by the parent resolver and can carry
-  # data of its own, like the labels of a watchlist's address, so all of it is in the key.
-  defp root_key(%module{} = struct), do: {module, Map.take(struct, [:id, :slug, :word])}
+  # The parent the field is resolved on. A stored struct is identified by its type and
+  # non-nil id/slug/word; an unsaved struct with none of those set (such as a built-only
+  # `%BlockchainAddress{id: nil, address: ..., infrastructure_id: ...}`) is kept in full
+  # so distinct unsaved entities do not collide. Any other map is built by the parent
+  # resolver and can carry data of its own, like the labels of a watchlist's address, so
+  # all of it is in the key.
+  defp root_key(%module{} = struct) do
+    ids =
+      struct
+      |> Map.take([:id, :slug, :word])
+      |> Map.reject(fn {_k, v} -> is_nil(v) end)
+
+    if map_size(ids) == 0, do: struct, else: {module, ids}
+  end
+
   defp root_key(%{} = map), do: map
 
   defp generate_user_details_args(%{auth: %{current_user: %{} = user}}, opts) do

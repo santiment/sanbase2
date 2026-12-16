@@ -118,9 +118,10 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
         current_user = get_in(context, [:auth, :current_user])
 
         additional_keys_hash =
-          {current_user && current_user.id, context.permissions, context.requested_product_id,
-           subscription_cache_key(context.auth.subscription), context.auth.plan,
-           context.auth.auth_method, current_user && current_user.metric_access_level,
+          {current_user && current_user.id, context.permissions, context[:is_moderator],
+           context.requested_product_id, subscription_cache_key(context.auth.subscription),
+           context.auth.plan, context.auth.auth_method,
+           current_user && current_user.metric_access_level,
            current_user && current_user.available_metrics_lookback_days}
           |> Sanbase.Cache.hash()
 

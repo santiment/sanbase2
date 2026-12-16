@@ -163,15 +163,16 @@ defmodule SanbaseWeb.Graphql.FeedDocumentCacheTest do
     """
 
     assert [%{"views" => 1}] = entities(moderator, query, "screener")
-    assert [%{"views" => views}] = entities(insert(:user), query, "screener")
+
+    regular_user = insert(:user)
+    assert [%{"views" => views}] = entities(regular_user, query, "screener")
     assert views != 1
 
-    # A moderator requesting after a regular user still gets the views count
-    other_moderator = insert(:user)
-    {:ok, _} = Sanbase.Accounts.UserRole.create(other_moderator.id, role(:san_moderator).id)
-    Sanbase.Cache.clear_all()
+    # Becoming a moderator misses the user's previous non-moderator document cache entry
+    {:ok, _} = Sanbase.Accounts.UserRole.create(regular_user.id, role(:san_moderator).id)
+    Sanbase.Cache.clear(:get_san_moderator_ids)
 
-    assert [%{"views" => 1}] = entities(other_moderator, query, "screener")
+    assert [%{"views" => 1}] = entities(regular_user, query, "screener")
   end
 
   test "the address notes of a user are not served to another user", context do

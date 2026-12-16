@@ -299,6 +299,27 @@ defmodule SanbaseWeb.Graphql.AvailableMetricsApiTest do
       refute available?.("unknown")
     end
 
+    test "address: nil is rejected and address: nil alongside slug resolves slug metrics" do
+      assert {:error, _} = Sanbase.Metric.available_metrics_for_selector(%{address: nil})
+
+      parent = self()
+
+      Mimic.stub(Sanbase.Price.MetricAdapter, :available_metrics, fn selector, _opts ->
+        send(parent, {:price_adapter_selector, selector})
+        {:ok, ["price_usd"]}
+      end)
+
+      metrics =
+        case Sanbase.Metric.available_metrics_for_selector(%{address: nil, slug: "santiment"}) do
+          {:ok, metrics} -> metrics
+          {:nocache, {:ok, metrics}} -> metrics
+        end
+
+      assert_received {:price_adapter_selector, %{slug: "santiment"}}
+      assert "price_usd" in metrics
+      refute "nft_collection_max_price_usd" in metrics
+    end
+
     test "the alpha/beta metric sets reflect a registry status change right after the refresh" do
       # Warm the cached alpha metrics set
       refute "nvt" in Sanbase.Metric.alpha_metrics()

@@ -406,4 +406,31 @@ defmodule Sanbase.Billing.Plan.Bundle.EntitlementTest do
       assert keys == Enum.uniq(keys)
     end
   end
+
+  describe "shared/1" do
+    test "is nil without an entitlement" do
+      assert Entitlement.shared(nil) == nil
+    end
+
+    test "keeps what data access depends on and drops api_call_limits" do
+      entitlement = %Entitlement{
+        packages: ["market"],
+        metric_access: %{"accessible" => ["price_usd"]},
+        query_access: %{"accessible" => ["getMetric"]},
+        signal_access: %{"accessible" => []},
+        api_call_limits: %{"month" => 1_000_000, "hour" => 10_000, "minute" => 1_000},
+        historical_data_in_days: 365,
+        realtime_data_cut_off_in_days: 0,
+        package_snapshot_version: 3,
+        schema_version: 1
+      }
+
+      shared = Entitlement.shared(entitlement)
+
+      assert shared == %Entitlement{entitlement | api_call_limits: nil}
+      assert Entitlement.cache_key(shared) == Entitlement.cache_key(entitlement)
+      assert Entitlement.allows?(shared, {:metric, "price_usd"})
+      refute Entitlement.allows?(shared, {:metric, "nvt"})
+    end
+  end
 end

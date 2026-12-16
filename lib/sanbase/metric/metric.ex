@@ -155,27 +155,32 @@ defmodule Sanbase.Metric do
   defp experimental_metrics_by_status() do
     {:ok, metrics_by_status} =
       Sanbase.Cache.get_or_store(@experimental_metrics_cache_key, fn ->
-        {:ok, Map.new(@experimental_statuses, &{&1, metrics_with_status(&1)})}
+        # This is precomputed and fast
+        initial =
+          Map.new(@experimental_statuses, fn status ->
+            {status, MapSet.new(Registry.metrics_by_status(status))}
+          end)
+
+        # Few metrics live outside the registry, so per-metric metadata is cheap enough.
+        metrics_by_status =
+          (Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter])
+          |> Enum.reduce(initial, fn module, acc ->
+            module.available_metrics()
+            |> Enum.reduce(acc, fn metric, status_acc ->
+              {:ok, %{status: status}} = module.metadata(metric)
+
+              if status in @experimental_statuses do
+                Map.update!(status_acc, status, &MapSet.put(&1, metric))
+              else
+                status_acc
+              end
+            end)
+          end)
+
+        {:ok, metrics_by_status}
       end)
 
     metrics_by_status
-  end
-
-  defp metrics_with_status(status) do
-    # This is precomputed and fast
-    registry_mapset = MapSet.new(Registry.metrics_by_status(status))
-
-    # Few metrics live outside the registry, so per-metric metadata is cheap enough.
-    (Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter])
-    |> Enum.reduce(registry_mapset, fn module, acc ->
-      module.available_metrics()
-      |> Enum.filter(fn metric ->
-        {:ok, m} = module.metadata(metric)
-        m.status == status
-      end)
-      |> MapSet.new()
-      |> MapSet.union(acc)
-    end)
   end
 
   @doc ~s"""
@@ -868,7 +873,7 @@ defmodule Sanbase.Metric do
 
   def available_metrics_for_selector(selector, opts \\ [])
 
-  def available_metrics_for_selector(%{address: _address}, opts) do
+  def available_metrics_for_selector(%{address: address}, opts) when not is_nil(address) do
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     hidden = hidden_metrics()
 
@@ -897,7 +902,9 @@ defmodule Sanbase.Metric do
     # The adapters match `%{contract_address: _}` before `%{slug: _}`, so a null
     # contract address next to a slug must not reach them.
     selector =
-      Map.reject(selector, fn {k, v} -> k in [:slug, :contract_address] and is_nil(v) end)
+      Map.reject(selector, fn {k, v} ->
+        k in [:slug, :contract_address, :address] and is_nil(v)
+      end)
 
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     lookback_days = Keyword.get(opts, :lookback_days)

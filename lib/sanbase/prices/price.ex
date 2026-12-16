@@ -499,12 +499,13 @@ defmodule Sanbase.Price do
 
   def combined_marketcap_and_volume(slugs, from, to, interval, opts) when length(slugs) > 30 do
     # Break here otherwise the Enum.filter/2 will remove all errors and report a wrong result
-    with {:ok, _source} <- opts_to_source(opts) do
+    with {:ok, source} <- opts_to_source(opts) do
       slugs
       |> Enum.chunk_every(30)
       |> Sanbase.Parallel.map(
         fn slugs_chunk ->
-          cache_key = Enum.sort(slugs_chunk) |> Sanbase.Cache.hash()
+          cache_key =
+            {Enum.sort(slugs_chunk), from, to, interval, source} |> Sanbase.Cache.hash()
 
           Sanbase.Cache.get_or_store({__MODULE__, __ENV__.function, cache_key}, fn ->
             combined_marketcap_and_volume(slugs_chunk, from, to, interval, opts)

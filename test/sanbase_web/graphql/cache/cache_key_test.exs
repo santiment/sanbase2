@@ -237,6 +237,25 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
 
       refute owner_labels == no_labels
     end
+
+    test "parent_key: fields keys a map root by those fields only" do
+      resolver = resolver(parent_key: [:slug])
+      field = {:raw_signal, :project}
+
+      first = resolve_field(resolver, %{slug: "bitcoin", datetime: 1, value: 10}, field)
+
+      assert resolve_field(resolver, %{slug: "bitcoin", datetime: 2, value: 20}, field) == first
+      refute resolve_field(resolver, %{slug: "ethereum", datetime: 1, value: 10}, field) == first
+    end
+
+    test "parent_key: fields does not change how a struct root is keyed" do
+      resolver = resolver(parent_key: [:email])
+      field = {:any, :san_balance}
+
+      first = resolve_field(resolver, %User{id: 1, email: "same"}, field)
+
+      refute resolve_field(resolver, %User{id: 2, email: "same"}, field) == first
+    end
   end
 
   describe "the context a cached resolver sees" do
@@ -312,9 +331,13 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
         refute Map.has_key?(seen, key), "#{key} must not reach a shared cached resolver"
       end
 
+      # The product is in the key only with `include_subscription_in_key: true`
+      for key <- [:product_id, :product_code, :requested_product_id, :requested_product] do
+        refute Map.has_key?(seen, key), "#{key} must not reach a resolver keyed without it"
+      end
+
       # What does not identify the caller is kept
       assert seen.loader == :the_loader
-      assert seen.requested_product_id == 1
       assert seen.__query_argument_atom_name__ == {:metric, "price_usd"}
     end
 
@@ -347,6 +370,7 @@ defmodule SanbaseWeb.Graphql.CacheKeyTest do
 
       refute Map.has_key?(seen.auth, :current_user)
       assert seen.subscription_product_id == 2
+      assert seen.requested_product_id == 1
     end
 
     test "include_user_details_in_key: true adds only the access level and lookback" do

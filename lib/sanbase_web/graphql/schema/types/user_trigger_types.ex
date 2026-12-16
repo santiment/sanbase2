@@ -1,7 +1,7 @@
 defmodule SanbaseWeb.Graphql.UserTriggerTypes do
   use Absinthe.Schema.Notation
 
-  import SanbaseWeb.Graphql.Cache, only: [cache_resolve: 1, cache_resolve: 2]
+  import SanbaseWeb.Graphql.Cache, only: [cache_resolve: 2]
 
   alias SanbaseWeb.Graphql.Resolvers.UserTriggerResolver
   alias SanbaseWeb.Graphql.Resolvers.VoteResolver
@@ -113,7 +113,7 @@ defmodule SanbaseWeb.Graphql.UserTriggerTypes do
     field(:slug, :string)
 
     field :project, :project do
-      cache_resolve(&UserTriggerResolver.project/3)
+      cache_resolve(&UserTriggerResolver.project/3, parent_key: [:slug])
     end
 
     field(:count, :integer)

@@ -2,7 +2,7 @@ defmodule SanbaseWeb.Graphql.SocialDataTypes do
   use Absinthe.Schema.Notation
 
   alias SanbaseWeb.Graphql.Resolvers.SocialDataResolver
-  import SanbaseWeb.Graphql.Cache, only: [cache_resolve: 1]
+  import SanbaseWeb.Graphql.Cache, only: [cache_resolve: 1, cache_resolve: 2]
 
   enum :most_tweet_type do
     value(:most_positive)
@@ -156,7 +156,7 @@ defmodule SanbaseWeb.Graphql.SocialDataTypes do
     end
 
     field :project, :project do
-      cache_resolve(&SocialDataResolver.project_from_root_slug/3)
+      cache_resolve(&SocialDataResolver.project_from_root_slug/3, parent_key: [:slug])
     end
 
     field(:summary, non_null(:string))

@@ -78,6 +78,12 @@ defmodule SanbaseWeb.Graphql.Cache do
   A private watchlist in the arguments also puts the user id in the key, so then the
   resolver gets the whole context as well. The field, its parent type and the parent
   (a struct by its type and id, any other map in full) are always in the key.
+
+  A parent that is a plain map is in the key in full, as nothing says which of its fields
+  the resolver reads. For a field on the rows of a long list that is one entry per row
+  even when the rows share what the resolver reads - the `project` of 5,000 signals over
+  20 slugs. `parent_key: [:slug]` names the fields of the parent the resolver reads, so
+  only they are in the key. It has no effect on a struct parent.
   """
 
   defmacro cache_resolve(captured_mfa_ast, opts \\ []) do
@@ -163,11 +169,20 @@ defmodule SanbaseWeb.Graphql.Cache do
     :origin_url,
     :origin_host,
     :origin_host_parts,
-    :rate_limiting_enabled,
+    :rate_limiting_enabled
+  ]
+
+  # The product the request is for and the product of the subscription. The access
+  # restrictions differ per product, and only `include_subscription_in_key: true` puts
+  # the product ids in the key (see `generate_subscription_args/2`; the codes are derived
+  # from the ids), so only then does the resolver get them.
+  @product_context_keys [
     :product_id,
     :product_code,
     :requested_product_id,
-    :requested_product
+    :requested_product,
+    :subscription_product_id,
+    :subscription_product
   ]
 
   @doc false
@@ -201,10 +216,7 @@ defmodule SanbaseWeb.Graphql.Cache do
       permissions: User.Permissions.no_permissions(),
       is_moderator: false
     })
-    |> merge_if(
-      subscription?,
-      Map.take(context, [:subscription_product_id, :subscription_product])
-    )
+    |> merge_if(subscription?, Map.take(context, @product_context_keys))
   end
 
   defp merge_if(map, true, other), do: Map.merge(map, other)
@@ -260,7 +272,7 @@ defmodule SanbaseWeb.Graphql.Cache do
 
         cache_key =
           cache_key(
-            {name, field_key(resolution), root_key(root),
+            {name, field_key(resolution), root_key(root, Keyword.get(opts, :parent_key)),
              generate_subscription_args(context, opts), user_details_args ++ user_scoped_args},
             args,
             opts
@@ -304,8 +316,9 @@ defmodule SanbaseWeb.Graphql.Cache do
   # `%BlockchainAddress{id: nil, address: ..., infrastructure_id: ...}`) is kept in full
   # so distinct unsaved entities do not collide. Any other map is built by the parent
   # resolver and can carry data of its own, like the labels of a watchlist's address, so
-  # all of it is in the key.
-  defp root_key(%module{} = struct) do
+  # all of it is in the key - unless `parent_key: fields` names the fields the resolver
+  # reads, and then only they are.
+  defp root_key(%module{} = struct, _parent_key) do
     ids =
       struct
       |> Map.take([:id, :slug, :word])
@@ -314,7 +327,8 @@ defmodule SanbaseWeb.Graphql.Cache do
     if map_size(ids) == 0, do: struct, else: {module, ids}
   end
 
-  defp root_key(%{} = map), do: map
+  defp root_key(%{} = map, nil), do: map
+  defp root_key(%{} = map, fields) when is_list(fields), do: Map.take(map, fields)
 
   defp generate_user_details_args(%{auth: %{current_user: %{} = user}}, opts) do
     case Keyword.get(opts, :include_user_details_in_key, false) do

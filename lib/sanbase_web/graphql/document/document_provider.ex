@@ -282,46 +282,64 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepth do
     end
   end
 
-  defp operation_depth(%{selections: selections}, fragments),
-    do: selections_depth(selections, 1, fragments, MapSet.new())
+  defp operation_depth(%{selections: selections}, fragments) do
+    {depth, _memo} = selections_depth(selections, fragments, %{}, MapSet.new())
+
+    1 + depth
+  end
 
   defp operation_depth(_, _), do: 0
 
-  defp selections_depth([], depth, _fragments, _seen), do: depth
+  # The depth is how many levels the selections add below the place they are at. It is
+  # the same wherever a fragment is spread, so it is computed once per fragment and kept
+  # in `memo`. Without it fragments that spread each other many times make the walker do
+  # exponential work.
+  defp selections_depth(selections, fragments, memo, in_progress) do
+    Enum.reduce(selections, {0, memo}, fn node, {max_depth, memo} ->
+      {depth, memo} = node_depth(node, fragments, memo, in_progress)
 
-  defp selections_depth(selections, depth, fragments, seen) do
-    selections
-    |> Enum.map(&node_depth(&1, depth, fragments, seen))
-    |> Enum.max(fn -> depth end)
+      {max(max_depth, depth), memo}
+    end)
   end
 
   # Named fragment spreads carry no inline selections, so they resolve against
-  # bp_root.fragments, with visited names tracked so a cyclic fragment graph cannot loop the
-  # walker. Without it a query chains spreads to arbitrary depth while this phase reports 0.
+  # bp_root.fragments. The fragments being walked are tracked in `in_progress` so a
+  # cyclic fragment graph cannot loop the walker. Such a document is rejected by the
+  # validation of the fragment cycles, so its depth does not have to be exact. Without
+  # resolving the spreads a query chains them to arbitrary depth while this phase
+  # reports 0.
   defp node_depth(
          %Absinthe.Blueprint.Document.Fragment.Spread{name: name},
-         depth,
          fragments,
-         seen
+         memo,
+         in_progress
        ) do
     cond do
-      MapSet.member?(seen, name) ->
-        depth
+      is_map_key(memo, name) ->
+        {Map.fetch!(memo, name), memo}
+
+      MapSet.member?(in_progress, name) ->
+        {0, memo}
 
       fragment = Map.get(fragments, name) ->
-        selections_depth(fragment.selections, depth, fragments, MapSet.put(seen, name))
+        {depth, memo} =
+          selections_depth(fragment.selections, fragments, memo, MapSet.put(in_progress, name))
+
+        {depth, Map.put(memo, name, depth)}
 
       true ->
-        depth
+        {0, memo}
     end
   end
 
-  defp node_depth(%{selections: inner}, depth, fragments, seen)
+  defp node_depth(%{selections: inner}, fragments, memo, in_progress)
        when is_list(inner) and inner != [] do
-    selections_depth(inner, depth + 1, fragments, seen)
+    {depth, memo} = selections_depth(inner, fragments, memo, in_progress)
+
+    {depth + 1, memo}
   end
 
-  defp node_depth(_, depth, _fragments, _seen), do: depth
+  defp node_depth(_, _fragments, memo, _in_progress), do: {0, memo}
 end
 
 defmodule SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess do

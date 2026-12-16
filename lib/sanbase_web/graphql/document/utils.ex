@@ -32,36 +32,45 @@ defmodule SanbaseWeb.Graphql.DocumentProvider.Utils do
 
   This also runs for documents that failed validation, so a spread can name a fragment
   that is not defined or that is part of a cycle. Such spreads expand to no fields.
+
+  Every fragment is expanded only once, so the fields of a fragment that is spread more
+  than once are returned once.
   """
   @spec root_fields(Absinthe.Blueprint.t()) :: [Absinthe.Blueprint.Document.Field.t()]
   def root_fields(%{operations: operations, fragments: fragments}) do
     fragments_map = Map.new(fragments, &{&1.name, &1})
 
-    Enum.flat_map(operations, fn %{selections: selections} ->
-      expand_selections(selections, fragments_map)
-    end)
+    {fields, _fragments_map} =
+      Enum.flat_map_reduce(operations, fragments_map, fn %{selections: selections}, acc ->
+        expand_selections(selections, acc)
+      end)
+
+    fields
   end
 
-  # A fragment is removed from the map when it is expanded, so a cycle stops.
+  # A fragment is removed from the map when it is expanded and the map is threaded
+  # through the whole traversal. Every fragment is expanded at most once per document,
+  # so a cycle stops and fragments that spread each other many times cannot make the
+  # work grow exponentially. Spreading a fragment again would only repeat its fields.
   defp expand_selections(selections, fragments_map) do
-    Enum.flat_map(selections, fn
-      %Absinthe.Blueprint.Document.Field{} = field ->
-        [field]
+    Enum.flat_map_reduce(selections, fragments_map, fn
+      %Absinthe.Blueprint.Document.Field{} = field, fragments_map ->
+        {[field], fragments_map}
 
-      %Absinthe.Blueprint.Document.Fragment.Inline{selections: selections} ->
+      %Absinthe.Blueprint.Document.Fragment.Inline{selections: selections}, fragments_map ->
         expand_selections(selections, fragments_map)
 
-      %Absinthe.Blueprint.Document.Fragment.Spread{name: name} ->
+      %Absinthe.Blueprint.Document.Fragment.Spread{name: name}, fragments_map ->
         case Map.pop(fragments_map, name) do
           {%{selections: selections}, fragments_map} ->
             expand_selections(selections, fragments_map)
 
-          {nil, _fragments_map} ->
-            []
+          {nil, fragments_map} ->
+            {[], fragments_map}
         end
 
-      _ ->
-        []
+      _, fragments_map ->
+        {[], fragments_map}
     end)
   end
 

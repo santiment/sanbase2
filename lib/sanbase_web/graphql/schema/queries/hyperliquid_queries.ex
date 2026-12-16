@@ -59,7 +59,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:from, non_null(:datetime))
       arg(:to, non_null(:datetime))
-      arg(:interval, :interval, default_value: "5m")
+      arg(:interval, non_null(:interval), default_value: "5m")
 
       complexity(&Complexity.from_to_interval/3)
       resolve(&HyperliquidLiquidationsResolver.liquidations_timeseries/3)
@@ -75,7 +75,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:from, non_null(:datetime))
       arg(:to, non_null(:datetime))
-      arg(:limit, :integer, default_value: 10_000)
+      arg(:limit, non_null(:integer), default_value: 10_000)
 
       complexity(&HyperliquidLiquidationsResolver.liquidations_complexity/3)
       resolve(&HyperliquidLiquidationsResolver.liquidations/3)

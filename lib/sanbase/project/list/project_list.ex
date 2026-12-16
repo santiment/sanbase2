@@ -148,7 +148,9 @@ defmodule Sanbase.Project.List do
     |> Repo.all()
   end
 
-  def currency_projects_slugs(opts) do
+  def currency_projects_slugs(opts \\ []) do
+    opts = Keyword.put(opts, :preload?, false)
+
     currency_projects_query(opts)
     |> select([p], p.slug)
     |> Repo.all()
@@ -602,6 +604,7 @@ defmodule Sanbase.Project.List do
   defp projects_query(opts) do
     from(
       p in Project,
+      as: :project,
       where: not is_nil(p.slug) and not is_nil(p.ticker)
     )
     |> maybe_preload(opts)
@@ -631,8 +634,7 @@ defmodule Sanbase.Project.List do
     from(
       p in query,
       inner_join: infr in assoc(p, :infrastructure),
-      inner_join: contract in assoc(p, :contract_addresses),
-      where: not is_nil(contract.id) and infr.code == "ETH"
+      where: infr.code == "ETH" and exists(contract_address_exists_query())
     )
   end
 
@@ -640,8 +642,16 @@ defmodule Sanbase.Project.List do
     from(
       p in projects_query(opts),
       left_join: infr in assoc(p, :infrastructure),
-      left_join: contract in assoc(p, :contract_addresses),
-      where: is_nil(contract.id) or is_nil(p.infrastructure_id) or infr.code != "ETH"
+      where:
+        not exists(contract_address_exists_query()) or is_nil(p.infrastructure_id) or
+          infr.code != "ETH"
+    )
+  end
+
+  defp contract_address_exists_query() do
+    from(c in Project.ContractAddress,
+      where: c.project_id == parent_as(:project).id,
+      select: 1
     )
   end
 
@@ -665,15 +675,17 @@ defmodule Sanbase.Project.List do
     |> page(page: page, page_size: page_size)
   end
 
-  # The joins with the contract addresses return a row per address, so the distinct
-  # projects are counted.
+  # Count distinct projects in case a query includes a has_many join.
   #
-  # The min_volume option adds an ordering by rank next to its filter. Postgres
-  # rejects ordering by a non-aggregated column in a query that selects only an
-  # aggregate, so the ordering is dropped.
+  # The min_volume option adds an ordering by rank next to its filter, and a selector
+  # can carry pagination. Postgres rejects ordering by a non-aggregated column in a
+  # query that selects only an aggregate, and an offset >= 1 makes the single count row
+  # disappear so Repo.one/1 returns nil, so ordering and pagination are dropped.
   defp count_projects(query) do
     query
     |> exclude(:order_by)
+    |> exclude(:limit)
+    |> exclude(:offset)
     |> select([p], count(p.id, :distinct))
     |> Repo.one()
   end

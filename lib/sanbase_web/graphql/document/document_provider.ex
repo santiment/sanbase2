@@ -361,63 +361,80 @@ end
 
 defmodule SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess do
   use Absinthe.Phase
+
+  alias SanbaseWeb.Graphql.DocumentProvider.Utils
+
+  @metric_complexity_fields [
+    "timeseries_data",
+    "timeseries_data_json",
+    "timeseries_data_per_slug",
+    "timeseries_data_per_slug_json",
+    "aggregated_timeseries_data"
+  ]
+
   @spec run(Absinthe.Blueprint.t(), Keyword.t()) :: Absinthe.Phase.result_t()
   def run(bp_root, _) do
-    metrics =
-      bp_root.operations
-      |> Enum.flat_map(fn %{selections: selections} ->
-        selections_to_metrics(selections)
-      end)
+    fragments_map = Map.new(bp_root.fragments || [], &{&1.name, &1})
 
-    case metrics do
-      [_ | _] = metrics -> Process.put(:__metric_name_from_get_metric_api__, metrics)
-      _ -> :ok
+    # Absinthe's complexity analysis evaluates every field in the current operation
+    # (including skipped ones), and walks fragments before the operation. Map each
+    # metric subfield by its `source_location` so complexity lookup is order-independent
+    # and never leaks into unrelated queries (like `historyPrice`) or other operations.
+    # Non-skipped occurrences take precedence when a fragment is shared across `getMetric`
+    # fields, while unshared skipped `getMetric` fields still keep their metric weight.
+    non_skipped = metric_fields_by_location(bp_root, fragments_map, skip_excluded?: true)
+    all = metric_fields_by_location(bp_root, fragments_map, skip_excluded?: false)
+    metrics_by_location = Map.merge(all, non_skipped)
+
+    if map_size(metrics_by_location) > 0 do
+      Process.put(:__metric_name_from_get_metric_api__, metrics_by_location)
+    else
+      Process.delete(:__metric_name_from_get_metric_api__)
     end
 
     {:ok, bp_root}
   end
 
-  defp selections_to_metrics(selections) do
-    selections
-    |> Enum.flat_map(fn
-      %{name: name, argument_data: %{metric: metric}} = struct ->
-        case Sanbase.Utils.Inflect.underscore(name) do
-          "get_metric" ->
-            get_metric_selections_to_metrics(struct.selections, metric)
+  defp metric_fields_by_location(bp_root, fragments_map, opts) do
+    bp_root
+    |> Utils.root_fields(opts)
+    |> Enum.filter(&get_metric_field?/1)
+    |> Enum.group_by(fn %{name: name, alias: alias} -> alias || name end)
+    |> Enum.reduce(%{}, fn {_response_key, fields}, acc ->
+      # Absinthe merges sibling fields with the same response key into the last one
+      # (keeping its arguments while flattening every sibling's selections into it).
+      # Attribute every metric subfield in the group to all metrics in the group so
+      # complexity analysis uses the highest weight among them.
+      metrics = Enum.map(fields, & &1.argument_data.metric) |> Enum.uniq()
 
-          _ ->
-            []
-        end
-
-      _ ->
-        []
+      Enum.reduce(fields, acc, fn %{selections: selections}, acc ->
+        put_metric_subfields(acc, selections, fragments_map, metrics, opts)
+      end)
     end)
   end
 
-  defp get_metric_selections_to_metrics(selections, metric) do
-    selections =
-      Enum.map(selections, fn
-        %{name: name} -> name |> Sanbase.Utils.Inflect.underscore()
-        _ -> nil
-      end)
-      |> Enum.reject(&is_nil/1)
+  defp get_metric_field?(%{name: name, argument_data: %{metric: _}, selections: selections})
+       when is_list(selections) do
+    Sanbase.Utils.Inflect.underscore(name) == "get_metric"
+  end
 
-    # The metric name goes in 0, 1 or 2 times: `timeseries_data` and
-    # `aggregated_timeseries_data` each run the complexity code once and each remove the
-    # name. `timeseries_data_complexity` does not take that path, and `histogram_data` has
-    # no complexity checks yet.
-    temp =
-      selections --
-        [
-          "timeseries_data",
-          "timeseries_data_json",
-          "timeseries_data_per_slug",
-          "timeseries_data_per_slug_json",
-          "aggregated_timeseries_data"
-        ]
+  defp get_metric_field?(_), do: false
 
-    common_parts = selections -- temp
+  defp put_metric_subfields(acc, selections, fragments_map, metrics, opts) do
+    selections
+    |> Utils.expand_selections(fragments_map, opts)
+    |> Enum.reduce(acc, fn
+      %{name: name, source_location: source_location}, acc when not is_nil(source_location) ->
+        if Sanbase.Utils.Inflect.underscore(name) in @metric_complexity_fields do
+          Map.update(acc, source_location, metrics, fn existing ->
+            Enum.uniq(metrics ++ existing)
+          end)
+        else
+          acc
+        end
 
-    Enum.map(common_parts, fn _ -> metric end)
+      _, acc ->
+        acc
+    end)
   end
 end

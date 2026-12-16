@@ -218,6 +218,29 @@ defmodule SanbaseWeb.Graphql.ProjectApiMinVolumeTest do
       end
     end
 
+    test "selector pagination is ignored when counting projects", context do
+      result =
+        projects_count(context.conn, "(selector: { pagination: { page: 2, pageSize: 1 } })")
+
+      assert result == %{
+               "projectsCount" => context.projects_count,
+               "erc20ProjectsCount" => context.erc20_projects_count,
+               "currencyProjectsCount" => context.currency_projects_count
+             }
+
+      result =
+        projects_count(
+          context.conn,
+          "(minVolume: 2000, selector: { pagination: { page: 3, pageSize: 2 } })"
+        )
+
+      assert result == %{
+               "projectsCount" => 3,
+               "erc20ProjectsCount" => 1,
+               "currencyProjectsCount" => 2
+             }
+    end
+
     defp projects_count(conn, args) do
       query = """
       {

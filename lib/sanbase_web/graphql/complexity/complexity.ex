@@ -8,7 +8,7 @@ defmodule SanbaseWeb.Graphql.Complexity do
              calculate_complexity: 5,
              interval_seconds: 1,
              years_difference_weighted: 2,
-             metric_from_get_metric_api: 0
+             metric_from_get_metric_api: 1
            ]
   @doc ~S"""
   Returns the complexity as a real number.
@@ -28,8 +28,11 @@ defmodule SanbaseWeb.Graphql.Complexity do
   def from_to_interval(_, _, %Absinthe.Complexity{context: %{auth: %{auth_method: :basic}}}),
     do: 0
 
-  def from_to_interval(args, child_complexity, %Absinthe.Complexity{context: context}) do
-    from_to_interval(args, child_complexity, context, metric_from_get_metric_api())
+  def from_to_interval(args, child_complexity, %Absinthe.Complexity{
+        context: context,
+        definition: definition
+      }) do
+    from_to_interval(args, child_complexity, context, metric_from_get_metric_api(definition))
   end
 
   @doc ~s"""
@@ -55,9 +58,9 @@ defmodule SanbaseWeb.Graphql.Complexity do
   def from_to_interval_selector_weight(
         args,
         child_complexity,
-        %Absinthe.Complexity{context: context}
+        %Absinthe.Complexity{context: context, definition: definition}
       ) do
-    metric = metric_from_get_metric_api()
+    metric = metric_from_get_metric_api(definition)
 
     args
     |> calculate_complexity(child_complexity, context, metric, use_selector_weight: true)
@@ -205,22 +208,25 @@ defmodule SanbaseWeb.Graphql.Complexity do
     Enum.max([1, length(slugs) * @assets_count_weight])
   end
 
-  # The name comes from the manually passed %Absinthe.Resolution{}, or one `getMetric`
-  # resolution would pass here twice and remove two metrics.
-  # Absinthe's complexity analysis does not expose the parent `getMetric` arguments,
-  # so the preprocess phase puts the metric names in the process dictionary.
-  defp metric_from_get_metric_api() do
+  # Absinthe's complexity analysis does not expose the parent `getMetric` arguments, so
+  # `Complexity.Preprocess` maps each metric subfield's `source_location` to its metric
+  # name(s) in the process dictionary. When a fragment is spread under multiple `getMetric`
+  # fields, the highest complexity weight wins so complexity is never underestimated.
+  defp metric_from_get_metric_api(%{source_location: source_location})
+       when not is_nil(source_location) do
     case Process.get(:__metric_name_from_get_metric_api__) do
-      [metric | rest] ->
-        # Batched requests resolve in list order, so put the list back without this
-        # metric and the next one is fetched correctly.
-        Process.put(:__metric_name_from_get_metric_api__, rest)
+      %{^source_location => [metric]} ->
         metric
+
+      %{^source_location => [_ | _] = metrics} ->
+        Enum.max_by(metrics, &complexity_weight/1)
 
       _ ->
         nil
     end
   end
+
+  defp metric_from_get_metric_api(_definition), do: nil
 
   defp interval_seconds(args) do
     case Map.get(args, :interval, "") do

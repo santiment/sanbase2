@@ -15,28 +15,22 @@ defmodule SanbaseWeb.Graphql.Middlewares.TransformResolution do
     definition.name
     |> Macro.underscore()
     |> String.to_existing_atom()
-    |> do_call(definition.alias, resolution)
+    |> do_call(definition.alias || definition.name, resolution)
   end
 
-  defp do_call(:get_metric, alias, %Resolution{context: context} = resolution) do
+  defp do_call(:get_metric, response_key, %Resolution{context: context} = resolution) do
     %{arguments: %{metric: metric}} = resolution
     version = Map.get(resolution.arguments, :version, Sanbase.Metric.default_version())
     selectors = get_selectors(resolution)
-    # In case of no alias, use the query name as alias. It is guaranteed that if there are two
-    # of the same queries in a document, at least one of them will have an alias,
-    # otherwise we get name collision.
-    elem = {:get_metric, alias || "getMetric", metric, selectors, version}
+    elem = {:get_metric, response_key, metric, selectors, version}
 
     %{resolution | context: Map.update(context, :__get_query_name_arg__, [elem], &[elem | &1])}
   end
 
-  defp do_call(:get_signal, alias, %Resolution{context: context} = resolution) do
+  defp do_call(:get_signal, response_key, %Resolution{context: context} = resolution) do
     %{arguments: %{signal: signal}} = resolution
     selectors = get_selectors(resolution)
-    # In case of no alias, use the query name as alias. It is guaranteed that if there are two
-    # of the same queries in a document, at least one of them will have an alias,
-    # otherwise we get name collision.
-    elem = {:get_signal, alias || "getSignal", signal, selectors}
+    elem = {:get_signal, response_key, signal, selectors}
 
     %{resolution | context: Map.update(context, :__get_query_name_arg__, [elem], &[elem | &1])}
   end
@@ -53,7 +47,8 @@ defmodule SanbaseWeb.Graphql.Middlewares.TransformResolution do
     "aggregatedTimeseriesData"
   ]
   defp get_selectors(%Resolution{} = resolution) do
-    resolution.definition.selections
+    resolution
+    |> Absinthe.Resolution.project()
     |> Enum.map(fn
       %Absinthe.Blueprint.Document.Field{name: name} = field ->
         case Sanbase.Utils.Inflect.camelize(name, :lower) do
@@ -64,7 +59,6 @@ defmodule SanbaseWeb.Graphql.Middlewares.TransformResolution do
             nil
         end
 
-      # Inline fragments and fragment spreads carry no selector
       _ ->
         nil
     end)

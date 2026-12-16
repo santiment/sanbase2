@@ -300,6 +300,66 @@ defmodule SanbaseWeb.Graphql.DocumentOperationsAndDirectivesTest do
     end
   end
 
+  describe "alias collision handling in API call exporting" do
+    test "aliases differing only by underscore or case are exported and counted separately",
+         context do
+      %{conn: conn, apikey: apikey} = context
+
+      document = """
+      query {
+        a: getMetric(metric: "price_usd") { metadata { metric } }
+        a_: getMetric(metric: "mvrv_usd") { metadata { metric } }
+        _a: getMetric(metric: "volume_usd") { metadata { metric } }
+        A: getMetric(metric: "marketcap_usd") { metadata { metric } }
+      }
+      """
+
+      result = run(conn, document, %{})
+      refute Map.has_key?(result, "errors"), inspect(result["errors"])
+      assert result["data"] |> Map.keys() |> Enum.sort() == ["A", "_a", "a", "a_"]
+
+      assert exported_queries(apikey) == [
+               "getMetric|marketcap_usd",
+               "getMetric|mvrv_usd",
+               "getMetric|price_usd",
+               "getMetric|volume_usd"
+             ]
+    end
+
+    test "an error on one colliding alias does not suppress export of the succeeding alias",
+         context do
+      %{conn: conn, apikey: apikey} = context
+
+      document = """
+      query {
+        a: getMetric(metric: "price_usd") { metadata { metric } }
+        a_: getMetric(metric: "nonexistent_metric_xyz") { metadata { metric } }
+      }
+      """
+
+      result = run(conn, document, %{})
+      assert result["data"]["a"] == %{"metadata" => %{"metric" => "price_usd"}}
+      assert is_list(result["errors"])
+
+      assert exported_queries(apikey) == ["getMetric|price_usd"]
+    end
+
+    test "unaliased snake_case get_metric still exports with metric name", context do
+      %{conn: conn, apikey: apikey} = context
+
+      document = """
+      query {
+        get_metric(metric: "price_usd") { metadata { metric } }
+      }
+      """
+
+      result = run(conn, document, %{})
+      refute Map.has_key?(result, "errors"), inspect(result["errors"])
+
+      assert exported_queries(apikey) == ["getMetric|price_usd"]
+    end
+  end
+
   defp run(conn, document, variables, operation_name \\ nil) do
     params = %{"query" => document, "variables" => variables}
 

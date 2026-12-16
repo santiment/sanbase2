@@ -363,6 +363,41 @@ defmodule SanbaseWeb.Graphql.ApiCallDataApiTest do
     assert api_calls == ["allErc20Projects", "allProjects", "currentUser", "projectsCount"]
   end
 
+  test "fragments that spread each other many times are expanded once" do
+    # Expanding every spread separately doubles the work at each of the 60 levels
+    fragments =
+      for i <- 1..60 do
+        %Absinthe.Blueprint.Document.Fragment.Named{
+          name: "f#{i}",
+          type_condition: nil,
+          selections: [
+            %Absinthe.Blueprint.Document.Fragment.Spread{name: "f#{i + 1}"},
+            %Absinthe.Blueprint.Document.Fragment.Spread{name: "f#{i + 1}"}
+          ]
+        }
+      end
+
+    last_fragment = %Absinthe.Blueprint.Document.Fragment.Named{
+      name: "f61",
+      type_condition: nil,
+      selections: [%Absinthe.Blueprint.Document.Field{name: "allProjects"}]
+    }
+
+    blueprint = %Absinthe.Blueprint{
+      fragments: [last_fragment | fragments],
+      operations: [
+        %Absinthe.Blueprint.Document.Operation{
+          name: nil,
+          type: :query,
+          selections: [%Absinthe.Blueprint.Document.Fragment.Spread{name: "f1"}]
+        }
+      ]
+    }
+
+    assert [%{name: "allProjects"}] =
+             SanbaseWeb.Graphql.DocumentProvider.Utils.root_fields(blueprint)
+  end
+
   test "invalid top-level fragments return a validation error", context do
     %{conn: conn, apikey: apikey} = context
 
@@ -392,6 +427,261 @@ defmodule SanbaseWeb.Graphql.ApiCallDataApiTest do
     Sanbase.KafkaExporter.flush(:api_call_exporter)
 
     assert get_exported_api_calls(apikey) == []
+  end
+
+  describe "getMetric document with variables and many fragments" do
+    # The variables of the document that the frontend sends. Only some of them are
+    # provided by the tests.
+    @get_metric_variables """
+    $metric: String!
+    $from: DateTime!
+    $to: DateTime!
+    $slug: String
+    $watchlistSlug: String
+    $text: String
+    $slugs: [String]
+    $interval: interval
+    $transform: TimeseriesMetricTransformInputObject
+    $holdersCount: Int
+    $market_segments: [String]
+    $ignored_slugs: [String]
+    $source: String
+    $owner: String
+    $label: String
+    $labels: [String]
+    $aggregation: Aggregation
+    $label_fqn: String
+    $address: String
+    $nftAddress: String
+    $includeIncompleteData: Boolean = true
+    $ecosystems: [String]
+    """
+
+    @timeseries_field """
+    timeseriesData: timeseriesDataJson(
+      selector: {
+        slug: $slug
+        address: $nftAddress
+        contractAddress: $address
+        watchlistSlug: $watchlistSlug
+        text: $text
+        slugs: $slugs
+        labels: $labels
+        holdersCount: $holdersCount
+        market_segments: $market_segments
+        ignored_slugs: $ignored_slugs
+        source: $source
+        owner: $owner
+        label: $label
+        labelFqn: $label_fqn
+        ecosystems: $ecosystems
+      }
+      from: $from
+      to: $to
+      interval: $interval
+      transform: $transform
+      aggregation: $aggregation
+      includeIncompleteData: $includeIncompleteData
+      fields: {datetime: "d", value: "v"}
+    )
+    """
+
+    # The queries are at the top level of the operation
+    @plain_document """
+    query getMetric(#{@get_metric_variables}) {
+      getMetric(metric: $metric) {
+        #{@timeseries_field}
+        metadata { metric }
+      }
+      nvt: getMetric(metric: "nvt") {
+        #{@timeseries_field}
+      }
+      projectsCount { projectsCount erc20ProjectsCount }
+    }
+    """
+
+    # The same queries, but reached only through named and inline fragments. The named
+    # fragments spread other fragments and `timeseries` is spread more than once.
+    @fragments_document """
+    query getMetric(#{@get_metric_variables}) {
+      ...metricQueries
+      ... on RootQueryType {
+        projectsCount { ...counts }
+      }
+    }
+
+    fragment metricQueries on RootQueryType {
+      getMetric(metric: $metric) {
+        ...timeseries
+        ...metricMetadata
+      }
+      ...nvtQuery
+    }
+
+    fragment nvtQuery on RootQueryType {
+      nvt: getMetric(metric: "nvt") {
+        ... on Metric { ...timeseries }
+      }
+    }
+
+    fragment timeseries on Metric {
+      #{@timeseries_field}
+    }
+
+    fragment metricMetadata on Metric {
+      metadata { ...metadataFields }
+    }
+
+    fragment metadataFields on MetricMetadata { metric }
+
+    fragment counts on ProjectsCount { projectsCount erc20ProjectsCount }
+    """
+
+    setup context do
+      Mimic.stub(Sanbase.Clickhouse.MetricAdapter, :timeseries_data, fn
+        "mvrv_usd", _, _, _, _, _ ->
+          {:ok, [%{datetime: context.from, value: 1.5}, %{datetime: context.to, value: 2.5}]}
+
+        "nvt", _, _, _, _, _ ->
+          {:ok, [%{datetime: context.from, value: 10.0}]}
+      end)
+
+      variables = %{
+        "metric" => "mvrv_usd",
+        "from" => DateTime.to_iso8601(context.from),
+        "to" => DateTime.to_iso8601(context.to),
+        "slug" => context.project.slug,
+        "interval" => "1d",
+        "aggregation" => "LAST"
+      }
+
+      %{variables: variables}
+    end
+
+    test "the fragments document returns the same data as the plain one", context do
+      %{conn: conn, apikey: apikey, variables: variables} = context
+
+      plain = run_document(conn, @plain_document, variables)
+      fragments = run_document(conn, @fragments_document, variables)
+
+      refute Map.has_key?(plain, "errors")
+      refute Map.has_key?(fragments, "errors")
+      assert fragments == plain
+
+      assert fragments["data"] == %{
+               "getMetric" => %{
+                 "timeseriesData" => [
+                   %{"d" => "2019-01-05T00:00:00Z", "v" => 1.5},
+                   %{"d" => "2019-01-06T00:00:00Z", "v" => 2.5}
+                 ],
+                 "metadata" => %{"metric" => "mvrv_usd"}
+               },
+               "nvt" => %{"timeseriesData" => [%{"d" => "2019-01-05T00:00:00Z", "v" => 10.0}]},
+               "projectsCount" => %{"projectsCount" => 2, "erc20ProjectsCount" => 0}
+             }
+
+      Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+      api_calls = get_exported_api_calls(apikey) |> Enum.map(& &1["query"]) |> Enum.sort()
+
+      # Each document exports its three queries
+      assert api_calls ==
+               Enum.sort(
+                 List.duplicate("getMetric|mvrv_usd", 2) ++
+                   List.duplicate("getMetric|nvt", 2) ++ List.duplicate("projectsCount", 2)
+               )
+    end
+
+    test "optional variables can be provided or left out", context do
+      %{conn: conn, variables: variables} = context
+
+      variables_list = [
+        # A list of slugs instead of a single slug
+        variables |> Map.delete("slug") |> Map.put("slugs", [context.project.slug]),
+        # The variable with a default value is overridden
+        Map.put(variables, "includeIncompleteData", false),
+        # Optional variables explicitly set to null
+        Map.merge(variables, %{"watchlistSlug" => nil, "labels" => nil}),
+        Map.put(variables, "transform", nil),
+        # An input object variable
+        Map.put(variables, "transform", %{"type" => "moving_average", "movingAverageBase" => 2}),
+        # Optional variables that are not selector-defining are left out
+        Map.drop(variables, ["interval", "aggregation"])
+      ]
+
+      for variables <- variables_list do
+        plain = run_document(conn, @plain_document, variables)
+        fragments = run_document(conn, @fragments_document, variables)
+
+        refute Map.has_key?(fragments, "errors"), inspect(fragments["errors"])
+        assert %{"getMetric" => _, "nvt" => _, "projectsCount" => _} = fragments["data"]
+        assert fragments == plain
+      end
+    end
+
+    test "invalid variables return the same errors as in the plain document", context do
+      %{conn: conn, apikey: apikey, variables: variables} = context
+
+      variables_list = [
+        # Required variables are missing
+        Map.delete(variables, "from"),
+        Map.delete(variables, "metric"),
+        %{},
+        # Wrong types
+        Map.put(variables, "holdersCount", "not a number"),
+        Map.put(variables, "from", "not a datetime"),
+        Map.put(variables, "aggregation", "NOT_AN_AGGREGATION"),
+        Map.put(variables, "transform", %{"noSuchField" => 1})
+      ]
+
+      for variables <- variables_list do
+        plain = run_document(conn, @plain_document, variables)
+        fragments = run_document(conn, @fragments_document, variables)
+
+        assert [_ | _] = fragments["errors"]
+        refute Map.has_key?(fragments, "data")
+
+        assert error_messages(fragments) == error_messages(plain)
+      end
+
+      Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+      assert get_exported_api_calls(apikey) == []
+    end
+
+    test "an error in one of the queries does not affect the others", context do
+      %{conn: conn, apikey: apikey, variables: variables} = context
+
+      # The metric does not exist, so only the first getMetric fails
+      variables = Map.put(variables, "metric", "no_such_metric")
+
+      plain = run_document(conn, @plain_document, variables)
+      fragments = run_document(conn, @fragments_document, variables)
+
+      assert error_messages(fragments) == error_messages(plain)
+      assert [%{"path" => ["getMetric" | _]}] = fragments["errors"]
+      assert fragments["data"] == plain["data"]
+      assert %{"getMetric" => nil, "nvt" => %{}, "projectsCount" => %{}} = fragments["data"]
+
+      Sanbase.KafkaExporter.flush(:api_call_exporter)
+
+      api_calls = get_exported_api_calls(apikey) |> Enum.map(& &1["query"]) |> Enum.sort()
+
+      assert api_calls == ["getMetric|nvt", "getMetric|nvt", "projectsCount", "projectsCount"]
+    end
+
+    defp run_document(conn, document, variables) do
+      conn
+      |> post("/graphql", %{"query" => document, "variables" => variables})
+      |> json_response(200)
+    end
+
+    # An error is reported once for every place in the document that has it. The plain
+    # document writes the timeseries field twice and the fragments document once, so
+    # only the distinct messages are the same.
+    defp error_messages(result) do
+      result["errors"] |> Enum.map(& &1["message"]) |> Enum.uniq() |> Enum.sort()
+    end
   end
 
   # InMemoryKafka.Producer is a global singleton Agent shared across all tests.

@@ -19,6 +19,10 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     # before the column existed - those fall back to matching by user and
     # creation time, see with_subscriptions/1.
     field(:subscription_ids, {:array, :integer}, default: [])
+    # The subscriptions are `active` with a 100% coupon instead of `trialing`, so the
+    # user also gets what is not available during a trial, e.g. point-in-time metric
+    # versions.
+    field(:grant_as_active, :boolean, default: false)
     belongs_to(:user, User)
 
     timestamps()
@@ -30,7 +34,8 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
       :user_id,
       :trial_days,
       :plans,
-      :subscription_ids
+      :subscription_ids,
+      :grant_as_active
     ])
     |> stringify_plans(attrs)
   end
@@ -106,33 +111,48 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     )
   end
 
-  def create_promo_trial(%{"plans" => plans, "trial_days" => trial_days, "user_id" => user_id}) do
-    create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id})
+  @doc """
+  Grant a user free subscriptions that end after `trial_days` days.
+
+  By default the subscriptions are `trialing`. With `grant_as_active: true` they are
+  `active`, paid for by a 100% coupon.
+  """
+  def create_promo_trial(
+        %{"plans" => plans, "trial_days" => trial_days, "user_id" => user_id} = params
+      ) do
+    create_promo_trial(%{
+      plans: plans,
+      trial_days: trial_days,
+      user_id: user_id,
+      grant_as_active: params["grant_as_active"] in [true, "true"]
+    })
   end
 
-  def create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id})
+  def create_promo_trial(%{plans: plans, trial_days: trial_days, user_id: user_id} = params)
       when is_list(plans) do
     user_id = maybe_convert_to_integer(user_id)
     {:ok, user} = User.by_id(user_id)
     plans = Enum.map(plans, &maybe_convert_to_integer/1)
     trial_days = maybe_convert_to_integer(trial_days)
 
-    create_promo_subscriptions(user, plans, trial_days)
+    create_promo_subscriptions(user, plans, trial_days, Map.get(params, :grant_as_active, false))
   end
 
-  def create_promo_trial(%{plan_id: plan_id, trial_days: trial_days, user_id: user_id}) do
+  def create_promo_trial(%{plan_id: plan_id, trial_days: trial_days, user_id: user_id} = params) do
     plan_id = maybe_convert_to_integer(plan_id)
     {:ok, user} = User.by_id(user_id)
     trial_days = maybe_convert_to_integer(trial_days)
 
-    create_promo_subscription(user, plan_id, trial_days)
+    create_promo_subscription(user, plan_id, trial_days, Map.get(params, :grant_as_active, false))
   end
 
-  defp create_promo_subscriptions(%User{} = user, plans, trial_days) when is_list(plans) do
+  defp create_promo_subscriptions(%User{} = user, plans, trial_days, grant_as_active)
+       when is_list(plans) do
     with {:ok, user} <- Billing.create_or_update_stripe_customer(user),
-         {:ok, subscriptions} <- promo_subscribe(user, plans, trial_days),
+         {:ok, coupon_id} <- promo_coupon_id(grant_as_active, length(plans)),
+         {:ok, subscriptions} <- promo_subscribe(user, plans, trial_days, coupon_id),
          {:ok, _promo_trial} <-
-           insert_promo_trial_record(user.id, plans, trial_days, subscriptions) do
+           insert_promo_trial_record(user.id, plans, trial_days, subscriptions, grant_as_active) do
       {:ok, subscriptions}
     else
       {:error, error} ->
@@ -140,11 +160,18 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp create_promo_subscription(%User{} = user, plan_id, trial_days) do
+  defp create_promo_subscription(%User{} = user, plan_id, trial_days, grant_as_active) do
     with {:ok, user} <- Billing.create_or_update_stripe_customer(user),
-         {:ok, subscription} <- promo_subscribe(user, plan_id, trial_days),
+         {:ok, coupon_id} <- promo_coupon_id(grant_as_active, 1),
+         {:ok, subscription} <- promo_subscribe(user, plan_id, trial_days, coupon_id),
          {:ok, _promo_trial} <-
-           insert_promo_trial_record(user.id, [plan_id], trial_days, [subscription]) do
+           insert_promo_trial_record(
+             user.id,
+             [plan_id],
+             trial_days,
+             [subscription],
+             grant_as_active
+           ) do
       {:ok, subscription}
     else
       {:error, error} ->
@@ -152,7 +179,22 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp insert_promo_trial_record(user_id, plans, trial_days, subscriptions) do
+  # Redeemable only by the subscriptions of this grant.
+  defp promo_coupon_id(true, subscriptions_count) do
+    with {:ok, coupon} <-
+           StripeApi.create_promo_coupon(%{
+             name: "Promo trial",
+             percent_off: 100,
+             duration: "forever",
+             max_redemptions: subscriptions_count
+           }) do
+      {:ok, coupon.id}
+    end
+  end
+
+  defp promo_coupon_id(_grant_as_active, _subscriptions_count), do: {:ok, nil}
+
+  defp insert_promo_trial_record(user_id, plans, trial_days, subscriptions, grant_as_active) do
     plan_ids = Enum.map(plans, &to_string/1)
     subscription_ids = subscriptions |> List.wrap() |> Enum.map(& &1.id)
 
@@ -161,33 +203,41 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
       user_id: user_id,
       trial_days: trial_days,
       plans: plan_ids,
-      subscription_ids: subscription_ids
+      subscription_ids: subscription_ids,
+      grant_as_active: grant_as_active
     })
     |> Sanbase.Repo.insert()
   end
 
-  defp promo_subscribe(user, plan_ids, trial_days) when is_list(plan_ids) do
+  defp promo_subscribe(user, plan_ids, trial_days, coupon_id) when is_list(plan_ids) do
     subscriptions =
       Plan.by_ids(plan_ids)
-      |> Enum.map(&subscribe_to_plan(user, &1, trial_days))
+      |> Enum.map(&subscribe_to_plan(user, &1, trial_days, coupon_id))
 
     groups = Enum.group_by(subscriptions, fn {ok_or_error, _} -> ok_or_error end)
 
     if errors = Map.get(groups, :error) do
+      if coupon_id, do: cancel_created(Map.get(groups, :ok, []))
+
       hd(errors)
     else
       {:ok, Map.get(groups, :ok, []) |> Enum.map(&elem(&1, 1))}
     end
   end
 
-  defp promo_subscribe(user, plan_id, trial_days) do
+  defp promo_subscribe(user, plan_id, trial_days, coupon_id) do
     plan = Plan.by_id(plan_id)
 
-    subscribe_to_plan(user, plan, trial_days)
+    subscribe_to_plan(user, plan, trial_days, coupon_id)
   end
 
-  defp subscribe_to_plan(user, plan, trial_days) do
-    subscription_data = promotional_subsciption_data(user, plan, trial_days)
+  # No promo trial record is stored on an error, and without one an active free
+  # subscription is not recognised by `active_grant?/1`.
+  defp cancel_created(created),
+    do: Enum.each(created, fn {:ok, subscription} -> cancel_subscription(subscription) end)
+
+  defp subscribe_to_plan(user, plan, trial_days, coupon_id) do
+    subscription_data = promotional_subsciption_data(user, plan, trial_days, coupon_id)
 
     with {:ok, stripe_sub} <- StripeApi.create_subscription(subscription_data),
          {:ok, subscription} <- Subscription.create_subscription_db(stripe_sub, user, plan) do
@@ -195,15 +245,33 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp promotional_subsciption_data(user, plan, trial_days) do
-    trial_end_unix = Timex.shift(Timex.now(), days: trial_days) |> DateTime.to_unix()
+  defp promotional_subsciption_data(user, plan, trial_days, coupon_id) do
+    end_unix = Timex.shift(Timex.now(), days: trial_days) |> DateTime.to_unix()
 
-    %{
-      customer: user.stripe_customer_id,
-      items: [%{plan: plan.stripe_id}],
-      trial_end: trial_end_unix,
-      cancel_at: trial_end_unix - 60
-    }
+    %{customer: user.stripe_customer_id, items: [%{plan: plan.stripe_id}]}
+    |> Map.merge(end_params(end_unix, not is_nil(coupon_id)))
+    |> then(&if(coupon_id, do: Map.put(&1, :coupon, coupon_id), else: &1))
+  end
+
+  # A trial is cancelled just before its end, so that it is never charged.
+  defp end_params(end_unix, false = _grant_as_active),
+    do: %{trial_end: end_unix, cancel_at: end_unix - 60}
+
+  defp end_params(end_unix, true = _grant_as_active),
+    do: %{cancel_at: end_unix, proration_behavior: "none"}
+
+  @doc """
+  Whether the subscription is a free `active` one, granted with `grant_as_active`.
+
+  Its 100% coupon and end date stay on it when it is changed in Stripe, so it must not
+  be moved to another plan, renewed or have its cancellation date changed by the user.
+  """
+  @spec active_grant?(%Subscription{}) :: boolean()
+  def active_grant?(%Subscription{id: id, user_id: user_id}) do
+    from(pt in __MODULE__,
+      where: pt.user_id == ^user_id and pt.grant_as_active and ^id in pt.subscription_ids
+    )
+    |> Sanbase.Repo.exists?()
   end
 
   # ---------------------------------------------------------------------------
@@ -301,7 +369,8 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
   `trial_days` is the total length counted from the day the trial was granted, not
   an increment - passing a smaller number than the current one shortens the trial.
   Every still trialing subscription gets both its `trial_end` and the `cancel_at`
-  that ends it just before the first charge moved to the new date. The local
+  that ends it just before the first charge moved to the new date. Subscriptions
+  granted as active have no `trial_end`, only their `cancel_at` is moved. The local
   promo trial record is only updated once every Stripe call has succeeded.
   """
   @spec update_trial_days(%__MODULE__{}, pos_integer()) ::
@@ -368,15 +437,17 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
   end
 
   defp do_update_trial_days(promo_trial, trial_days, trial_end) do
-    case Enum.filter(subscriptions(promo_trial), &(&1.status == :trialing)) do
+    status = running_status(promo_trial)
+
+    case Enum.filter(subscriptions(promo_trial), &(&1.status == status)) do
       [] ->
         {:error,
-         "No trialing subscriptions left - they have already been cancelled or their trials ended."}
+         "No #{status} subscriptions left - they have already been cancelled or their trials ended."}
 
       subscriptions ->
         {updated, errors} =
           subscriptions
-          |> Enum.map(&move_trial_end(&1, trial_end))
+          |> Enum.map(&move_trial_end(&1, trial_end, promo_trial.grant_as_active))
           |> Enum.split_with(&match?({:ok, _}, &1))
 
         case errors do
@@ -397,15 +468,22 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp move_trial_end(%Subscription{stripe_id: stripe_id} = subscription, trial_end)
-       when is_binary(stripe_id) do
-    trial_end_unix = DateTime.to_unix(trial_end)
+  @doc "The status the subscriptions of the promo trial have until it ends."
+  @spec running_status(%__MODULE__{}) :: :active | :trialing
+  def running_status(%__MODULE__{grant_as_active: true}), do: :active
+  def running_status(%__MODULE__{}), do: :trialing
 
-    params = %{
-      trial_end: trial_end_unix,
-      cancel_at: trial_end_unix - 60,
-      proration_behavior: "none"
-    }
+  defp move_trial_end(
+         %Subscription{stripe_id: stripe_id} = subscription,
+         trial_end,
+         grant_as_active
+       )
+       when is_binary(stripe_id) do
+    params =
+      trial_end
+      |> DateTime.to_unix()
+      |> end_params(grant_as_active)
+      |> Map.put(:proration_behavior, "none")
 
     with {:ok, stripe_subscription} <- StripeApi.update_subscription(stripe_id, params),
          {:ok, db_subscription} <-
@@ -414,7 +492,7 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     end
   end
 
-  defp move_trial_end(%Subscription{id: id}, _trial_end),
+  defp move_trial_end(%Subscription{id: id}, _trial_end, _grant_as_active),
     do: {:error, "Subscription ##{id} has no Stripe id and cannot be updated."}
 
   # Promo subscriptions are created in Stripe seconds before the promo trial row

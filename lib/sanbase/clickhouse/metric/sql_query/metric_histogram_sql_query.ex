@@ -45,7 +45,7 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramSqlQuery do
           FROM intraday_metrics
           WHERE
             #{metric_id_filter("price_usd", argument_name: "price_metric")} AND
-            #{asset_id_filter(%{slug: slug}, argument_name: "slug")} AND
+            #{asset_id_filter(%{slug: slug}, argument_name: "slug")}
           GROUP BY dt
         )
         GROUP BY t

@@ -10,7 +10,26 @@ defmodule SanbaseWeb.Graphql.Resolvers.EcosystemResolver do
     Sanbase.Ecosystem.get_ecosystems_with_projects(ecosystems)
   end
 
-  def aggregated_timeseries_data(%{name: ecosystem}, args, %{context: %{loader: loader}}) do
+  def aggregated_timeseries_data(root, args, resolution) do
+    with :ok <- Sanbase.Ecosystem.Metric.validate_metric(args.metric) do
+      get_aggregated_timeseries_data(root, args, resolution)
+    end
+  end
+
+  def timeseries_data(
+        root,
+        %{from: from, to: to, interval: interval} = args,
+        resolution
+      ) do
+    with :ok <- Sanbase.Ecosystem.Metric.validate_metric(args.metric),
+         {:ok, transform} <- MetricTransform.args_to_transform(args),
+         {:ok, from} <- MetricTransform.calibrate_transform_params(transform, from, to, interval) do
+      args = Map.merge(args, %{original_from: args[:from], from: from, transform: transform})
+      get_timeseries_data(root, args, resolution)
+    end
+  end
+
+  defp get_aggregated_timeseries_data(%{name: ecosystem}, args, %{context: %{loader: loader}}) do
     loader
     |> Dataloader.load(SanbaseDataloader, :ecosystem_aggregated_metric_data, {ecosystem, args})
     |> on_load(fn loader ->
@@ -24,18 +43,6 @@ defmodule SanbaseWeb.Graphql.Resolvers.EcosystemResolver do
         value -> {:ok, value}
       end
     end)
-  end
-
-  def timeseries_data(
-        root,
-        %{from: from, to: to, interval: interval} = args,
-        resolution
-      ) do
-    with {:ok, transform} <- MetricTransform.args_to_transform(args),
-         {:ok, from} <- MetricTransform.calibrate_transform_params(transform, from, to, interval) do
-      args = Map.merge(args, %{original_from: args[:from], from: from, transform: transform})
-      get_timeseries_data(root, args, resolution)
-    end
   end
 
   defp get_timeseries_data(%{name: ecosystem}, args, %{context: %{loader: loader}}) do

@@ -80,20 +80,6 @@ defmodule Sanbase.Accounts.DeletionTest do
                "delete_events" => true,
                "delete_recordings" => true
              }
-
-      user_id = to_string(user.id)
-
-      assert [
-               %{path: "/token"},
-               %{
-                 path: "/v1alpha/properties/111:submitUserDeletion",
-                 body: %{"userId" => ^user_id}
-               },
-               %{
-                 path: "/v1alpha/properties/222:submitUserDeletion",
-                 body: %{"userId" => ^user_id}
-               }
-             ] = requests(:google)
     end
 
     test "keeps no personal data in the record", %{user: user, admin: admin} do
@@ -194,7 +180,7 @@ defmodule Sanbase.Accounts.DeletionTest do
 
       assert deletion.status == "needs_attention"
 
-      assert %{mailjet: "failed", stripe: "done", google_analytics: "done", postgres: "pending"} =
+      assert %{mailjet: "failed", stripe: "done", posthog: "done", postgres: "pending"} =
                statuses(deletion)
 
       assert UserDeletion.step_detail(deletion, :mailjet) == "Mailjet responded with HTTP 500"

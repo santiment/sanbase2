@@ -39,17 +39,11 @@ config :sanbase, Sanbase.Email.ApiBusinessOnboardingList,
     System.get_env("MAILJET_API_BUSINESS_ONBOARDING_SINCE", "2026-07-22T00:00:00Z")
 
 # Only used to delete a user's data, see Sanbase.Accounts.Deletion. The PostHog key is
-# a personal API key with the `person:write` scope, not the public project key. The
-# Google service account needs the Editor role on the Analytics properties; the value
-# is its JSON key, plain or base64-encoded.
+# a personal API key with the `person:write` scope, not the public project key.
 config :sanbase, Sanbase.PostHog,
   personal_api_key: System.get_env("POSTHOG_PERSONAL_API_KEY"),
   project_id: System.get_env("POSTHOG_PROJECT_ID"),
   host: System.get_env("POSTHOG_HOST", "https://eu.posthog.com")
-
-config :sanbase, Sanbase.GoogleAnalytics,
-  property_ids: System.get_env("GA_PROPERTY_IDS"),
-  service_account_json: System.get_env("GA_SERVICE_ACCOUNT_JSON")
 
 config :sanbase, Sanbase.SimpleMailer,
   adapter: Swoosh.Adapters.AmazonSES,

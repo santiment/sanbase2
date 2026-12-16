@@ -8,6 +8,8 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   Every step can run again after a failure, and finding nothing to delete is a success.
   A step returns `{:ok, detail}` or `{:error, reason}`. Both are stored and shown to the
   admin, so they must not contain personal data.
+
+  Google Analytics is not a step: we store no identifier that links a user to its data.
   """
 
   import Ecto.Query
@@ -28,7 +30,6 @@ defmodule Sanbase.Accounts.Deletion.Steps do
     intercom: "Intercom",
     mailjet: "Mailjet",
     posthog: "PostHog",
-    google_analytics: "Google Analytics",
     images: "Uploaded images",
     postgres: "Sanbase database"
   ]
@@ -47,7 +48,6 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   def description(:intercom), do: "Delete the contact and its conversations"
   def description(:mailjet), do: "Delete the contact from every mailing list"
   def description(:posthog), do: "Delete the person, events and recordings"
-  def description(:google_analytics), do: "Request the deletion of everything under the user id"
   def description(:images), do: "Delete the avatar and insight images from S3"
   def description(:postgres), do: "Anonymize comments, then delete the account and all it owns"
 
@@ -72,11 +72,6 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   def missing_config(:posthog) do
     if not Sanbase.PostHog.configured?(),
       do: "POSTHOG_PERSONAL_API_KEY and POSTHOG_PROJECT_ID are not set"
-  end
-
-  def missing_config(:google_analytics) do
-    if not Sanbase.GoogleAnalytics.configured?(),
-      do: "GA_PROPERTY_IDS and GA_SERVICE_ACCOUNT_JSON are not set"
   end
 
   def missing_config(:intercom) do
@@ -142,12 +137,6 @@ defmodule Sanbase.Accounts.Deletion.Steps do
       {:ok, 0} -> {:ok, "No person found"}
       {:ok, _} -> {:ok, "Deletion accepted. Events are erased in PostHog's next batch"}
       {:error, error} -> {:error, error}
-    end
-  end
-
-  defp do_run(:google_analytics, _deletion, user) do
-    with :ok <- Sanbase.GoogleAnalytics.delete_user_data(user.id) do
-      {:ok, "Request accepted. Covers only data recorded under the user id"}
     end
   end
 

@@ -31,10 +31,8 @@ defmodule Sanbase.UserDeletionStub do
     client = Application.get_env(:sanbase, :mailjet_api)
     Application.put_env(:sanbase, :mailjet_api, Sanbase.Email.MailjetApi)
 
-    google = {Sanbase.GoogleAnalytics, google_config()}
-
     restore =
-      for {module, config} <- [google | @configs] do
+      for {module, config} <- @configs do
         previous = Application.get_env(:sanbase, module)
         config = Keyword.put(config, :req_options, plug: {Req.Test, @stub_name})
         Application.put_env(:sanbase, module, Keyword.merge(previous || [], config))
@@ -94,8 +92,6 @@ defmodule Sanbase.UserDeletionStub do
   defp service("api.intercom.io"), do: :intercom
   defp service("api.mailjet.com"), do: :mailjet
   defp service("eu.posthog.com"), do: :posthog
-  defp service("oauth2.googleapis.com"), do: :google
-  defp service("analyticsadmin.googleapis.com"), do: :google
 
   defp default(:stripe, %{method: "GET", path: "/v1/customers"}), do: {200, %{"data" => []}}
 
@@ -109,8 +105,6 @@ defmodule Sanbase.UserDeletionStub do
   defp default(:mailjet, %{method: "GET"}), do: {200, %{"Data" => [%{"ID" => 77}]}}
   defp default(:mailjet, %{method: "DELETE"}), do: {200, %{}}
   defp default(:posthog, _), do: {202, %{"persons_found" => 1, "deletion_errors" => []}}
-  defp default(:google, %{path: "/token"}), do: {200, %{"access_token" => "google_token"}}
-  defp default(:google, _), do: {200, %{"deletionRequestTime" => "2026-01-01T00:00:00Z"}}
 
   defp decode(""), do: nil
 
@@ -119,15 +113,5 @@ defmodule Sanbase.UserDeletionStub do
       {:ok, json} -> json
       _ -> URI.decode_query(body)
     end
-  end
-
-  defp google_config() do
-    {_, pem} = {:rsa, 2048} |> JOSE.JWK.generate_key() |> JOSE.JWK.to_pem()
-    account = %{"client_email" => "robot@example.iam.gserviceaccount.com", "private_key" => pem}
-
-    [
-      property_ids: "111, 222",
-      service_account_json: account |> Jason.encode!() |> Base.encode64()
-    ]
   end
 end

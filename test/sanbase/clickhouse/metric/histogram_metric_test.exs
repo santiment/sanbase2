@@ -1,6 +1,8 @@
 defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetricTest do
   use Sanbase.DataCase, async: true
 
+  import Sanbase.Factory
+
   alias Sanbase.Clickhouse.MetricAdapter.HistogramMetric
   alias Sanbase.Clickhouse.MetricAdapter.HistogramSqlQuery
 
@@ -45,5 +47,33 @@ defmodule Sanbase.Clickhouse.MetricAdapter.HistogramMetricTest do
       assert sql =~ "GROUP BY dt"
       refute sql =~ ~r/\bAND\s+GROUP BY\b/
     end
+  end
+
+  test "all_spent_coins_cost is split into buckets when from is not given" do
+    project = insert(:random_project)
+    to = ~U[2026-11-03 00:00:00Z]
+
+    Mimic.stub(Sanbase.Metric, :aggregated_timeseries_data, fn "price_usd", _, from, ^to, _ ->
+      assert %DateTime{} = from
+      {:ok, %{project.slug => 2.0}}
+    end)
+
+    {:ok, buckets} =
+      Sanbase.Mock.prepare_mock2(
+        &Sanbase.ClickhouseRepo.query/3,
+        {:ok, %{rows: [[1.0, 5.0], [3.0, 7.0]]}}
+      )
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        HistogramMetric.histogram_data(
+          "all_spent_coins_cost",
+          %{slug: project.slug},
+          nil,
+          to,
+          "1d",
+          3
+        )
+      end)
+
+    assert buckets |> Enum.map(& &1.value) |> Enum.sum() == 12.0
   end
 end

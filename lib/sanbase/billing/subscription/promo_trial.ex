@@ -152,7 +152,7 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
          {:ok, coupon_id} <- promo_coupon_id(grant_as_active, length(plans)),
          {:ok, subscriptions} <- promo_subscribe(user, plans, trial_days, coupon_id),
          {:ok, _promo_trial} <-
-           insert_promo_trial_record(user.id, plans, trial_days, subscriptions, grant_as_active) do
+           record_grant(user.id, plans, trial_days, subscriptions, grant_as_active) do
       {:ok, subscriptions}
     else
       {:error, error} ->
@@ -165,13 +165,7 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
          {:ok, coupon_id} <- promo_coupon_id(grant_as_active, 1),
          {:ok, subscription} <- promo_subscribe(user, plan_id, trial_days, coupon_id),
          {:ok, _promo_trial} <-
-           insert_promo_trial_record(
-             user.id,
-             [plan_id],
-             trial_days,
-             [subscription],
-             grant_as_active
-           ) do
+           record_grant(user.id, [plan_id], trial_days, [subscription], grant_as_active) do
       {:ok, subscription}
     else
       {:error, error} ->
@@ -193,6 +187,61 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
   end
 
   defp promo_coupon_id(_grant_as_active, _subscriptions_count), do: {:ok, nil}
+
+  # Without a promo trial record an active free subscription is not recognised by
+  # `active_grant?/1`, so it must not be left behind when the record is not stored.
+  defp record_grant(user_id, plans, trial_days, subscriptions, true) do
+    insert = fn ->
+      insert_promo_trial_record(user_id, plans, trial_days, subscriptions, true)
+    end
+
+    with {:error, reason} <- safely(insert) do
+      roll_back_active(user_id, trial_days, subscriptions, reason)
+    end
+  end
+
+  defp record_grant(user_id, plans, trial_days, subscriptions, false),
+    do: insert_promo_trial_record(user_id, plans, trial_days, subscriptions, false)
+
+  # Cancel the active subscriptions of a grant that failed with `reason`. Those that
+  # cannot be cancelled are stored as a promo trial, so that the user cannot change them
+  # and the admin can retry from the promo trials page.
+  defp roll_back_active(user_id, trial_days, subscriptions, reason) do
+    subscriptions
+    |> Enum.reject(&match?({:ok, _}, safely(fn -> cancel_subscription(&1) end)))
+    |> case do
+      [] ->
+        {:error, reason}
+
+      not_cancelled ->
+        plans = Enum.map(not_cancelled, & &1.plan_id)
+
+        insert = fn ->
+          insert_promo_trial_record(user_id, plans, trial_days, not_cancelled, true)
+        end
+
+        where_to_cancel =
+          case safely(insert) do
+            {:ok, _} -> "Cancel them from the promo trials page."
+            {:error, _} -> "They are not listed as a promo trial, cancel them in Stripe."
+          end
+
+        not_cancelled_error(reason, Enum.map(not_cancelled, & &1.stripe_id), where_to_cancel)
+    end
+  end
+
+  defp not_cancelled_error(reason, stripe_ids, where_to_cancel) do
+    {:error,
+     "#{error_message(reason)}. These subscriptions were created and could not be cancelled: " <>
+       "#{Enum.join(stripe_ids, ", ")}. #{where_to_cancel}"}
+  end
+
+  # A database or network error can be raised too, and the cleanup has to run after it.
+  defp safely(fun) do
+    fun.()
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
 
   defp insert_promo_trial_record(user_id, plans, trial_days, subscriptions, grant_as_active) do
     plan_ids = Enum.map(plans, &to_string/1)
@@ -216,12 +265,16 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
 
     groups = Enum.group_by(subscriptions, fn {ok_or_error, _} -> ok_or_error end)
 
-    if errors = Map.get(groups, :error) do
-      if coupon_id, do: cancel_created(Map.get(groups, :ok, []))
+    created = groups |> Map.get(:ok, []) |> Enum.map(&elem(&1, 1))
 
-      hd(errors)
+    if errors = Map.get(groups, :error) do
+      {:error, reason} = hd(errors)
+
+      if coupon_id,
+        do: roll_back_active(user.id, trial_days, created, reason),
+        else: {:error, reason}
     else
-      {:ok, Map.get(groups, :ok, []) |> Enum.map(&elem(&1, 1))}
+      {:ok, created}
     end
   end
 
@@ -231,17 +284,32 @@ defmodule Sanbase.Billing.Subscription.PromoTrial do
     subscribe_to_plan(user, plan, trial_days, coupon_id)
   end
 
-  # No promo trial record is stored on an error, and without one an active free
-  # subscription is not recognised by `active_grant?/1`.
-  defp cancel_created(created),
-    do: Enum.each(created, fn {:ok, subscription} -> cancel_subscription(subscription) end)
-
   defp subscribe_to_plan(user, plan, trial_days, coupon_id) do
     subscription_data = promotional_subsciption_data(user, plan, trial_days, coupon_id)
 
-    with {:ok, stripe_sub} <- StripeApi.create_subscription(subscription_data),
-         {:ok, subscription} <- Subscription.create_subscription_db(stripe_sub, user, plan) do
-      {:ok, subscription}
+    with {:ok, stripe_sub} <- StripeApi.create_subscription(subscription_data) do
+      if coupon_id,
+        do: store_active_subscription(stripe_sub, user, plan),
+        else: store_subscription(stripe_sub, user, plan)
+    end
+  end
+
+  defp store_subscription(stripe_sub, user, plan) do
+    case Subscription.create_subscription_db(stripe_sub, user, plan) do
+      # Stripe's webhook has stored the subscription first.
+      {:ok, %Subscription{id: nil}} -> {:ok, Subscription.by_stripe_id(stripe_sub.id)}
+      result -> result
+    end
+  end
+
+  # There is no local subscription to link to a promo trial when storing it fails, so it
+  # can only be cancelled in Stripe.
+  defp store_active_subscription(stripe_sub, user, plan) do
+    with {:error, reason} <- safely(fn -> store_subscription(stripe_sub, user, plan) end) do
+      case safely(fn -> StripeApi.cancel_subscription_immediately(stripe_sub.id, %{}) end) do
+        {:ok, _} -> {:error, reason}
+        {:error, _} -> not_cancelled_error(reason, [stripe_sub.id], "Cancel them in Stripe.")
+      end
     end
   end
 

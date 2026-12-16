@@ -578,7 +578,8 @@ defmodule Sanbase.Billing.Subscription do
   # A promo subscription granted as active is free because of a 100% coupon, which Stripe
   # keeps when the plan or the cancellation date changes. Any of these changes would give
   # the user a higher plan or a longer period for free.
-  defp check_not_active_promo(%__MODULE__{} = subscription) do
+  @doc false
+  def check_not_active_promo(%__MODULE__{} = subscription) do
     if __MODULE__.PromoTrial.active_grant?(subscription) do
       {:error,
        %__MODULE__.Error{

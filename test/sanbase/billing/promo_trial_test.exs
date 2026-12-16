@@ -241,6 +241,120 @@ defmodule Sanbase.Billing.PromoTrialTest do
       refute Repo.get_by(PromoTrial, user_id: context.user.id)
     end
 
+    test "a created subscription that cannot be cancelled stays tracked", context do
+      failing_stripe_id = context.plans.plan_pro.stripe_id
+
+      stub_stripe(
+        create_subscription: fn
+          %{items: [%{plan: ^failing_stripe_id}]} ->
+            {:error, stripe_error("plan failed")}
+
+          _ ->
+            StripeApiTestResponse.create_subscription_resp(
+              status: "active",
+              stripe_id: "sub_left"
+            )
+        end,
+        cancel_subscription_immediately: fn _, _ -> {:error, stripe_error("stripe is down")} end
+      )
+
+      plans = [context.plans.plan_pro_sanbase.id, context.plans.plan_pro.id]
+      assert {:error, error} = grant_as_active(context, plans)
+      assert error =~ "plan failed"
+      assert error =~ "sub_left"
+      assert error =~ "promo trials page"
+
+      subscription = Subscription.by_stripe_id("sub_left")
+      assert PromoTrial.active_grant?(subscription)
+
+      # The admin retries from the promo trials page, without a new grant.
+      stub_stripe(
+        cancel_subscription_immediately: fn stripe_id, _ ->
+          StripeApiTestResponse.cancel_subscription_immediately_resp(stripe_id: stripe_id)
+        end
+      )
+
+      promo_trial = Repo.get_by(PromoTrial, user_id: context.user.id)
+      assert promo_trial.subscription_ids == [subscription.id]
+      assert {:ok, 1} = PromoTrial.cancel_subscriptions(promo_trial)
+    end
+
+    test "when the promo trial is not stored, the subscriptions are cancelled", context do
+      plan = insert_unstorable_plan(context)
+
+      assert {:error, _} = grant_as_active(context, [plan.id])
+      assert_receive {:stripe_cancel, _}
+
+      assert {:error, _} =
+               PromoTrial.create_promo_trial(%{
+                 user_id: context.user.id,
+                 plan_id: plan.id,
+                 trial_days: 14,
+                 grant_as_active: true
+               })
+
+      assert_receive {:stripe_cancel, _}
+      refute Repo.get_by(PromoTrial, user_id: context.user.id)
+    end
+
+    test "when neither storing nor cancelling works, the error names the subscription", context do
+      plan = insert_unstorable_plan(context)
+
+      stub_stripe(
+        create_subscription: fn _ ->
+          StripeApiTestResponse.create_subscription_resp(status: "active", stripe_id: "sub_left")
+        end,
+        cancel_subscription_immediately: fn _, _ -> {:error, stripe_error("stripe is down")} end
+      )
+
+      assert {:error, error} = grant_as_active(context, [plan.id])
+      assert error =~ "sub_left"
+      assert error =~ "cancel them in Stripe"
+    end
+
+    test "a subscription that is not stored locally is cancelled in Stripe", context do
+      stub_stripe(
+        create_subscription: fn _ ->
+          {:ok, subscription} =
+            StripeApiTestResponse.create_subscription_resp(stripe_id: "sub_not_stored")
+
+          {:ok, %{subscription | status: "not_a_status"}}
+        end
+      )
+
+      assert {:error, _} = grant_as_active(context, [context.plans.plan_pro_sanbase.id])
+      assert_receive {:stripe_cancel, "sub_not_stored"}
+    end
+
+    test "links the subscription when Stripe's webhook stores it first", context do
+      %{user: user, plans: %{plan_pro_sanbase: plan}} = context
+
+      stub_stripe(
+        create_subscription: fn _ ->
+          {:ok, stripe_subscription} =
+            StripeApiTestResponse.create_subscription_resp(status: "active")
+
+          {:ok, _} = Subscription.create_subscription_db(stripe_subscription, user, plan)
+          {:ok, stripe_subscription}
+        end
+      )
+
+      assert {:ok, [%{id: id} = subscription]} = grant_as_active(context, [plan.id])
+      assert is_integer(id)
+      assert PromoTrial.active_grant?(subscription)
+
+      assert {:ok, %{id: id} = subscription} =
+               PromoTrial.create_promo_trial(%{
+                 user_id: user.id,
+                 plan_id: plan.id,
+                 trial_days: 14,
+                 grant_as_active: true
+               })
+
+      assert is_integer(id)
+      assert PromoTrial.active_grant?(subscription)
+    end
+
     test "changing the length moves only cancel_at", context do
       assert {:ok, [subscription]} = grant_as_active(context, [context.plans.plan_pro_sanbase.id])
       promo_trial = Repo.get_by(PromoTrial, user_id: context.user.id)
@@ -282,6 +396,25 @@ defmodule Sanbase.Billing.PromoTrialTest do
       insert_promo_trial(context, 14, [subscription.id], 0)
 
       refute PromoTrial.active_grant?(subscription)
+    end
+
+    defp stub_stripe(stubs),
+      do: Sanbase.MimicHelpers.stub_mocks([{StripeApi, [:passthrough], stubs}])
+
+    defp stripe_error(message),
+      do: %Stripe.Error{source: :stripe, code: :api_error, message: message}
+
+    # The promo trial stores "product / plan (interval)", which does not fit in the column.
+    defp insert_unstorable_plan(context) do
+      Repo.insert!(%Sanbase.Billing.Plan{
+        id: 99_001,
+        name: String.duplicate("A", 255),
+        amount: 100,
+        currency: "USD",
+        interval: "month",
+        stripe_id: "plan_unstorable",
+        product_id: context.plans.plan_pro_sanbase.product_id
+      })
     end
 
     defp grant_as_active(context, plans) do

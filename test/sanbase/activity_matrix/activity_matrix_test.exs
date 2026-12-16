@@ -7,10 +7,14 @@ defmodule Sanbase.ActivityMatrixTest do
   @date ~D[2026-11-17]
   @days Enum.map(6..0//-1, &Date.add(~D[2026-11-17], -&1))
 
-  # Universe rows: slug, market cap rank, market cap, 1d, 7d, 30d, 90d price
-  # change, daily price changes
-  defp universe_row(slug, rank) do
-    [slug, rank, 1.0e9 / rank, 0.01, -0.05, -0.2, 0.1, List.duplicate(0.01, 7)]
+  # Universe rows: slug, ticker, market cap rank, market cap, 1d, 7d, 30d, 90d
+  # price change, daily price changes, asset_id
+  defp universe_row(slug, rank, opts \\ []) do
+    ticker = Keyword.get(opts, :ticker, String.upcase(slug))
+    mcap = Keyword.get(opts, :mcap, 1.0e9 / rank)
+    asset_id = Keyword.get(opts, :asset_id, rank * 10)
+
+    [slug, ticker, rank, mcap, 0.01, -0.05, -0.2, 0.1, List.duplicate(0.01, 7), asset_id]
   end
 
   # One ranks row per day for each of the first `metrics_count` metrics
@@ -22,9 +26,12 @@ defmodule Sanbase.ActivityMatrixTest do
   end
 
   defp stub_clickhouse(universe, ranks) do
-    ClickhouseFake.stub(fn sql, args, _opts ->
+    ClickhouseFake.stub(stub_fun(universe, ranks))
+  end
+
+  defp stub_fun(universe, ranks) do
+    fn sql, args, _opts ->
       cond do
-        # The ranks query also reads prices, to select the candidates
         sql =~ "FROM daily_metrics_v2" ->
           send(self(), {:ranks_args, args})
           {:ok, %{rows: ranks}}
@@ -32,7 +39,7 @@ defmodule Sanbase.ActivityMatrixTest do
         sql =~ "FROM asset_prices_v3" ->
           {:ok, %{rows: universe}}
       end
-    end)
+    end
   end
 
   setup do
@@ -100,12 +107,36 @@ defmodule Sanbase.ActivityMatrixTest do
       assert Enum.map(rows, & &1.slug) == ["bitcoin", "ethereum", "tiny-data", "santiment"]
     end
 
-    test "passes the date and the number of candidates to the ranks query" do
-      {:ok, _} = ActivityMatrix.compute(@date, candidates: 300)
+    test "ranks the assets the universe query returns" do
+      {:ok, _} = ActivityMatrix.compute(@date)
 
       assert_received {:ranks_args, args}
-      assert args["candidates"] == 300
+      assert args["asset_ids"] == [10, 20, 30, 40]
       assert args["date"] == @date
+    end
+
+    test "keeps one copy of an asset listed on several chains" do
+      universe = [
+        universe_row("bitcoin", 1),
+        universe_row("ethereum", 2, ticker: "ETH", mcap: 5.0e8),
+        universe_row("arb-ethereum", 2, ticker: "ETH", mcap: 5.0e8, asset_id: 21),
+        # Same ticker, other market cap: another asset
+        universe_row("other-eth", 3, ticker: "ETH", mcap: 1.0e8)
+      ]
+
+      ranks =
+        ranks_rows("bitcoin", 8, fn _metric, _i -> 1 end) ++
+          ranks_rows("ethereum", 5, fn _metric, _i -> 1 end) ++
+          ranks_rows("arb-ethereum", 7, fn _metric, _i -> 1 end) ++
+          ranks_rows("other-eth", 6, fn _metric, _i -> 1 end)
+
+      ClickhouseFake.with_stub(stub_fun(universe, ranks), fn ->
+        {:ok, rows} = ActivityMatrix.compute(@date)
+
+        # arb-ethereum has more ranked metrics than its copy
+        assert Enum.map(rows, & &1.slug) == ["bitcoin", "arb-ethereum", "other-eth"]
+        assert Enum.map(rows, & &1.ticker) == ["BITCOIN", "ETH", "ETH"]
+      end)
     end
 
     test "returns an error when ClickHouse fails" do
@@ -164,11 +195,12 @@ defmodule Sanbase.ActivityMatrixTest do
 
       {:ok, %{sql: sql, args: args}} =
         @date
-        |> Sanbase.ActivityMatrix.Queries.ranks_query(500)
+        |> Sanbase.ActivityMatrix.Queries.ranks_query([1, 2])
         |> Sanbase.Clickhouse.Query.get_sql_args()
 
       refute sql =~ "{{"
-      assert args["candidates"] == 500
+      assert sql =~ "{asset_ids:Array(UInt64)}"
+      assert args["asset_ids"] == [1, 2]
     end
   end
 end

@@ -20,7 +20,7 @@ does: "all on one screen" grids of coloured squares.
   Dominance, Exch Inflow/Outflow, Mean Dollar Age, Network Profit/Loss.
 - `metric_descriptions`: what each metric measures and what rank 1 means.
 - `assets`: one entry per asset, sorted by market cap:
-  - `slug`, `market_cap_rank`, `market_cap_usd`
+  - `slug`, `ticker`, `market_cap_rank`, `market_cap_usd`
   - `price_change_1d`, `price_change_7d`, `price_change_30d`,
     `price_change_90d`: fractions (0.05 = +5%), may be null
   - `daily_price_changes`: the 1-day price change of each of the 7 days

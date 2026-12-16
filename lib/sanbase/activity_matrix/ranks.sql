@@ -1,10 +1,10 @@
 -- Activity Matrix ranks.
 --
--- For each of the {{candidates}} largest assets by market cap on {{date}} (the
--- same candidates as universe.sql) and each of the 8 metrics, every day of the
--- 7-day matrix ending on {{date}} (the last full UTC day) is ranked against the
--- asset's own observations in the 92 days ending on {{date}}. The window is the
--- same for all 7 days, as in the original Sansheets model.
+-- For each asset in the asset_ids parameter (chosen by universe.sql) and each
+-- of the 8 metrics, every day of the 7-day matrix ending on {{date}} (the last
+-- full UTC day) is ranked against the asset's own observations in the 92 days
+-- ending on {{date}}. The window is the same for all 7 days, as in the
+-- original Sansheets model.
 --
 -- Ranked value per metric, and which end is rank 1 ("hot"):
 --   active_addresses     daily active addresses            highest = 1
@@ -32,21 +32,10 @@
 WITH
   toDate({{date}}) AS end_d,
   end_d - 91 AS start_d,
-  -- The candidates are selected here rather than passed in: an asset_id list
-  -- parameter keeps ClickHouse from using the primary key and is ~5x slower.
-  candidate_ids AS (
-    SELECT a.asset_id
-    FROM (
-      SELECT slug, argMax(price_usd, dt) AS close, argMax(marketcap_usd, dt) AS mcap
-      FROM asset_prices_v3
-      WHERE source = 'coinmarketcap' AND dt >= end_d AND dt < end_d + 1
-      GROUP BY slug
-    ) p
-    INNER JOIN (SELECT asset_id, name FROM asset_metadata FINAL WHERE isNotNull(name)) a ON a.name = p.slug
-    WHERE p.mcap > 0 AND p.close > 0
-    ORDER BY p.mcap DESC, p.slug ASC
-    LIMIT {{candidates}}
-  ),
+  -- The assets chosen by universe.sql. Read through a subquery: compared
+  -- directly with the array parameter, ClickHouse does not use the primary
+  -- key and the query is ~5x slower.
+  candidate_ids AS (SELECT arrayJoin({{asset_ids:Array(UInt64)}}) AS asset_id),
   assets AS (
     SELECT asset_id, name AS slug, contract_addresses
     FROM asset_metadata FINAL

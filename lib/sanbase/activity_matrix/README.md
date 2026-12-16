@@ -12,15 +12,16 @@ Postgres, ready for an agent or an API to read.
 
 | File | What it does |
 |---|---|
-| `universe.sql` | The largest assets by market cap on a date, with their market cap rank and 1d, 7d, 30d and 90d price changes. |
-| `ranks.sql` | For the same assets, the rank of each of the last 7 days of each metric. |
+| `universe.sql` | The largest assets by market cap on a date, pegged assets left out, with their ticker, market cap rank and 1d, 7d, 30d and 90d price changes. |
+| `ranks.sql` | For the assets chosen by `universe.sql` (their `asset_id`s), the rank of each of the last 7 days of each metric. |
 | `queries.ex` | Loads the two SQL files into `Sanbase.Clickhouse.Query` structs. |
 | `activity_matrix.ex` | Runs the queries, keeps the eligible assets, stores and exports the result. |
 | `asset_row.ex` | Schema of the `activity_matrix_assets` table: one row per date and asset. |
 | `visualization_prompt.md` | A prompt that redraws the spreadsheet's matrix and leaderboard from the exported data. |
 
 The SQL files can be run by hand: replace `{{date}}` with a date such as
-`'2026-11-17'` and `{{candidates}}` with a number such as `500`.
+`'2026-11-17'`, `{{candidates}}` with a number such as `700` and
+`{{asset_ids:Array(UInt64)}}` with the `asset_id`s the universe query returns.
 
 ## How a rank is computed
 
@@ -50,10 +51,22 @@ Special cases, as in the spreadsheet:
 
 ## Which assets are kept
 
-The 500 largest assets by market cap on `date` (among the slugs ClickHouse
-knows) are ranked. An asset is kept if at least 5 of its 8 metrics have a rank
-on `date`, and the 200 largest kept assets are stored. `overall_rank` is the
-mean of the asset's ranks on `date`.
+The 700 largest assets by market cap on `date` (among the slugs ClickHouse
+knows) are ranked, without pegged assets. An asset is pegged when, over the 92
+days ending on `date`, its daily close stayed within 7% in USD, or relative to
+BTC, ETH, BNB or SOL. This leaves out stablecoins, wrapped and liquid staking
+tokens, and assets whose price did not move. Gold-backed tokens move with gold
+and stay in.
+
+An asset listed on several chains (for example `chainlink`, `arb-chainlink`,
+`bnb-chainlink`) appears once: of the copies with the same ticker and market
+cap, the one with the most ranked metrics on `date` is kept, then the shortest
+slug.
+
+An asset is kept if at least 5 of its 8 metrics have a rank on `date`, and the
+200 largest kept assets are stored. `market_cap_rank` is the rank among all
+assets with a market cap, before any is left out, with copies sharing a rank.
+`overall_rank` is the mean of the asset's ranks on `date`.
 
 ## Schedule and storage
 

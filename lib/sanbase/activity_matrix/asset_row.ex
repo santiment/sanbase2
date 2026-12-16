@@ -20,6 +20,7 @@ defmodule Sanbase.ActivityMatrix.AssetRow do
   schema "activity_matrix_assets" do
     field(:date, :date, primary_key: true)
     field(:slug, :string, primary_key: true)
+    field(:ticker, :string)
     field(:market_cap_rank, :integer)
     field(:market_cap_usd, :float)
     field(:price_change_1d, :float)

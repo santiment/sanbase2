@@ -5,6 +5,7 @@ defmodule Sanbase.Repo.Migrations.CreateActivityMatrixAssets do
     create table(:activity_matrix_assets, primary_key: false) do
       add(:date, :date, null: false, primary_key: true)
       add(:slug, :string, null: false, primary_key: true)
+      add(:ticker, :string)
       add(:market_cap_rank, :integer)
       add(:market_cap_usd, :float)
       add(:price_change_1d, :float)

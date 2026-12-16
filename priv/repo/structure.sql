@@ -363,6 +363,7 @@ ALTER SEQUENCE public.active_widgets_id_seq OWNED BY public.active_widgets.id;
 CREATE TABLE public.activity_matrix_assets (
     date date NOT NULL,
     slug character varying(255) NOT NULL,
+    ticker character varying(255),
     market_cap_rank integer,
     market_cap_usd double precision,
     price_change_1d double precision,

@@ -35,7 +35,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.UserResolver do
     level_to_atom(level)
   end
 
-  def metric_access_level(%User{feature_access_level: level}, _args, _resolution) do
+  def metric_access_level(%User{metric_access_level: level}, _args, _resolution) do
     level_to_atom(level)
   end
 

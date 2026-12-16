@@ -39,6 +39,36 @@ defmodule Sanbase.Clickhouse.ErrorReportTest do
     assert opts[:extra].reason =~ "Aggregate function sum(events)"
   end
 
+  test "a syntax error with an uppercase token in parentheses is reported by its code" do
+    error =
+      "Code: 62. DB::Exception: Syntax error: failed at position 30 (BY) (line 2, col 7): " <>
+        "BY dt. Expected one of: token sequence, Dot, token. " <>
+        "(SYNTAX_ERROR) (version 26.3.62.3 (official build))"
+
+    run_with_query_error(error, fn ->
+      assert {:error, _} = ClickhouseRepo.query_transform("SELECT 1", [], & &1)
+    end)
+
+    refute MimicHelpers.called?(Sentry, :capture_exception, [:_, :_])
+
+    assert [["ClickHouse query error: SYNTAX_ERROR", opts]] =
+             MimicHelpers.calls(Sentry, :capture_message, 2)
+
+    assert opts[:extra].reason =~ "failed at position 30 (BY) (line 2, col 7)"
+  end
+
+  test "an error without a code is returned as an error" do
+    run_with_query_error("Code: 62. DB::Exception: Something failed", fn ->
+      assert {:error, error} =
+               ClickhouseRepo.query_transform("SELECT 1", [], & &1, propagate_error: true)
+
+      assert error =~ "Something failed"
+      refute error =~ "no match of right hand side"
+    end)
+
+    refute MimicHelpers.called?(Sentry, :capture_exception, [:_, :_])
+  end
+
   test "memory-limit errors are not reported" do
     run_with_query_error(@memory_limit, fn ->
       assert {:error, _} = ClickhouseRepo.query_transform("SELECT 1", [], & &1)

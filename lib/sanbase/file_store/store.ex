@@ -102,14 +102,18 @@ defmodule Sanbase.FileStore do
   @spec delete_all_versions(String.t(), String.t()) :: :ok | {:error, String.t()}
   def delete_all_versions(file_name, scope) do
     case __storage() do
-      Waffle.Storage.S3 ->
-        @versions
-        |> Enum.map(&Waffle.Storage.S3.s3_key(__MODULE__, &1, {%{file_name: file_name}, scope}))
-        |> delete_s3_keys()
-
-      _ ->
-        delete({file_name, scope})
+      Waffle.Storage.S3 -> file_name |> s3_keys(scope) |> delete_s3_keys()
+      _ -> delete({file_name, scope})
     end
+  end
+
+  @doc "The S3 keys of every version of a stored file."
+  @spec s3_keys(String.t(), String.t()) :: [String.t()]
+  def s3_keys(file_name, scope) do
+    Enum.map(
+      @versions,
+      &Waffle.Storage.S3.s3_key(__MODULE__, &1, {%{file_name: file_name}, scope})
+    )
   end
 
   @doc ~s"""

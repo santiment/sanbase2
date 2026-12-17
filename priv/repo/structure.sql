@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict gy9cbw2f0JUuXSVQydnbDazXUjtXKJRxp9rfIbFqqVb4kexuBhfoYC0ctaaTjeF
+\restrict FUNNB3yDl3QCB14kpJDt6s4oR0fJhzOheCO2RQvQGKJLluRA8PDsMzFKwmJP5bY
 
 -- Dumped from database version 17.10 (Homebrew)
 -- Dumped by pg_dump version 17.10 (Homebrew)
@@ -5604,7 +5604,8 @@ CREATE TABLE public.user_deletions (
     completed_at timestamp(0) without time zone,
     inserted_at timestamp(0) without time zone NOT NULL,
     updated_at timestamp(0) without time zone NOT NULL,
-    run integer DEFAULT 0 NOT NULL
+    run integer DEFAULT 0 NOT NULL,
+    pending_files text[] DEFAULT ARRAY[]::text[] NOT NULL
 );
 
 
@@ -12295,7 +12296,7 @@ ALTER TABLE ONLY public.webinar_registrations
 -- PostgreSQL database dump complete
 --
 
-\unrestrict gy9cbw2f0JUuXSVQydnbDazXUjtXKJRxp9rfIbFqqVb4kexuBhfoYC0ctaaTjeF
+\unrestrict FUNNB3yDl3QCB14kpJDt6s4oR0fJhzOheCO2RQvQGKJLluRA8PDsMzFKwmJP5bY
 
 INSERT INTO public."schema_migrations" (version) VALUES (20171008200815);
 INSERT INTO public."schema_migrations" (version) VALUES (20171008203355);
@@ -12938,3 +12939,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261215150725);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215150727);
 INSERT INTO public."schema_migrations" (version) VALUES (20261216081231);
 INSERT INTO public."schema_migrations" (version) VALUES (20261217101302);
+INSERT INTO public."schema_migrations" (version) VALUES (20261217115305);

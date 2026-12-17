@@ -11,11 +11,17 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
       - `"done"`
       - `"failed"`
       - `"skipped"` - not done on purpose, because this is not production
+      - `"deferred"` - left for later, see `pending_files`
       - `"confirmed"` - an admin confirmed they deleted the data by hand
     - `"outcome"` - for a `"done"` step, `"deleted"` or `"nothing_found"`
     - `"detail"` - what happened, for the admin
     - `"finished_at"` - ISO 8601 datetime
   A step that has not started is not in the map.
+
+  `pending_files` holds the S3 keys of the user's files that S3 refused to delete. The
+  deletion goes on without them and `Sanbase.Accounts.Deletion.delete_pending_files/0`
+  deletes them later. A file name can be chosen by the user, so the list is emptied as
+  soon as the files are gone.
   """
   use Ecto.Schema
 
@@ -26,7 +32,7 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
   alias Sanbase.Repo
 
   @statuses ~w(running needs_attention completed)
-  @settled ~w(done skipped confirmed)
+  @settled ~w(done skipped confirmed deferred)
 
   schema "user_deletions" do
     # Not a belongs_to: the user does not exist once the deletion is completed
@@ -35,6 +41,7 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
     field(:status, :string)
     field(:steps, :map, default: %{})
     field(:stripe_customer_ids, {:array, :string}, default: [])
+    field(:pending_files, {:array, :string}, default: [])
     field(:completed_at, :utc_datetime)
     # Increased by every run, which writes only while it is still its own
     field(:run, :integer, default: 0)
@@ -44,7 +51,7 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
 
   def changeset(%__MODULE__{} = deletion, attrs) do
     deletion
-    |> cast(attrs, [:status, :steps, :stripe_customer_ids, :completed_at])
+    |> cast(attrs, [:status, :steps, :stripe_customer_ids, :pending_files, :completed_at])
     |> validate_required([:status])
     |> validate_inclusion(:status, @statuses)
     |> unique_constraint(:user_id)

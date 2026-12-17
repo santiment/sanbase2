@@ -133,8 +133,7 @@ defmodule Sanbase.Accounts.Deletion do
   end
 
   @doc """
-  Deletes the files that S3 refused to delete during a deletion, of every user. Runs
-  every hour.
+  Deletes the files that S3 refused to delete during a deletion, of every user.
   """
   @spec delete_pending_files() :: :ok
   def delete_pending_files() do

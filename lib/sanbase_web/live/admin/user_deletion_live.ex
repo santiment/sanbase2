@@ -465,8 +465,8 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
       <div class="flex-1 space-y-1">
         <h2 class="font-semibold">Images still in S3</h2>
         <p class="text-sm text-base-content/60">
-          S3 refused to delete the user's images. Their keys are stored and the deletion is
-          retried every hour, also after the user is deleted.
+          S3 refused to delete the user's images. Their keys are stored, so they can be
+          deleted here later, also after the user is deleted.
         </p>
       </div>
       <button

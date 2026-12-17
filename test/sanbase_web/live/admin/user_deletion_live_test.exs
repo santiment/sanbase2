@@ -3,6 +3,7 @@ defmodule SanbaseWeb.Admin.UserDeletionLiveTest do
 
   @moduletag capture_log: true
 
+  import Mock
   import Phoenix.LiveViewTest
   import Sanbase.Factory
 
@@ -119,6 +120,40 @@ defmodule SanbaseWeb.Admin.UserDeletionLiveTest do
     view |> element("#continue-deletion") |> render_click()
     wait_for(view, "completed")
     assert has_element?(view, "#deletion-completed")
+  end
+
+  test "images that S3 refuses are deferred and can be deleted later", %{user: user} do
+    post = insert(:post, user: user)
+
+    Repo.insert!(%Sanbase.Insight.PostImage{
+      file_name: "chart.png",
+      content_hash: "abc",
+      hash_algorithm: "SHA256",
+      image_url: "https://test-images.s3.amazonaws.com/abc_chart.png",
+      post_id: post.id
+    })
+
+    refused = {:error, "S3 responded with HTTP 403"}
+    view = open(user)
+
+    with_mock Sanbase.FileStore, [:passthrough],
+      delete_all_versions: fn _, _ -> refused end,
+      delete_s3_keys: fn _ -> refused end do
+      start(view, user.email)
+      wait_for(view, "completed")
+    end
+
+    assert has_element?(view, "#deletion-completed")
+    assert has_element?(view, "#step-images[data-status=deferred]", "HTTP 403")
+    assert has_element?(view, "#step-images-result", "Deferred")
+    assert has_element?(view, "#pending-files")
+
+    with_mock Sanbase.FileStore, [:passthrough], delete_s3_keys: fn _ -> :ok end do
+      view |> element("#delete-pending-files") |> render_click()
+    end
+
+    refute has_element?(view, "#pending-files")
+    assert has_element?(view, "#step-images[data-status=done]", "Deleted later")
   end
 
   test "a failed step can be confirmed by hand", %{user: user} do

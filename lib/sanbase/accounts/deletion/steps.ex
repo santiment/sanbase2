@@ -6,8 +6,10 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   last: it holds the ids and the email that the other steps need to find the user.
 
   Every step can run again after a failure, and finding nothing to delete is a success.
-  A step returns `{:ok, :deleted | :nothing_found, detail}` or `{:error, reason}`. Both
-  are stored and shown to the admin, so they must not contain personal data.
+  A step returns `{:ok, :deleted | :nothing_found, detail}` or `{:error, reason}`. The
+  images step can also return `{:deferred, detail}`: S3 refused to delete the files, so
+  their keys are stored and they are deleted later. Results are stored and shown to the
+  admin, so they must not contain personal data.
 
   Google Analytics is not a step: we store no identifier that links a user to its data.
   """
@@ -90,7 +92,7 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   @type outcome :: :deleted | :nothing_found
 
   @spec run(atom(), UserDeletion.t(), User.t()) ::
-          {:ok, outcome(), String.t()} | {:error, String.t()}
+          {:ok, outcome(), String.t()} | {:deferred, String.t()} | {:error, String.t()}
   def run(key, %UserDeletion{} = deletion, %User{} = user) do
     case missing_config(key) do
       nil -> do_run(key, deletion, user)
@@ -163,23 +165,50 @@ defmodule Sanbase.Accounts.Deletion.Steps do
     end
   end
 
-  defp do_run(:images, _deletion, user) do
+  # When S3 refuses, the S3 keys are stored for `Deletion.delete_pending_files/0` and the
+  # deletion goes on. After the user is deleted nothing else leads to the files: the
+  # avatar URL is on the user and the images lose their insight.
+  defp do_run(:images, deletion, user) do
     images = user_images(user)
     avatar_keys = avatar_keys(user)
     total = length(images) + if(avatar_keys == [], do: 0, else: 1)
 
-    with :ok <- each_ok(images, &FileStore.delete_all_versions(&1.file_name, &1.content_hash)),
-         :ok <- FileStore.delete_s3_keys(avatar_keys) do
-      Repo.delete_all(from(i in PostImage, where: i.id in ^Enum.map(images, & &1.id)))
+    with {:error, reason} <- delete_files(images, avatar_keys) do
+      keys = Enum.flat_map(images, &FileStore.s3_keys(&1.file_name, &1.content_hash))
 
-      if total == 0,
-        do: {:ok, :nothing_found, "No images found"},
-        else: {:ok, :deleted, "Deleted #{count(total, "image")}"}
+      with {:ok, _} <- save_pending_files(deletion, keys ++ avatar_keys) do
+        delete_image_rows(images)
+        {:deferred, "#{reason}. #{count(total, "image")} will be deleted when S3 allows it"}
+      end
+    else
+      :ok ->
+        delete_image_rows(images)
+
+        if total == 0,
+          do: {:ok, :nothing_found, "No images found"},
+          else: {:ok, :deleted, "Deleted #{count(total, "image")}"}
     end
   end
 
   defp do_run(:postgres, deletion, user) do
     with {:ok, detail} <- PostgresData.delete(deletion, user), do: {:ok, :deleted, detail}
+  end
+
+  defp delete_files(images, avatar_keys) do
+    with :ok <- each_ok(images, &FileStore.delete_all_versions(&1.file_name, &1.content_hash)),
+         do: FileStore.delete_s3_keys(avatar_keys)
+  end
+
+  defp delete_image_rows(images),
+    do: Repo.delete_all(from(i in PostImage, where: i.id in ^Enum.map(images, & &1.id)))
+
+  defp save_pending_files(deletion, keys) do
+    keys = Enum.uniq(deletion.pending_files ++ keys)
+
+    case UserDeletion.update_in_own_run(deletion, %{pending_files: keys}) do
+      {:ok, deletion} -> {:ok, deletion}
+      {:error, :taken_over} -> {:error, "A newer run of the deletion took over"}
+    end
   end
 
   defp save_customer_ids(deletion, ids) do

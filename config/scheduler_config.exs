@@ -115,6 +115,12 @@ config :sanbase, Sanbase.Scrapers.Scheduler,
       schedule: "20 * * * *",
       task: {Sanbase.Accounts.User, :sync_subscribed_users_with_changed_email, []}
     ],
+    # The files S3 refused to delete when their user was deleted. Off for now: they are
+    # deleted with the button on the admin page.
+    # delete_pending_user_files: [
+    #   schedule: "35 * * * *",
+    #   task: {Sanbase.Accounts.Deletion, :delete_pending_files, []}
+    # ],
     reconcile_api_business_onboarding_list: [
       schedule: "15 4 * * *",
       task: {Sanbase.Email.ApiBusinessOnboardingList, :reconcile, []}

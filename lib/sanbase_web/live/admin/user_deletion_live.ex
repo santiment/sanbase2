@@ -9,7 +9,8 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
 
   use SanbaseWeb, :live_view
 
-  on_mount {SanbaseWeb.AdminEditPermission, {:write_events, ~w(start continue confirm_step)}}
+  on_mount {SanbaseWeb.AdminEditPermission,
+            {:write_events, ~w(start continue confirm_step delete_pending_files)}}
 
   alias Sanbase.Accounts.Deletion
   alias Sanbase.Accounts.Deletion.{Steps, UserDeletion}
@@ -81,6 +82,17 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
     else
       {:error, message} -> {:noreply, socket |> put_flash(:error, message) |> load()}
       nil -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("delete_pending_files", _params, socket) do
+    case Deletion.delete_pending_files(socket.assigns.user_id) do
+      {:ok, deletion} ->
+        {:noreply,
+         socket |> put_flash(:info, "The images are deleted.") |> assign_deletion(deletion)}
+
+      {:error, message} ->
+        {:noreply, socket |> put_flash(:error, message) |> load()}
     end
   end
 
@@ -179,9 +191,12 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
                   {deletion.user_id}
                 </.link>
               </td>
-              <td>
+              <td class="space-x-1">
                 <span class={["badge badge-sm", status_class(deletion.status)]}>
                   {status_text(deletion.status)}
+                </span>
+                <span :if={deletion.pending_files != []} class="badge badge-sm badge-warning">
+                  Images left in S3
                 </span>
               </td>
               <td>{requested_by(deletion)}</td>
@@ -220,6 +235,7 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
         <% @deletion -> %>
           <.progress_banner deletion={@deletion} running?={@running?} />
           <.steps deletion={@deletion} running?={@running?} />
+          <.pending_files :if={@deletion.pending_files != []} running?={@running?} />
           <.manual_cleanup :if={@deletion.status == "completed"} user_id={@user_id} />
         <% is_nil(@user) -> %>
           <div id="user-not-found" class="alert">There is no user with this id.</div>
@@ -357,6 +373,8 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
             <.icon name="hero-x-circle-solid" class="size-5 text-error" />
           <% "skipped" -> %>
             <.icon name="hero-minus-circle" class="size-5 text-warning" />
+          <% "deferred" -> %>
+            <.icon name="hero-clock" class="size-5 text-warning" />
           <% _ -> %>
             <span class="block size-4 m-0.5 rounded-full border-2 border-base-300"></span>
         <% end %>
@@ -435,6 +453,35 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
     """
   end
 
+  attr :running?, :boolean, required: true
+
+  defp pending_files(assigns) do
+    ~H"""
+    <section
+      id="pending-files"
+      class="flex items-start gap-3 border border-warning/40 bg-warning/5 rounded-box p-4"
+    >
+      <.icon name="hero-photo" class="size-5 mt-0.5 shrink-0 text-warning" />
+      <div class="flex-1 space-y-1">
+        <h2 class="font-semibold">Images still in S3</h2>
+        <p class="text-sm text-base-content/60">
+          S3 refused to delete the user's images. Their keys are stored, so they can be
+          deleted here later, also after the user is deleted.
+        </p>
+      </div>
+      <button
+        id="delete-pending-files"
+        phx-click="delete_pending_files"
+        phx-disable-with="Deleting…"
+        disabled={@running?}
+        class="btn btn-sm btn-soft shrink-0"
+      >
+        Delete now
+      </button>
+    </section>
+    """
+  end
+
   attr :user_id, :integer, required: true
 
   defp manual_cleanup(assigns) do
@@ -474,6 +521,7 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
   defp result_label("confirmed", _outcome), do: "Deleted by hand"
   defp result_label("failed", _outcome), do: "Error"
   defp result_label("skipped", _outcome), do: "Skipped"
+  defp result_label("deferred", _outcome), do: "Deferred"
   defp result_label(_status, _outcome), do: nil
 
   defp result_class("done", "nothing_found"), do: "badge-ghost"

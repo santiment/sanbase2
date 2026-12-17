@@ -10,6 +10,9 @@ defmodule Sanbase.Accounts.Deletion do
   from Postgres only after every other place is done, skipped or confirmed by an admin.
   That makes a completed deletion mean that nothing was missed.
 
+  The images step is the exception to the last rule: when S3 refuses to delete the
+  files, their keys are stored and `delete_pending_files/0` deletes them later.
+
   ClickHouse, Kafka and the Postgres backups are not covered. They are cleaned by hand.
   """
 
@@ -19,6 +22,7 @@ defmodule Sanbase.Accounts.Deletion do
 
   alias Sanbase.Accounts.{Role, User}
   alias Sanbase.Accounts.Deletion.{Steps, UserDeletion}
+  alias Sanbase.FileStore
   alias Sanbase.Repo
 
   @pubsub Sanbase.PubSub
@@ -125,6 +129,68 @@ defmodule Sanbase.Accounts.Deletion do
       end
     else
       {:error, "This step cannot be confirmed now."}
+    end
+  end
+
+  @doc """
+  Deletes the files that S3 refused to delete during a deletion, of every user.
+  """
+  @spec delete_pending_files() :: :ok
+  def delete_pending_files() do
+    from(d in UserDeletion, where: d.pending_files != ^[], select: d.user_id)
+    |> Repo.all()
+    |> Enum.each(&delete_pending_files/1)
+  end
+
+  @doc """
+  Deletes the files that S3 refused to delete during the deletion of the user. Not while
+  the deletion runs, which may store more of them.
+  """
+  @spec delete_pending_files(non_neg_integer()) :: {:ok, UserDeletion.t()} | {:error, String.t()}
+  def delete_pending_files(user_id) do
+    deletion = get(user_id)
+
+    cond do
+      is_nil(deletion) or deletion.pending_files == [] ->
+        {:error, "No files are waiting to be deleted."}
+
+      deletion.status == "running" ->
+        {:error, "The deletion is running. The files are deleted after it stops."}
+
+      true ->
+        case FileStore.delete_s3_keys(deletion.pending_files) do
+          :ok ->
+            clear_pending_files(deletion)
+
+          {:error, reason} ->
+            Logger.warning("[UserDeletion] Files of user #{user_id} not deleted: #{reason}")
+            {:error, "The files are still kept: #{reason}"}
+        end
+    end
+  end
+
+  defp clear_pending_files(deletion) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    steps =
+      if UserDeletion.step_status(deletion, :images) == "deferred",
+        do: UserDeletion.put_step(deletion, :images, "done", "Deleted later", :deleted),
+        else: deletion.steps
+
+    # Only while no run started since the read: it would store files and steps too
+    from(d in UserDeletion,
+      where: d.id == ^deletion.id and d.run == ^deletion.run and d.status != "running",
+      select: d
+    )
+    |> Repo.update_all(set: [pending_files: [], steps: steps, updated_at: now])
+    |> case do
+      {1, [saved]} ->
+        saved = %{saved | requested_by: deletion.requested_by}
+        broadcast(saved)
+        {:ok, saved}
+
+      {0, _} ->
+        {:error, "The deletion changed in the meantime. Try again."}
     end
   end
 
@@ -274,6 +340,11 @@ defmodule Sanbase.Accounts.Deletion do
 
   defp finish_step(key, deletion, {:ok, outcome, detail}),
     do: save(deletion, %{steps: UserDeletion.put_step(deletion, key, "done", detail, outcome)})
+
+  defp finish_step(key, deletion, {:deferred, detail}) do
+    Logger.warning("[UserDeletion] #{key} deferred for user #{deletion.user_id}: #{detail}")
+    save(deletion, %{steps: UserDeletion.put_step(deletion, key, "deferred", detail)})
+  end
 
   defp finish_step(key, deletion, {:error, reason}) do
     Logger.error("[UserDeletion] #{key} failed for user #{deletion.user_id}: #{reason}")

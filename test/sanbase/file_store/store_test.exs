@@ -1,5 +1,5 @@
 defmodule Sanbase.FileStoreTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Sanbase.FileStore
 
@@ -8,6 +8,59 @@ defmodule Sanbase.FileStoreTest do
     assert FileStore.transform(:w800, {%{file_name: "data.csv"}, "scope"}) == :skip
     assert FileStore.transform(:w1200, {%{file_name: "clip.mp4"}, "scope"}) == :skip
     assert FileStore.transform(:w2000, {%{file_name: "report.PDF"}, "scope"}) == :skip
+  end
+
+  describe "s3_keys_from_url/1" do
+    setup do
+      previous = System.get_env("POSTS_IMAGE_BUCKET")
+      System.put_env("POSTS_IMAGE_BUCKET", "test-images")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("POSTS_IMAGE_BUCKET", previous),
+          else: System.delete_env("POSTS_IMAGE_BUCKET")
+      end)
+    end
+
+    test "returns the decoded key of every version" do
+      assert FileStore.s3_keys_from_url(
+               "https://test-images.s3.amazonaws.com/uploads/hash_my%20photo.png"
+             ) == [
+               "uploads/hash_my photo.png",
+               "uploads/w400_hash_my photo.png",
+               "uploads/w800_hash_my photo.png",
+               "uploads/w1200_hash_my photo.png",
+               "uploads/w2000_hash_my photo.png"
+             ]
+    end
+
+    test "returns every version from the URL of any version" do
+      keys =
+        FileStore.s3_keys_from_url("https://test-images.s3.amazonaws.com/uploads/hash_photo.png")
+
+      assert FileStore.s3_keys_from_url(
+               "https://test-images.s3.amazonaws.com/uploads/w800_hash_photo.png"
+             ) == keys
+
+      assert FileStore.version_urls(
+               "https://test-images.s3.amazonaws.com/uploads/w400_hash_my%20photo.png"
+             ) == [
+               "https://test-images.s3.amazonaws.com/uploads/hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w400_hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w800_hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w1200_hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w2000_hash_my%20photo.png"
+             ]
+
+      assert FileStore.version_urls("https://example.com/uploads/w400_photo.png") == []
+    end
+
+    test "ignores everything that is not in our bucket" do
+      assert FileStore.s3_keys_from_url("https://example.com/uploads/photo.png") == []
+      assert FileStore.s3_keys_from_url("https://test-images.s3.amazonaws.com/") == []
+      assert FileStore.s3_keys_from_url("/uploads/photo.png") == []
+      assert FileStore.s3_keys_from_url("") == []
+    end
   end
 
   describe "safe_file_name/1" do

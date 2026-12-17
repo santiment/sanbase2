@@ -17,6 +17,7 @@ defmodule Sanbase.Billing.CreditPayments.Sync do
 
   require Logger
 
+  alias Sanbase.Accounts.Deletion
   alias Sanbase.Billing.CreditPayments
 
   alias Sanbase.Billing.CreditPayments.{
@@ -115,7 +116,17 @@ defmodule Sanbase.Billing.CreditPayments.Sync do
   # ─── Writes ──────────────────────────────────────────────────────────────
 
   defp upsert_invoices(rows, now) do
+    {:ok, count} = Deletion.with_stripe_data_lock(fn -> do_upsert_invoices(rows, now) end)
+    count
+  end
+
+  defp do_upsert_invoices(rows, now) do
+    erased = rows |> Enum.map(& &1.customer) |> Deletion.erased_stripe_customer_ids()
+
     rows
+    # Stripe keeps the email on the invoices of a deleted customer. Importing it again
+    # would bring back what the deletion of the account erased.
+    |> Enum.map(&if &1.customer in erased, do: %{&1 | email: nil, user_id: nil}, else: &1)
     # Postgres refuses an upsert that touches the same row twice in one statement, and
     # paginating Stripe while it is being written to can hand back the same id twice.
     |> Enum.uniq_by(& &1.id)

@@ -139,6 +139,29 @@ defmodule Sanbase.Accounts.Ban do
     end
   end
 
+  @doc ~s"""
+  Cuts off all access of a user whose account is being deleted: blocks every request
+  and login like a ban does, and ends the sessions they have open.
+
+  Unlike `ban/2` it needs no monitoring entry and leaves the subscriptions alone.
+  """
+  @spec block_access(non_neg_integer(), String.t()) :: :ok | {:error, String.t()}
+  def block_access(user_id, reason) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    {count, _} =
+      from(u in User, where: u.id == ^user_id)
+      |> Repo.update_all(set: [is_banned: true, banned_at: now, banned_reason: reason])
+
+    if count == 1 do
+      {:ok, _} = SanbaseWeb.Guardian.Token.revoke_all_with_user_id(user_id)
+      SanbaseWeb.Endpoint.broadcast("users_socket:#{user_id}", "disconnect", %{})
+      :ok
+    else
+      {:error, "The user does not exist"}
+    end
+  end
+
   @doc "Lifts the ban. Subscriptions cancelled by the ban are not restored."
   def unban(%MonitoredUser{status: "banned"} = monitored_user) do
     Repo.transaction(fn ->

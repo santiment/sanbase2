@@ -10,7 +10,9 @@ defmodule SanbaseWeb.GenericAdmin.User do
 
   def resource do
     %{
-      actions: [:edit, :delete],
+      # No :delete. It would delete only the database row and leave the user in Stripe,
+      # Intercom, etc. Users are deleted from the page behind `delete_user_everywhere`.
+      actions: [:edit],
       index_fields: [
         :id,
         :username,
@@ -60,14 +62,15 @@ defmodule SanbaseWeb.GenericAdmin.User do
   @doc """
   Custom show-page actions, mapped to the permission each needs.
   `GenericAdminController.show_action/2` dispatches only what is listed here.
-  `view_user_overview` and `view_user_metrics_usage` get `:show` because they only
-  redirect to a page with its own role gate; everything else mutates the user, so
-  the controller runs it only on POST (CSRF-checked), never on GET.
+  `view_user_overview`, `view_user_metrics_usage` and `delete_user_everywhere` get
+  `:show` because they only redirect to a page with its own role gate; everything else
+  mutates the user, so the controller runs it only on POST (CSRF-checked), never on GET.
   """
   def show_actions() do
     %{
       view_user_overview: :show,
       view_user_metrics_usage: :show,
+      delete_user_everywhere: :show,
       reset_api_call_limits: :edit,
       reset_queries_credits_spent: :edit,
       mcp_ban_user: :edit,
@@ -266,6 +269,16 @@ defmodule SanbaseWeb.GenericAdmin.User do
             do: [:unhide_activity_traces_user],
             else: [:hide_activity_traces_user]
           )
+      },
+      %{
+        name: "Delete User",
+        fields: [
+          %{
+            field_name: "delete user",
+            data: "Delete the user from Sanbase and every service we share their data with"
+          }
+        ],
+        actions: [:delete_user_everywhere]
       }
     ]
   end
@@ -284,6 +297,10 @@ defmodule SanbaseWeb.GenericAdmin.User do
 
   def view_user_metrics_usage(conn, %{id: id}) do
     Phoenix.Controller.redirect(conn, to: "/admin/user_metrics_usage?user_id=#{id}")
+  end
+
+  def delete_user_everywhere(conn, %{id: id}) do
+    Phoenix.Controller.redirect(conn, to: "/admin/user_deletions/#{id}")
   end
 
   def reset_api_call_limits(conn, %{id: id}) do

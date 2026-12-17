@@ -127,6 +127,13 @@ defmodule SanbaseWeb.Admin.UserOverviewLive do
         >
           <.icon name="hero-cog-6-tooth" class="size-3" /> Admin record
         </.link>
+        <.link
+          id="delete-user-link"
+          href={~p"/admin/user_deletions/#{@user.id}"}
+          class="btn btn-xs btn-soft btn-error"
+        >
+          <.icon name="hero-trash" class="size-3" /> Delete user
+        </.link>
       </div>
 
       <div :if={@user.is_team} class="text-xs text-info">

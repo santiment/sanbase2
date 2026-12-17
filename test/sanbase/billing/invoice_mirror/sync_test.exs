@@ -76,6 +76,18 @@ defmodule Sanbase.Billing.InvoiceMirror.SyncTest do
       assert line.amount_excluding_tax == 10_000
     end
 
+    test "the email of a deleted account is not imported again" do
+      Repo.insert!(%Sanbase.Accounts.Deletion.UserDeletion{
+        user_id: 1,
+        status: "completed",
+        stripe_customer_ids: ["cus_test"]
+      })
+
+      {:ok, _} = sync([invoice(customer_email: "deleted@example.com")])
+
+      assert [%{customer_email: nil, total: 12_000}] = Repo.all(Invoice)
+    end
+
     test "a line's discounts are summed" do
       invoice =
         invoice(

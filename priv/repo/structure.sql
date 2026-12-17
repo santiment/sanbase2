@@ -5591,6 +5591,43 @@ ALTER SEQUENCE public.user_api_key_tokens_id_seq OWNED BY public.user_api_key_to
 
 
 --
+-- Name: user_deletions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_deletions (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    requested_by_id bigint,
+    status character varying(255) NOT NULL,
+    steps jsonb DEFAULT '{}'::jsonb NOT NULL,
+    stripe_customer_ids character varying(255)[] DEFAULT ARRAY[]::character varying[] NOT NULL,
+    completed_at timestamp(0) without time zone,
+    inserted_at timestamp(0) without time zone NOT NULL,
+    updated_at timestamp(0) without time zone NOT NULL,
+    run integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: user_deletions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.user_deletions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: user_deletions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.user_deletions_id_seq OWNED BY public.user_deletions.id;
+
+
+--
 -- Name: user_entity_interactions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7177,6 +7214,13 @@ ALTER TABLE ONLY public.user_api_key_tokens ALTER COLUMN id SET DEFAULT nextval(
 
 
 --
+-- Name: user_deletions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_deletions ALTER COLUMN id SET DEFAULT nextval('public.user_deletions_id_seq'::regclass);
+
+
+--
 -- Name: user_entity_interactions id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -8522,6 +8566,14 @@ ALTER TABLE ONLY public.user_api_key_tokens
 
 
 --
+-- Name: user_deletions user_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_deletions
+    ADD CONSTRAINT user_deletions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: user_entity_interactions user_entity_interactions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9044,6 +9096,13 @@ CREATE INDEX clickhouse_query_executions_query_id_index ON public.clickhouse_que
 
 
 --
+-- Name: clickhouse_query_executions_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX clickhouse_query_executions_user_id_index ON public.clickhouse_query_executions USING btree (user_id);
+
+
+--
 -- Name: contract_addresses_project_id_address_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9405,6 +9464,13 @@ CREATE UNIQUE INDEX linked_users_candidates_token_index ON public.linked_users_c
 --
 
 CREATE UNIQUE INDEX linked_users_secondary_user_id_index ON public.linked_users USING btree (secondary_user_id);
+
+
+--
+-- Name: list_items_blockchain_address_user_pair_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX list_items_blockchain_address_user_pair_id_index ON public.list_items USING btree (blockchain_address_user_pair_id) WHERE (blockchain_address_user_pair_id IS NOT NULL);
 
 
 --
@@ -10045,6 +10111,13 @@ CREATE UNIQUE INDEX sanbase_notifications_read_status_user_id_notification_id_in
 
 
 --
+-- Name: sanbase_notifications_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX sanbase_notifications_user_id_index ON public.sanbase_notifications USING btree (user_id);
+
+
+--
 -- Name: sanr_emails_email_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10129,6 +10202,13 @@ CREATE UNIQUE INDEX short_urls_short_url_index ON public.short_urls USING btree 
 
 
 --
+-- Name: short_urls_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX short_urls_user_id_index ON public.short_urls USING btree (user_id);
+
+
+--
 -- Name: signals_historical_activity_user_id_triggered_at_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10196,6 +10276,13 @@ CREATE UNIQUE INDEX stripe_credit_invoices_stripe_invoice_id_index ON public.str
 --
 
 CREATE INDEX stripe_credit_sync_runs_inserted_at_index ON public.stripe_credit_sync_runs USING btree (inserted_at);
+
+
+--
+-- Name: stripe_events_customer_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX stripe_events_customer_index ON public.stripe_events USING btree (((payload #>> '{data,object,customer}'::text[])));
 
 
 --
@@ -10385,6 +10472,20 @@ CREATE UNIQUE INDEX user_affiliate_details_user_id_index ON public.user_affiliat
 --
 
 CREATE UNIQUE INDEX user_api_key_tokens_token_index ON public.user_api_key_tokens USING btree (token);
+
+
+--
+-- Name: user_deletions_stripe_customer_ids_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_deletions_stripe_customer_ids_index ON public.user_deletions USING gin (stripe_customer_ids);
+
+
+--
+-- Name: user_deletions_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX user_deletions_user_id_index ON public.user_deletions USING btree (user_id);
 
 
 --
@@ -10659,7 +10760,7 @@ ALTER TABLE ONLY public.academy_article_chunks
 --
 
 ALTER TABLE ONLY public.access_attempts
-    ADD CONSTRAINT access_attempts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT access_attempts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -10739,7 +10840,7 @@ ALTER TABLE ONLY public.blockchain_address_user_pairs
 --
 
 ALTER TABLE ONLY public.blockchain_address_user_pairs_labels
-    ADD CONSTRAINT blockchain_address_user_pairs_labels_blockchain_address_user_pa FOREIGN KEY (blockchain_address_user_pair_id) REFERENCES public.blockchain_address_user_pairs(id);
+    ADD CONSTRAINT blockchain_address_user_pairs_labels_blockchain_address_user_pa FOREIGN KEY (blockchain_address_user_pair_id) REFERENCES public.blockchain_address_user_pairs(id) ON DELETE CASCADE;
 
 
 --
@@ -10843,7 +10944,7 @@ ALTER TABLE ONLY public.chart_configuration_comments_mapping
 --
 
 ALTER TABLE ONLY public.chart_configurations
-    ADD CONSTRAINT chart_configurations_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id);
+    ADD CONSTRAINT chart_configurations_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE SET NULL;
 
 
 --
@@ -11059,7 +11160,7 @@ ALTER TABLE ONLY public.featured_items
 --
 
 ALTER TABLE ONLY public.featured_items
-    ADD CONSTRAINT featured_items_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES public.dashboards(id);
+    ADD CONSTRAINT featured_items_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES public.dashboards(id) ON DELETE CASCADE;
 
 
 --
@@ -11075,7 +11176,7 @@ ALTER TABLE ONLY public.featured_items
 --
 
 ALTER TABLE ONLY public.featured_items
-    ADD CONSTRAINT featured_items_query_id_fkey FOREIGN KEY (query_id) REFERENCES public.queries(id);
+    ADD CONSTRAINT featured_items_query_id_fkey FOREIGN KEY (query_id) REFERENCES public.queries(id) ON DELETE CASCADE;
 
 
 --
@@ -11171,7 +11272,7 @@ ALTER TABLE ONLY public.invoice_archives
 --
 
 ALTER TABLE ONLY public.linked_users_candidates
-    ADD CONSTRAINT linked_users_candidates_primary_user_id_fkey FOREIGN KEY (primary_user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT linked_users_candidates_primary_user_id_fkey FOREIGN KEY (primary_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11179,7 +11280,7 @@ ALTER TABLE ONLY public.linked_users_candidates
 --
 
 ALTER TABLE ONLY public.linked_users_candidates
-    ADD CONSTRAINT linked_users_candidates_secondary_user_id_fkey FOREIGN KEY (secondary_user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT linked_users_candidates_secondary_user_id_fkey FOREIGN KEY (secondary_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11187,7 +11288,7 @@ ALTER TABLE ONLY public.linked_users_candidates
 --
 
 ALTER TABLE ONLY public.linked_users
-    ADD CONSTRAINT linked_users_primary_user_id_fkey FOREIGN KEY (primary_user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT linked_users_primary_user_id_fkey FOREIGN KEY (primary_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11195,7 +11296,7 @@ ALTER TABLE ONLY public.linked_users
 --
 
 ALTER TABLE ONLY public.linked_users
-    ADD CONSTRAINT linked_users_secondary_user_id_fkey FOREIGN KEY (secondary_user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT linked_users_secondary_user_id_fkey FOREIGN KEY (secondary_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11203,7 +11304,7 @@ ALTER TABLE ONLY public.linked_users
 --
 
 ALTER TABLE ONLY public.list_items
-    ADD CONSTRAINT list_items_blockchain_address_user_pair_id_fkey FOREIGN KEY (blockchain_address_user_pair_id) REFERENCES public.blockchain_address_user_pairs(id);
+    ADD CONSTRAINT list_items_blockchain_address_user_pair_id_fkey FOREIGN KEY (blockchain_address_user_pair_id) REFERENCES public.blockchain_address_user_pairs(id) ON DELETE CASCADE;
 
 
 --
@@ -11235,7 +11336,7 @@ ALTER TABLE ONLY public.major_topics
 --
 
 ALTER TABLE ONLY public.mcp_tool_invocations
-    ADD CONSTRAINT mcp_tool_invocations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+    ADD CONSTRAINT mcp_tool_invocations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11395,7 +11496,7 @@ ALTER TABLE ONLY public.metric_version_plan_access
 --
 
 ALTER TABLE ONLY public.monitored_twitter_handles
-    ADD CONSTRAINT monitored_twitter_handles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT monitored_twitter_handles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -11515,7 +11616,7 @@ ALTER TABLE ONLY public.post_images
 --
 
 ALTER TABLE ONLY public.posts
-    ADD CONSTRAINT posts_chart_configuration_for_event_id_fkey FOREIGN KEY (chart_configuration_for_event_id) REFERENCES public.chart_configurations(id);
+    ADD CONSTRAINT posts_chart_configuration_for_event_id_fkey FOREIGN KEY (chart_configuration_for_event_id) REFERENCES public.chart_configurations(id) ON DELETE SET NULL;
 
 
 --
@@ -11675,7 +11776,7 @@ ALTER TABLE ONLY public.project_social_volume_query
 --
 
 ALTER TABLE ONLY public.promo_trials
-    ADD CONSTRAINT promo_trials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT promo_trials_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11707,7 +11808,7 @@ ALTER TABLE ONLY public.queries
 --
 
 ALTER TABLE ONLY public.question_answer_logs
-    ADD CONSTRAINT question_answer_logs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+    ADD CONSTRAINT question_answer_logs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11715,7 +11816,7 @@ ALTER TABLE ONLY public.question_answer_logs
 --
 
 ALTER TABLE ONLY public.san_burn_credit_transactions
-    ADD CONSTRAINT san_burn_credit_transactions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT san_burn_credit_transactions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11755,7 +11856,7 @@ ALTER TABLE ONLY public.schedule_rescrape_prices
 --
 
 ALTER TABLE ONLY public.shared_access_tokens
-    ADD CONSTRAINT shared_access_tokens_chart_configuration_id_fkey FOREIGN KEY (chart_configuration_id) REFERENCES public.chart_configurations(id);
+    ADD CONSTRAINT shared_access_tokens_chart_configuration_id_fkey FOREIGN KEY (chart_configuration_id) REFERENCES public.chart_configurations(id) ON DELETE CASCADE;
 
 
 --
@@ -11763,7 +11864,7 @@ ALTER TABLE ONLY public.shared_access_tokens
 --
 
 ALTER TABLE ONLY public.shared_access_tokens
-    ADD CONSTRAINT shared_access_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT shared_access_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11771,7 +11872,7 @@ ALTER TABLE ONLY public.shared_access_tokens
 --
 
 ALTER TABLE ONLY public.short_urls
-    ADD CONSTRAINT short_urls_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT short_urls_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11779,7 +11880,7 @@ ALTER TABLE ONLY public.short_urls
 --
 
 ALTER TABLE ONLY public.signals_historical_activity
-    ADD CONSTRAINT signals_historical_activity_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT signals_historical_activity_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11891,7 +11992,7 @@ ALTER TABLE ONLY public.subscriptions
 --
 
 ALTER TABLE ONLY public.table_configurations
-    ADD CONSTRAINT table_configurations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT table_configurations_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11899,7 +12000,7 @@ ALTER TABLE ONLY public.table_configurations
 --
 
 ALTER TABLE ONLY public.telegram_user_tokens
-    ADD CONSTRAINT telegram_user_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT telegram_user_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11939,7 +12040,7 @@ ALTER TABLE ONLY public.ui_metadata_groups
 --
 
 ALTER TABLE ONLY public.user_affiliate_details
-    ADD CONSTRAINT user_affiliate_details_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_affiliate_details_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11948,6 +12049,14 @@ ALTER TABLE ONLY public.user_affiliate_details
 
 ALTER TABLE ONLY public.user_api_key_tokens
     ADD CONSTRAINT user_api_key_tokens_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: user_deletions user_deletions_requested_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_deletions
+    ADD CONSTRAINT user_deletions_requested_by_id_fkey FOREIGN KEY (requested_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -11963,7 +12072,7 @@ ALTER TABLE ONLY public.user_entity_interactions
 --
 
 ALTER TABLE ONLY public.user_events
-    ADD CONSTRAINT user_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_events_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11971,7 +12080,7 @@ ALTER TABLE ONLY public.user_events
 --
 
 ALTER TABLE ONLY public.user_followers
-    ADD CONSTRAINT user_followers_follower_id_fkey FOREIGN KEY (follower_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_followers_follower_id_fkey FOREIGN KEY (follower_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -11979,7 +12088,7 @@ ALTER TABLE ONLY public.user_followers
 --
 
 ALTER TABLE ONLY public.user_followers
-    ADD CONSTRAINT user_followers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_followers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -12027,7 +12136,7 @@ ALTER TABLE ONLY public.user_roles
 --
 
 ALTER TABLE ONLY public.user_roles
-    ADD CONSTRAINT user_roles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_roles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -12035,7 +12144,7 @@ ALTER TABLE ONLY public.user_roles
 --
 
 ALTER TABLE ONLY public.user_settings
-    ADD CONSTRAINT user_settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_settings_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -12051,7 +12160,7 @@ ALTER TABLE ONLY public.user_triggers_tags
 --
 
 ALTER TABLE ONLY public.user_triggers_tags
-    ADD CONSTRAINT user_triggers_tags_user_trigger_id_fkey FOREIGN KEY (user_trigger_id) REFERENCES public.user_triggers(id);
+    ADD CONSTRAINT user_triggers_tags_user_trigger_id_fkey FOREIGN KEY (user_trigger_id) REFERENCES public.user_triggers(id) ON DELETE CASCADE;
 
 
 --
@@ -12059,7 +12168,7 @@ ALTER TABLE ONLY public.user_triggers_tags
 --
 
 ALTER TABLE ONLY public.user_triggers
-    ADD CONSTRAINT user_triggers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+    ADD CONSTRAINT user_triggers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --
@@ -12091,7 +12200,7 @@ ALTER TABLE ONLY public.votes
 --
 
 ALTER TABLE ONLY public.votes
-    ADD CONSTRAINT votes_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES public.dashboards(id);
+    ADD CONSTRAINT votes_dashboard_id_fkey FOREIGN KEY (dashboard_id) REFERENCES public.dashboards(id) ON DELETE CASCADE;
 
 
 --
@@ -12107,7 +12216,7 @@ ALTER TABLE ONLY public.votes
 --
 
 ALTER TABLE ONLY public.votes
-    ADD CONSTRAINT votes_query_id_fkey FOREIGN KEY (query_id) REFERENCES public.queries(id);
+    ADD CONSTRAINT votes_query_id_fkey FOREIGN KEY (query_id) REFERENCES public.queries(id) ON DELETE CASCADE;
 
 
 --
@@ -12824,4 +12933,8 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261124153353);
 INSERT INTO public."schema_migrations" (version) VALUES (20261204095923);
 INSERT INTO public."schema_migrations" (version) VALUES (20261214091719);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215090022);
+INSERT INTO public."schema_migrations" (version) VALUES (20261215150722);
+INSERT INTO public."schema_migrations" (version) VALUES (20261215150725);
+INSERT INTO public."schema_migrations" (version) VALUES (20261215150727);
 INSERT INTO public."schema_migrations" (version) VALUES (20261216081231);
+INSERT INTO public."schema_migrations" (version) VALUES (20261217101302);

@@ -351,6 +351,13 @@ defmodule SanbaseWeb.Router do
       end
     end
 
+    scope "/user_deletions" do
+      live_session :user_deletions_admin, on_mount: @admin_panel_on_mount do
+        live("/", Admin.UserDeletionLive, :index)
+        live("/:user_id", Admin.UserDeletionLive, :show)
+      end
+    end
+
     scope "/metric_versions" do
       live_session :metric_versions_admin, on_mount: @admin_panel_on_mount do
         live("/", Admin.MetricVersionsLive.Index, :index)

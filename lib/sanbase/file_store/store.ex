@@ -94,7 +94,105 @@ defmodule Sanbase.FileStore do
     [cache_control: "max-age=#{@cache_max_age}"]
   end
 
+  @doc ~s"""
+  Delete every version of a stored file.
+
+  Unlike `delete/1`, which ignores the response of S3, this reports a failure.
+  """
+  @spec delete_all_versions(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def delete_all_versions(file_name, scope) do
+    case __storage() do
+      Waffle.Storage.S3 ->
+        @versions
+        |> Enum.map(&Waffle.Storage.S3.s3_key(__MODULE__, &1, {%{file_name: file_name}, scope}))
+        |> delete_s3_keys()
+
+      _ ->
+        delete({file_name, scope})
+    end
+  end
+
+  @doc ~s"""
+  The S3 keys of every version of the file with this URL, or an empty list when the URL
+  is not of a file in our bucket. The URL can be of any version of the file.
+
+  For files we know only the URL of. `filename/2` puts the version in front of the name.
+  """
+  @spec s3_keys_from_url(String.t()) :: [String.t()]
+  def s3_keys_from_url(url) do
+    with bucket when is_binary(bucket) <- s3_bucket(),
+         %URI{host: host, path: "/" <> path} when path != "" <- URI.parse(url),
+         true <- host == bucket <> ".s3.amazonaws.com" do
+      key = URI.decode(path)
+      {dir, name} = {Path.dirname(key), original_name(Path.basename(key))}
+
+      for version <- @versions do
+        name = versioned_name(version, name)
+        if dir == ".", do: name, else: Path.join(dir, name)
+      end
+    else
+      _ -> []
+    end
+  end
+
+  @doc ~s"""
+  The URLs of every version of the file with this URL, which can be of any version, or
+  an empty list when the URL is not of a file in our bucket.
+  """
+  @spec version_urls(String.t()) :: [String.t()]
+  def version_urls(url) do
+    case s3_keys_from_url(url) do
+      [] ->
+        []
+
+      _keys ->
+        %URI{path: path} = uri = URI.parse(url)
+        {dir, name} = {Path.dirname(path), original_name(Path.basename(path))}
+
+        for version <- @versions,
+            do: URI.to_string(%URI{uri | path: Path.join(dir, versioned_name(version, name))})
+    end
+  end
+
+  # The name of the original from the name of any version. An original never starts
+  # with a version, its name starts with the content hash.
+  defp original_name(name) do
+    Enum.find_value(@variant_versions, name, fn version ->
+      case String.split(name, "#{version}_", parts: 2) do
+        ["", original] when original != "" -> original
+        _ -> nil
+      end
+    end)
+  end
+
+  defp versioned_name(:original, name), do: name
+  defp versioned_name(version, name), do: "#{version}_#{name}"
+
+  @doc "Delete S3 objects. A key that does not exist is a success, as S3 reports it."
+  @spec delete_s3_keys([String.t()]) :: :ok | {:error, String.t()}
+  def delete_s3_keys(keys) do
+    Enum.reduce_while(keys, :ok, fn key, :ok ->
+      case s3_bucket() |> ExAws.S3.delete_object(key) |> ExAws.request() do
+        {:ok, _} ->
+          {:cont, :ok}
+
+        {:error, {:http_error, status, _}} ->
+          {:halt, {:error, "S3 responded with HTTP #{status}"}}
+
+        {:error, _} ->
+          {:halt, {:error, "Could not reach S3"}}
+      end
+    end)
+  end
+
   # Helper functions
+
+  defp s3_bucket() do
+    case Application.get_env(:waffle, :bucket) do
+      {:system, env_var} -> System.get_env(env_var)
+      bucket -> bucket
+    end
+  end
 
   defp allowed_extension?(file) do
     extension = file.file_name |> Path.extname() |> String.downcase()

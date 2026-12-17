@@ -49,6 +49,20 @@ defmodule SanbaseWeb.StripeWebhookTest do
     {:ok, user: user}
   end
 
+  test "an event about the customer of a deleted account is accepted but not stored" do
+    payload = charge_failed_json()
+    customer_id = payload |> Jason.decode!() |> get_in(["data", "object", "customer"])
+
+    Repo.insert!(%Sanbase.Accounts.Deletion.UserDeletion{
+      user_id: 1,
+      status: "completed",
+      stripe_customer_ids: [customer_id]
+    })
+
+    assert post_stripe_webhook(:charge_failed).status == 200
+    assert Repo.all(StripeEvent) == []
+  end
+
   describe "charge.failed event" do
     test "handle charged.failed event",
          context do

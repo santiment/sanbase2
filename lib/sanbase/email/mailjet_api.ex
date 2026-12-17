@@ -3,6 +3,7 @@ defmodule Sanbase.Email.MailjetApiBehaviour do
   @callback unsubscribe(atom(), String.t() | [String.t()]) :: :ok | {:error, term()}
   @callback fetch_list_emails(atom()) :: {:ok, [String.t()]} | {:error, term()}
   @callback fetch_list_subscribed_emails(atom()) :: {:ok, [String.t()]} | {:error, term()}
+  @callback delete_contact(String.t()) :: {:ok, :deleted | :not_found} | {:error, String.t()}
   @callback send_campaign(atom(), String.t(), keyword()) :: :ok | {:error, term()}
 end
 
@@ -13,6 +14,8 @@ defmodule Sanbase.Email.MailjetApi do
   alias Sanbase.Utils.Config
 
   @base_url "https://api.mailjet.com/v3/REST/"
+  # Only the v4 API can delete a contact
+  @contacts_v4_url "https://api.mailjet.com/v4/contacts/"
   @default_fetch_page_limit 1000
   @bi_weekly_list_id -1
   @monthly_newsletter_list_id 61_085
@@ -258,7 +261,42 @@ defmodule Sanbase.Email.MailjetApi do
       {:error, error}
   end
 
+  @doc """
+  Permanently delete the contact from Mailjet and from every list it is on.
+
+  Mailjet anonymizes the contact immediately and deletes its records after 30 days.
+  https://dev.mailjet.com/docs/email-api/contact-management/gdpr-delete-contacts
+  """
+  def delete_contact(email) when is_binary(email) do
+    url = @base_url <> "contact/" <> URI.encode(email, &URI.char_unreserved?/1)
+
+    case contact_request(:get, url) do
+      {:ok, %{status: 200, body: %{"Data" => [%{"ID" => id} | _]}}} ->
+        case contact_request(:delete, @contacts_v4_url <> to_string(id)) do
+          {:ok, %{status: 200}} -> {:ok, :deleted}
+          error -> {:error, contact_error(error)}
+        end
+
+      {:ok, %{status: 404}} ->
+        {:ok, :not_found}
+
+      error ->
+        {:error, contact_error(error)}
+    end
+  end
+
   # private
+
+  defp contact_request(method, url) do
+    opts = [method: method, url: url, headers: headers(), receive_timeout: 30_000, retry: false]
+    Req.request(opts ++ req_options())
+  end
+
+  # The URL and the body hold the email, so only the status is reported.
+  defp contact_error({:ok, %{status: status}}), do: "Mailjet responded with HTTP #{status}"
+
+  defp contact_error({:error, exception}),
+    do: "Could not reach Mailjet: #{Exception.message(exception)}"
 
   defp fetch_all_list_emails(list_id, offset, acc) do
     case fetch_page("contact", [ContactsList: list_id], offset) do

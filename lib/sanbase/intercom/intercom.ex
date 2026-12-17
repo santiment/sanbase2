@@ -15,6 +15,7 @@ defmodule Sanbase.Intercom do
 
   @user_events_url "https://api.intercom.io/events?type=user"
   @contacts_url "https://api.intercom.io/contacts"
+  @user_delete_requests_url "https://api.intercom.io/user_delete_requests"
   @data_attributes_url "https://api.intercom.io/data_attributes"
 
   def sync_newly_registered_to_intercom() do
@@ -122,6 +123,97 @@ defmodule Sanbase.Intercom do
         {:error, reason}
     end
   end
+
+  @doc """
+  Permanently delete everything Intercom holds about the user, conversations included.
+  Returns the number of deleted contacts.
+
+  A user can have several contacts: their own, and leads created from the same email
+  before they logged in. Contacts that belong to another Sanbase user are left alone.
+
+  Each contact gets a permanent delete request, which Intercom completes within 90
+  days, and is then deleted so it disappears from Intercom right away.
+  """
+  @spec delete_user_data(non_neg_integer(), String.t() | nil) ::
+          {:ok, non_neg_integer()} | {:error, String.t()}
+  def delete_user_data(user_id, email) do
+    with {:ok, contact_ids} <- find_contact_ids(user_id, email),
+         :ok <- delete_contacts(contact_ids) do
+      {:ok, length(contact_ids)}
+    end
+  end
+
+  defp find_contact_ids(user_id, email, starting_after \\ nil, acc \\ []) do
+    external_id = to_string(user_id)
+    by_id = %{field: "external_id", operator: "=", value: external_id}
+    by_email = %{field: "email", operator: "=", value: email}
+    conditions = if email, do: [by_id, by_email], else: [by_id]
+
+    pagination =
+      if starting_after,
+        do: %{per_page: 150, starting_after: starting_after},
+        else: %{per_page: 150}
+
+    body = %{query: %{operator: "OR", value: conditions}, pagination: pagination}
+
+    case request(:post, @contacts_url <> "/search", json: body) do
+      {:ok, %{status: 200, body: %{"data" => contacts} = response}} ->
+        ids =
+          for %{"id" => id} = contact <- contacts,
+              contact["external_id"] in [nil, "", external_id],
+              do: id
+
+        case get_in(response, ["pages", "next", "starting_after"]) do
+          next when is_binary(next) and next != "" ->
+            find_contact_ids(user_id, email, next, acc ++ ids)
+
+          _ ->
+            {:ok, acc ++ ids}
+        end
+
+      error ->
+        {:error, request_error(error)}
+    end
+  end
+
+  defp delete_contacts(contact_ids) do
+    Enum.reduce_while(contact_ids, :ok, fn contact_id, :ok ->
+      with {:ok, %{status: status}} when status in 200..299 <-
+             request(:post, @user_delete_requests_url,
+               json: %{intercom_user_id: contact_id},
+               # The last version that documents this endpoint
+               headers: %{"intercom-version" => "1.3"}
+             ),
+           {:ok, %{status: status}} when status in [200, 404] <-
+             request(:delete, @contacts_url <> "/" <> contact_id) do
+        {:cont, :ok}
+      else
+        error -> {:halt, {:error, request_error(error)}}
+      end
+    end)
+  end
+
+  defp request(method, url, opts \\ []) do
+    req_options = Application.get_env(:sanbase, __MODULE__, []) |> Keyword.get(:req_options, [])
+
+    [
+      method: method,
+      url: url,
+      auth: {:bearer, intercom_api_key()},
+      headers: %{"intercom-version" => "2.5"},
+      receive_timeout: 30_000,
+      retry: false
+    ]
+    |> Keyword.merge(opts)
+    |> Keyword.merge(req_options)
+    |> Req.request()
+  end
+
+  # The body can hold the user's data, so only the status is reported.
+  defp request_error({:ok, %{status: status}}), do: "Intercom responded with HTTP #{status}"
+
+  defp request_error({:error, exception}),
+    do: "Could not reach Intercom: #{Exception.message(exception)}"
 
   def get_events_for_user(user_id, since \\ nil) do
     url = "#{@user_events_url}&user_id=#{user_id}"

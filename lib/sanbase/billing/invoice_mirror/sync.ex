@@ -21,6 +21,7 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
 
   import Ecto.Query
 
+  alias Sanbase.Accounts.Deletion
   alias Sanbase.Accounts.User
   alias Sanbase.Billing.CreditPayments
   alias Sanbase.Billing.InvoiceMirror.{Invoice, InvoiceLine, SyncRun}
@@ -323,6 +324,21 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
     end)
   end
 
+  # Stripe keeps the email on the invoices of a deleted customer. Importing it again
+  # would bring back what the deletion of the account erased.
+  defp erase_deleted_customers(invoices) do
+    erased =
+      invoices
+      |> Enum.map(fn {invoice, _lines} -> Map.get(invoice, :customer) end)
+      |> Deletion.erased_stripe_customer_ids()
+
+    Enum.map(invoices, fn {invoice, lines} ->
+      if Map.get(invoice, :customer) in erased,
+        do: {Map.put(invoice, :customer_email, nil), lines},
+        else: {invoice, lines}
+    end)
+  end
+
   # A line written before its plan existed locally, or before the plan got its Stripe
   # id, has no plan. Resolved again on every run, so it counts without a re-import.
   defp backfill_plan_ids do
@@ -339,11 +355,13 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
   # invoices are upserted, then their lines are replaced whole. A line removed from an
   # invoice before it was finalized must not survive in the mirror.
   defp write_chunk(chunk, users, plans, now) do
-    invoice_entries =
-      Enum.map(chunk, fn {invoice, _lines} -> invoice_attrs(invoice, users, now) end)
-
     {:ok, counts} =
-      Repo.transaction(fn ->
+      Deletion.with_stripe_data_lock(fn ->
+        chunk = erase_deleted_customers(chunk)
+
+        invoice_entries =
+          Enum.map(chunk, fn {invoice, _lines} -> invoice_attrs(invoice, users, now) end)
+
         {invoice_count, upserted} =
           Repo.insert_all(Invoice, invoice_entries,
             on_conflict: {:replace, invoice_replace_fields()},

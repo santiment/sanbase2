@@ -43,6 +43,7 @@ defmodule Sanbase.Comment do
   alias Sanbase.Utils.Config
 
   @max_comment_length 15_000
+  @deleted_content "The comment has been deleted."
 
   @insights_table "post_comments_mapping"
   @blockchain_addrs_table "blockchain_address_comments_mapping"
@@ -256,6 +257,29 @@ defmodule Sanbase.Comment do
   end
 
   @doc ~s"""
+  Anonymize all comments of a user, the same way `delete/2` does it for one. Returns
+  how many there were.
+
+  Must run before the user is deleted: the database deletes a deleted user's comments
+  together with all the replies other users wrote to them.
+  """
+  @spec anonymize_all_by_user(non_neg_integer()) :: non_neg_integer()
+  def anonymize_all_by_user(user_id) do
+    query = from(c in __MODULE__, where: c.user_id == ^user_id)
+
+    if Repo.exists?(query) do
+      {count, _} =
+        Repo.update_all(query,
+          set: [user_id: User.anonymous_user_id(), content: @deleted_content]
+        )
+
+      count
+    else
+      0
+    end
+  end
+
+  @doc ~s"""
   NOTE: This function should be invoked only manually in special cases!
   This is the only function that actually deletes a comment's record and all its
   subcomments.
@@ -351,7 +375,7 @@ defmodule Sanbase.Comment do
 
   defp anonymize(%__MODULE__{} = comment) do
     comment
-    |> changeset(%{user_id: User.anonymous_user_id(), content: "The comment has been deleted."})
+    |> changeset(%{user_id: User.anonymous_user_id(), content: @deleted_content})
     |> Repo.update()
   end
 

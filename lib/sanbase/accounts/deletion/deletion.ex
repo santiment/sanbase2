@@ -230,32 +230,50 @@ defmodule Sanbase.Accounts.Deletion do
   end
 
   # Deleting from Postgres also completes the record, in the same transaction
-  defp finish_step(:postgres, deletion, {:ok, _detail}) do
+  defp finish_step(:postgres, deletion, {:ok, _outcome, _detail}) do
     Logger.info("[UserDeletion] User #{deletion.user_id} is deleted")
     broadcast(deletion)
     deletion
   end
 
-  defp finish_step(key, deletion, {:ok, detail}),
-    do: save(deletion, %{steps: UserDeletion.put_step(deletion, key, "done", detail)})
+  defp finish_step(key, deletion, {:ok, outcome, detail}),
+    do: save(deletion, %{steps: UserDeletion.put_step(deletion, key, "done", detail, outcome)})
 
   defp finish_step(key, deletion, {:error, reason}) do
     Logger.error("[UserDeletion] #{key} failed for user #{deletion.user_id}: #{reason}")
     save(deletion, %{steps: UserDeletion.put_step(deletion, key, "failed", reason)})
   end
 
-  # An exception must not leave the deletion stuck as running. Only its type is stored,
-  # as the message can contain the user's data.
+  # An exception must not leave the deletion stuck as running. Its message can contain
+  # the user's data, so only what is known to be safe is stored.
   defp safe_run(key, deletion, user) do
     Steps.run(key, deletion, user)
   rescue
     error ->
       Logger.error(Exception.format(:error, error, __STACKTRACE__))
-      {:error, "Unexpected #{inspect(error.__struct__)}, see the logs"}
+      {:error, describe_exception(error)}
   catch
     kind, _reason ->
       {:error, "Unexpected #{kind}, see the logs"}
   end
+
+  # The code, table and constraint name an admin needs to fix the database. Not the
+  # message or the detail: they repeat the values of the row.
+  defp describe_exception(%Postgrex.Error{postgres: %{code: code} = postgres}) do
+    where =
+      [table: postgres[:table], constraint: postgres[:constraint]]
+      |> Enum.reject(fn {_, value} -> is_nil(value) end)
+      |> Enum.map_join(", ", fn {name, value} -> "#{name} #{value}" end)
+
+    if where == "",
+      do: "The database refused it: #{code}",
+      else: "The database refused it: #{code} (#{where})"
+  end
+
+  defp describe_exception(%DBConnection.ConnectionError{}),
+    do: "The database connection failed or timed out, try again"
+
+  defp describe_exception(error), do: "Unexpected #{inspect(error.__struct__)}, see the logs"
 
   # Forced, so `updated_at` moves and shows that the run is alive
   defp save(deletion, attrs) do

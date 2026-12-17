@@ -37,6 +37,9 @@ defmodule Sanbase.Accounts.DeletionTest do
   defp statuses(deletion),
     do: Map.new(Steps.keys(), &{&1, UserDeletion.step_status(deletion, &1)})
 
+  defp outcomes(deletion),
+    do: Map.new(Steps.keys(), &{&1, UserDeletion.step_outcome(deletion, &1)})
+
   # The requests received until now, which are then forgotten
   defp requests(service, acc \\ []) do
     receive do
@@ -53,6 +56,17 @@ defmodule Sanbase.Accounts.DeletionTest do
       assert deletion.status == "completed"
       assert deletion.completed_at
       assert Enum.all?(statuses(deletion), fn {_, status} -> status == "done" end)
+
+      assert %{
+               access: "deleted",
+               stripe: "deleted",
+               intercom: "deleted",
+               mailjet: "deleted",
+               posthog: "deleted",
+               images: "nothing_found",
+               postgres: "deleted"
+             } = outcomes(deletion)
+
       refute Repo.get(User, user.id)
 
       assert [%{method: "GET", query: %{"email" => "to+delete@example.com"}}, %{method: "DELETE"}] =
@@ -97,9 +111,16 @@ defmodule Sanbase.Accounts.DeletionTest do
         posthog: {202, %{"persons_found" => 0, "deletion_errors" => []}}
       })
 
-      assert delete(user, admin).status == "completed"
+      deletion = delete(user, admin)
+      assert deletion.status == "completed"
       assert requests(:mailjet) == []
       assert requests(:stripe) == []
+
+      for key <- [:stripe, :intercom, :mailjet, :posthog, :images] do
+        assert outcomes(deletion)[key] == "nothing_found"
+      end
+
+      assert UserDeletion.step_detail(deletion, :posthog) == "No person found"
     end
   end
 
@@ -195,6 +216,35 @@ defmodule Sanbase.Accounts.DeletionTest do
       # What was already done is not repeated
       assert requests(:posthog) == []
       assert [_, _] = requests(:mailjet)
+    end
+
+    test "a database error names the constraint, and a retry after the fix finishes", context do
+      %{user: user, admin: admin} = context
+
+      Repo.query!("""
+      CREATE TABLE deletion_blocker (
+        user_id bigint CONSTRAINT deletion_blocker_user_id_fkey REFERENCES users(id)
+      )
+      """)
+
+      Repo.query!("INSERT INTO deletion_blocker VALUES ($1)", [user.id])
+
+      deletion = delete(user, admin)
+      assert deletion.status == "needs_attention"
+      assert statuses(deletion).postgres == "failed"
+      detail = UserDeletion.step_detail(deletion, :postgres)
+      assert detail =~ "foreign_key_violation"
+      assert detail =~ "deletion_blocker_user_id_fkey"
+      refute detail =~ to_string(user.id)
+      assert Repo.get(User, user.id)
+
+      Repo.query!("ALTER TABLE deletion_blocker DROP CONSTRAINT deletion_blocker_user_id_fkey")
+      requests(:posthog)
+
+      assert delete(user, admin).status == "completed"
+      refute Repo.get(User, user.id)
+      # The places that are done are not asked again
+      assert requests(:posthog) == []
     end
 
     test "PostHog errors in an accepted response count", %{user: user, admin: admin} do

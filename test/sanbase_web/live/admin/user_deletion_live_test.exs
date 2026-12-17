@@ -65,6 +65,10 @@ defmodule SanbaseWeb.Admin.UserDeletionLiveTest do
       assert has_element?(view, "#step-#{key}[data-status=done]")
     end
 
+    assert has_element?(view, "#step-posthog-result", "Deleted")
+    assert has_element?(view, "#step-images[data-outcome=nothing_found]")
+    assert has_element?(view, "#step-images-result", "Nothing found")
+
     # Still there for whoever opens it later
     {:ok, view, _} = live(admin_conn(:admin_panel_viewer), "/admin/user_deletions/#{user.id}")
     assert has_element?(view, "#deletion-completed")
@@ -108,6 +112,7 @@ defmodule SanbaseWeb.Admin.UserDeletionLiveTest do
 
     assert has_element?(view, "#deletion-needs-attention")
     assert has_element?(view, "#step-posthog[data-status=failed]", "HTTP 500")
+    assert has_element?(view, "#step-posthog-result", "Error")
     assert has_element?(view, "#step-postgres[data-status=pending]")
 
     UserDeletionStub.stub(%{})

@@ -12,6 +12,7 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
       - `"failed"`
       - `"skipped"` - not done on purpose, because this is not production
       - `"confirmed"` - an admin confirmed they deleted the data by hand
+    - `"outcome"` - for a `"done"` step, `"deleted"` or `"nothing_found"`
     - `"detail"` - what happened, for the admin
     - `"finished_at"` - ISO 8601 datetime
   A step that has not started is not in the map.
@@ -51,15 +52,20 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
 
   def step_detail(%__MODULE__{steps: steps}, key), do: get_in(steps, [to_string(key), "detail"])
 
+  @doc "For a done step, whether it deleted something: `\"deleted\"` or `\"nothing_found\"`."
+  def step_outcome(%__MODULE__{steps: steps}, key),
+    do: get_in(steps, [to_string(key), "outcome"])
+
   @doc "Whether nothing is left to do for the step."
   def settled?(%__MODULE__{} = deletion, key), do: step_status(deletion, key) in @settled
 
   @doc "The steps map with the step set to the status, for `changeset/2`."
-  def put_step(%__MODULE__{steps: steps}, key, status, detail \\ nil) do
+  def put_step(%__MODULE__{steps: steps}, key, status, detail \\ nil, outcome \\ nil) do
     finished_at = if status != "running", do: DateTime.utc_now() |> DateTime.to_iso8601()
 
     Map.put(steps, to_string(key), %{
       "status" => status,
+      "outcome" => outcome && to_string(outcome),
       "detail" => detail,
       "finished_at" => finished_at
     })

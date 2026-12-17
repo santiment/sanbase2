@@ -32,10 +32,34 @@ defmodule Sanbase.Accounts.Deletion.PostgresDataTest do
       )
       SELECT c.conrelid::regclass::text, c.conname::text FROM pg_constraint c
       JOIN deleted d ON c.confrelid = d.id
-      WHERE c.contype = 'f' AND c.confdeltype IN ('a', 'r')
+      WHERE c.contype = 'f' AND (
+        c.confdeltype IN ('a', 'r')
+        -- SET NULL on a NOT NULL column fails as well
+        OR (c.confdeltype = 'n' AND EXISTS (
+          SELECT 1 FROM pg_attribute a
+          WHERE a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) AND a.attnotnull
+        ))
+      )
       """)
 
     assert blocking == []
+  end
+
+  test "tells what the account owned", %{user: user, other: other, deletion: deletion} do
+    insert(:watchlist, user: user)
+    insert(:watchlist, user: user)
+    insert(:watchlist, user: other)
+    insert(:post, user: user)
+
+    assert {:ok, "Account deleted with 2 watchlists, 1 insight. 0 comments anonymized"} =
+             PostgresData.delete(deletion, user)
+  end
+
+  test "tells when the account owned none of the main things", context do
+    assert {:ok, "Account deleted. 0 comments anonymized"} =
+             PostgresData.delete(context.deletion, context.user)
+
+    assert %{"outcome" => "deleted"} = Repo.reload(context.deletion).steps["postgres"]
   end
 
   test "comments are anonymized and the replies of others stay", context do

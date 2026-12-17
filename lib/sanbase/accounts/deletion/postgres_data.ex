@@ -25,6 +25,19 @@ defmodule Sanbase.Accounts.Deletion.PostgresData do
 
   @user_workers ~w(Sanbase.Mailer Sanbase.Queries.RefreshWorker Sanbase.Queries.RefreshSchedulerWorker)
 
+  # What the admin is told was deleted with the account: the main things a user creates.
+  # The foreign keys delete much more.
+  @owned [
+    {"user_lists", "watchlist", "watchlists"},
+    {"user_triggers", "alert", "alerts"},
+    {"posts", "insight", "insights"},
+    {"chart_configurations", "chart layout", "chart layouts"},
+    {"queries", "query", "queries"},
+    {"dashboards", "dashboard", "dashboards"},
+    {"user_api_key_tokens", "API key", "API keys"},
+    {"subscriptions", "subscription", "subscriptions"}
+  ]
+
   # Tables that hold an email and no user id
   @email_tables ~w(newsletter_tokens sanr_emails alpha_naratives_emails ses_email_events email_exclusion_list)
 
@@ -39,6 +52,7 @@ defmodule Sanbase.Accounts.Deletion.PostgresData do
         user = Repo.one(from(u in User, where: u.id == ^user_id, lock: "FOR UPDATE"))
         if is_nil(user), do: Repo.rollback("The user does not exist")
 
+        owned = count_owned(user_id)
         comments = Comment.anonymize_all_by_user(user_id)
         delete_tokens(user_id)
         delete_wallet_logins(user_id)
@@ -48,13 +62,13 @@ defmodule Sanbase.Accounts.Deletion.PostgresData do
 
         {1, _} = Repo.delete_all(from(u in User, where: u.id == ^user_id), timeout: @timeout)
 
-        detail = "Account and everything it owned deleted, #{comments} comments anonymized"
+        detail = detail(owned, comments)
 
         deletion
         |> UserDeletion.changeset(%{
           status: "completed",
           completed_at: DateTime.utc_now(),
-          steps: UserDeletion.put_step(deletion, :postgres, "done", detail)
+          steps: UserDeletion.put_step(deletion, :postgres, "done", detail, :deleted)
         })
         |> Repo.update!()
 
@@ -63,6 +77,21 @@ defmodule Sanbase.Accounts.Deletion.PostgresData do
       timeout: @timeout
     )
   end
+
+  defp count_owned(user_id) do
+    for {table, one, many} <- @owned,
+        count = Repo.one(from(t in table, where: t.user_id == ^user_id, select: count())),
+        count > 0,
+        do: if(count == 1, do: "1 #{one}", else: "#{count} #{many}")
+  end
+
+  defp detail([], comments), do: "Account deleted. #{comments(comments)}"
+
+  defp detail(owned, comments),
+    do: "Account deleted with #{Enum.join(owned, ", ")}. #{comments(comments)}"
+
+  defp comments(1), do: "1 comment anonymized"
+  defp comments(n), do: "#{n} comments anonymized"
 
   # Both token tables keep the user id as text in `sub`
   defp delete_tokens(user_id) do

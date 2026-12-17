@@ -315,6 +315,7 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
         name={name}
         status={step_status(@deletion, key, @running?)}
         detail={@deletion && UserDeletion.step_detail(@deletion, key)}
+        outcome={@deletion && UserDeletion.step_outcome(@deletion, key)}
         can_confirm?={
           @deletion != nil and @deletion.status == "needs_attention" and
             key in Steps.external_keys()
@@ -330,6 +331,7 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
   attr :name, :string, required: true
   attr :status, :string, required: true
   attr :detail, :string, default: nil
+  attr :outcome, :string, default: nil, doc: "deleted or nothing_found, for a done step"
   attr :can_confirm?, :boolean, required: true
   attr :warning, :any, default: nil
   attr :skip?, :boolean, default: false
@@ -339,12 +341,15 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
     <li
       id={"step-#{@key}"}
       data-status={@status}
+      data-outcome={@status == "done" && @outcome}
       class={["flex items-start gap-3 p-4 transition-colors", @status == "running" && "bg-base-200"]}
     >
       <span class="mt-0.5 size-5 shrink-0">
         <%= case @status do %>
           <% "running" -> %>
             <span class="loading loading-spinner loading-sm text-primary"></span>
+          <% "done" when @outcome == "nothing_found" -> %>
+            <.icon name="hero-check-circle" class="size-5 text-base-content/50" />
           <% status when status in ["done", "confirmed"] -> %>
             <.icon name="hero-check-circle-solid" class="size-5 text-success" />
           <% "failed" -> %>
@@ -373,6 +378,14 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
           Will be skipped, because this is not production.
         </p>
       </div>
+
+      <span
+        :if={result_label(@status, @outcome)}
+        id={"step-#{@key}-result"}
+        class={["badge badge-sm shrink-0", result_class(@status, @outcome)]}
+      >
+        {result_label(@status, @outcome)}
+      </span>
 
       <button
         :if={@status == "failed" and @can_confirm?}
@@ -453,6 +466,19 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
   defp step_title(:access, _name, "running"), do: "Blocking account access…"
   defp step_title(_key, name, "running"), do: "Deleting from #{name}…"
   defp step_title(_key, name, _status), do: name
+
+  # What happened at the place, next to the detail
+  defp result_label("done", "nothing_found"), do: "Nothing found"
+  defp result_label("done", _outcome), do: "Deleted"
+  defp result_label("confirmed", _outcome), do: "Deleted by hand"
+  defp result_label("failed", _outcome), do: "Error"
+  defp result_label("skipped", _outcome), do: "Skipped"
+  defp result_label(_status, _outcome), do: nil
+
+  defp result_class("done", "nothing_found"), do: "badge-ghost"
+  defp result_class(status, _outcome) when status in ["done", "confirmed"], do: "badge-success"
+  defp result_class("failed", _outcome), do: "badge-error"
+  defp result_class(_status, _outcome), do: "badge-warning"
 
   defp status_text("completed"), do: "Completed"
   defp status_text("running"), do: "Running"

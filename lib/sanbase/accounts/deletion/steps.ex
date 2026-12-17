@@ -6,8 +6,8 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   last: it holds the ids and the email that the other steps need to find the user.
 
   Every step can run again after a failure, and finding nothing to delete is a success.
-  A step returns `{:ok, detail}` or `{:error, reason}`. Both are stored and shown to the
-  admin, so they must not contain personal data.
+  A step returns `{:ok, :deleted | :nothing_found, detail}` or `{:error, reason}`. Both
+  are stored and shown to the admin, so they must not contain personal data.
 
   Google Analytics is not a step: we store no identifier that links a user to its data.
   """
@@ -80,7 +80,10 @@ defmodule Sanbase.Accounts.Deletion.Steps do
 
   def missing_config(_key), do: nil
 
-  @spec run(atom(), UserDeletion.t(), User.t()) :: {:ok, String.t()} | {:error, String.t()}
+  @type outcome :: :deleted | :nothing_found
+
+  @spec run(atom(), UserDeletion.t(), User.t()) ::
+          {:ok, outcome(), String.t()} | {:error, String.t()}
   def run(key, %UserDeletion{} = deletion, %User{} = user) do
     case missing_config(key) do
       nil -> do_run(key, deletion, user)
@@ -90,7 +93,7 @@ defmodule Sanbase.Accounts.Deletion.Steps do
 
   defp do_run(:access, _deletion, user) do
     with :ok <- Ban.block_access(user.id, "Account deletion") do
-      {:ok, "Access blocked, sessions ended"}
+      {:ok, :deleted, "Access blocked, sessions ended"}
     end
   end
 
@@ -102,9 +105,14 @@ defmodule Sanbase.Accounts.Deletion.Steps do
       deletion |> UserDeletion.changeset(%{stripe_customer_ids: ids}) |> Repo.update!()
 
       case each_ok(ids, &StripeApi.delete_customer_by_id/1) do
-        :ok when ids == [] -> {:ok, "No customer found"}
-        :ok -> {:ok, "Deleted #{count(ids, "customer")}. Past invoices stay in Stripe"}
-        {:error, error} -> {:error, error}
+        :ok when ids == [] ->
+          {:ok, :nothing_found, "No customer found"}
+
+        :ok ->
+          {:ok, :deleted, "Deleted #{count(ids, "customer")}. Past invoices stay in Stripe"}
+
+        {:error, error} ->
+          {:error, error}
       end
     end
   end
@@ -112,30 +120,37 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   defp do_run(:intercom, _deletion, user) do
     case Sanbase.Intercom.delete_user_data(user.id, user.email) do
       {:ok, 0} ->
-        {:ok, "No contact found"}
+        {:ok, :nothing_found, "No contact found"}
 
       {:ok, n} ->
-        {:ok, "Deleted #{count(n, "contact")}. Intercom erases all its data within 90 days"}
+        {:ok, :deleted,
+         "Deleted #{count(n, "contact")}. Intercom erases all its data within 90 days"}
 
       {:error, error} ->
         {:error, error}
     end
   end
 
-  defp do_run(:mailjet, _deletion, %User{email: nil}), do: {:ok, "The user has no email"}
+  defp do_run(:mailjet, _deletion, %User{email: nil}),
+    do: {:ok, :nothing_found, "The user has no email"}
 
   defp do_run(:mailjet, _deletion, user) do
     case MailjetApi.client().delete_contact(user.email) do
-      {:ok, :not_found} -> {:ok, "No contact found"}
-      {:ok, :deleted} -> {:ok, "Contact anonymized. Its records are erased after 30 days"}
-      {:error, error} -> {:error, error}
+      {:ok, :not_found} ->
+        {:ok, :nothing_found, "No contact found"}
+
+      {:ok, :deleted} ->
+        {:ok, :deleted, "Contact anonymized. Its records are erased after 30 days"}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 
   defp do_run(:posthog, _deletion, user) do
     case Sanbase.PostHog.delete_user_data(user.id) do
-      {:ok, 0} -> {:ok, "No person found"}
-      {:ok, _} -> {:ok, "Deletion accepted. Events are erased in PostHog's next batch"}
+      {:ok, 0} -> {:ok, :nothing_found, "No person found"}
+      {:ok, _} -> {:ok, :deleted, "Deletion accepted. Events are erased in PostHog's next batch"}
       {:error, error} -> {:error, error}
     end
   end
@@ -148,11 +163,16 @@ defmodule Sanbase.Accounts.Deletion.Steps do
     with :ok <- each_ok(images, &FileStore.delete_all_versions(&1.file_name, &1.content_hash)),
          :ok <- FileStore.delete_s3_keys(avatar_keys) do
       Repo.delete_all(from(i in PostImage, where: i.id in ^Enum.map(images, & &1.id)))
-      {:ok, if(total == 0, do: "No images found", else: "Deleted #{count(total, "image")}")}
+
+      if total == 0,
+        do: {:ok, :nothing_found, "No images found"},
+        else: {:ok, :deleted, "Deleted #{count(total, "image")}"}
     end
   end
 
-  defp do_run(:postgres, deletion, user), do: PostgresData.delete(deletion, user)
+  defp do_run(:postgres, deletion, user) do
+    with {:ok, detail} <- PostgresData.delete(deletion, user), do: {:ok, :deleted, detail}
+  end
 
   # An invoice raised by hand in Stripe creates a customer we have no id of, so the email
   # is searched too. A customer another user pays with is not this user's to delete.

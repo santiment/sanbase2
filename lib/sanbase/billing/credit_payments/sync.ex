@@ -116,6 +116,11 @@ defmodule Sanbase.Billing.CreditPayments.Sync do
   # ─── Writes ──────────────────────────────────────────────────────────────
 
   defp upsert_invoices(rows, now) do
+    {:ok, count} = Deletion.with_stripe_data_lock(fn -> do_upsert_invoices(rows, now) end)
+    count
+  end
+
+  defp do_upsert_invoices(rows, now) do
     erased = rows |> Enum.map(& &1.customer) |> Deletion.erased_stripe_customer_ids()
 
     rows

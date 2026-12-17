@@ -105,6 +105,9 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
   end
 
   defp load(socket) do
+    # Read before the user: a deletion that completes in between must not look like
+    # the deletion of a user restored from a backup
+    deletion = Deletion.get(socket.assigns.user_id)
     user = Repo.get(User, socket.assigns.user_id)
 
     blocked =
@@ -114,8 +117,6 @@ defmodule SanbaseWeb.Admin.UserDeletionLive do
       else
         _ -> nil
       end
-
-    deletion = Deletion.get(socket.assigns.user_id)
 
     # A completed deletion of an existing user: they were restored from a backup
     deletion = if user && match?(%{status: "completed"}, deletion), do: nil, else: deletion

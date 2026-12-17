@@ -205,11 +205,28 @@ defmodule Sanbase.StripeApi do
 
   @doc "The ids of the not deleted customers that have exactly this email."
   @spec customer_ids_by_email(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
-  def customer_ids_by_email(email) when is_binary(email) do
-    case customer_request(method: :get, url: @customers_url, params: [email: email, limit: 100]) do
-      {:ok, %{"data" => customers}} -> {:ok, Enum.map(customers, & &1["id"])}
-      {:ok, _} -> {:error, "Unexpected response from Stripe"}
-      {:error, error} -> {:error, customer_error(error)}
+  def customer_ids_by_email(email) when is_binary(email),
+    do: customer_ids_by_email(email, nil, [])
+
+  # Stripe returns at most 100 customers per page
+  defp customer_ids_by_email(email, starting_after, acc) do
+    params =
+      [email: email, limit: 100] ++
+        if(starting_after, do: [starting_after: starting_after], else: [])
+
+    case customer_request(method: :get, url: @customers_url, params: params) do
+      {:ok, %{"data" => [_ | _] = customers, "has_more" => true}} ->
+        ids = Enum.map(customers, & &1["id"])
+        customer_ids_by_email(email, List.last(ids), acc ++ ids)
+
+      {:ok, %{"data" => customers}} ->
+        {:ok, acc ++ Enum.map(customers, & &1["id"])}
+
+      {:ok, _} ->
+        {:error, "Unexpected response from Stripe"}
+
+      {:error, error} ->
+        {:error, customer_error(error)}
     end
   end
 

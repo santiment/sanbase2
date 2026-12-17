@@ -222,6 +222,21 @@ defmodule Sanbase.Email.ApiBusinessOnboardingListTest do
              } = ApiBusinessOnboardingList.reconcile()
     end
 
+    test "does not add back a user whose deletion is in progress" do
+      user = insert(:user, email: "being-deleted@example.com")
+      insert(:subscription_business_pro_monthly, user: user)
+
+      Sanbase.Repo.insert!(%Sanbase.Accounts.Deletion.UserDeletion{
+        user_id: user.id,
+        status: "needs_attention"
+      })
+
+      expect(MockMailjetApi, :fetch_list_emails, fn @list -> {:ok, []} end)
+
+      assert %{added: 0, missing_emails: []} = ApiBusinessOnboardingList.reconcile()
+      assert :ok = ApiBusinessOnboardingList.maybe_add_user(user.id)
+    end
+
     test "is idempotent when Mailjet already has all desired members" do
       user = insert(:user, email: "present@example.com")
       insert(:subscription_business_pro_monthly, user: user)

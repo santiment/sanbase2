@@ -1,6 +1,7 @@
 defmodule Sanbase.Accounts.DeletionTest do
   use Sanbase.DataCase, async: false
 
+  import Ecto.Query
   import Sanbase.Factory
 
   alias Sanbase.Accounts.Deletion
@@ -145,6 +146,24 @@ defmodule Sanbase.Accounts.DeletionTest do
       assert deleted == ["/v1/customers/cus_main", "/v1/customers/cus_manual"]
     end
 
+    test "every page of customers with the email is read", context do
+      UserDeletionStub.stub(%{
+        stripe: fn
+          %{method: "GET", path: "/v1/customers", query: %{"starting_after" => "cus_page1"}} ->
+            {200, %{"data" => [%{"id" => "cus_page2"}], "has_more" => false}}
+
+          %{method: "GET", path: "/v1/customers"} ->
+            {200, %{"data" => [%{"id" => "cus_page1"}], "has_more" => true}}
+
+          _ ->
+            :default
+        end
+      })
+
+      deletion = delete(context.user, context.admin)
+      assert deletion.stripe_customer_ids == ["cus_main", "cus_page1", "cus_page2"]
+    end
+
     test "an already deleted customer is fine, an unknown one is not", context do
       missing = {404, %{"error" => %{"code" => "resource_missing", "message" => "secret"}}}
 
@@ -169,6 +188,30 @@ defmodule Sanbase.Accounts.DeletionTest do
       UserDeletionStub.stub(%{stripe: already_deleted})
       assert delete(context.user, context.admin).status == "completed"
     end
+  end
+
+  test "Intercom contacts on every page of the search are deleted", context do
+    UserDeletionStub.stub(%{
+      intercom: fn
+        %{path: "/contacts/search", body: %{"pagination" => %{"starting_after" => "cursor"}}} ->
+          {200, %{"data" => [%{"id" => "second", "external_id" => nil}]}}
+
+        %{path: "/contacts/search"} ->
+          {200,
+           %{
+             "data" => [%{"id" => "first", "external_id" => nil}],
+             "pages" => %{"next" => %{"starting_after" => "cursor"}}
+           }}
+
+        _ ->
+          :default
+      end
+    })
+
+    deletion = delete(context.user, context.admin)
+    assert UserDeletion.step_detail(deletion, :intercom) =~ "Deleted 2 contacts"
+    deleted = for %{method: "DELETE", path: path} <- requests(:intercom), do: path
+    assert deleted == ["/contacts/first", "/contacts/second"]
   end
 
   test "Intercom contacts of another user with the same email are left alone", context do
@@ -286,6 +329,67 @@ defmodule Sanbase.Accounts.DeletionTest do
     end
   end
 
+  describe "the avatar" do
+    setup do
+      previous = System.get_env("POSTS_IMAGE_BUCKET")
+      System.put_env("POSTS_IMAGE_BUCKET", "test-images")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("POSTS_IMAGE_BUCKET", previous),
+          else: System.delete_env("POSTS_IMAGE_BUCKET")
+      end)
+    end
+
+    defp image(name, post_id) do
+      url = "https://test-images.s3.amazonaws.com/#{name}.png"
+
+      Repo.insert!(%Sanbase.Insight.PostImage{
+        file_name: "#{name}.png",
+        content_hash: name,
+        hash_algorithm: "SHA256",
+        image_url: url,
+        image_url_w400: "https://test-images.s3.amazonaws.com/w400_#{name}.png",
+        post_id: post_id
+      })
+    end
+
+    defp set_avatar(user, url),
+      do: user |> Ecto.Changeset.change(avatar_url: url) |> Repo.update!()
+
+    test "is deleted when it is the user's upload, by the URL of any version", context do
+      %{user: user, admin: admin} = context
+      upload = image("own", nil)
+      set_avatar(user, upload.image_url_w400)
+
+      deletion = delete(user, admin)
+      assert UserDeletion.step_detail(deletion, :images) == "Deleted 1 image"
+      refute Repo.get(Sanbase.Insight.PostImage, upload.id)
+    end
+
+    test "is kept when it is an image of another user's insight", context do
+      %{user: user, admin: admin} = context
+      post = insert(:post, user: insert(:user))
+      theirs = image("theirs", post.id)
+      set_avatar(user, theirs.image_url_w400)
+
+      deletion = delete(user, admin)
+      assert UserDeletion.step_outcome(deletion, :images) == "nothing_found"
+      assert Repo.get(Sanbase.Insight.PostImage, theirs.id)
+    end
+
+    test "is kept when another user has it as avatar, in another version", context do
+      %{user: user, admin: admin} = context
+      upload = image("shared", nil)
+      set_avatar(user, upload.image_url)
+      set_avatar(insert(:user), upload.image_url_w400)
+
+      deletion = delete(user, admin)
+      assert UserDeletion.step_outcome(deletion, :images) == "nothing_found"
+      assert Repo.get(Sanbase.Insight.PostImage, upload.id)
+    end
+  end
+
   test "old results are not trusted, as the user may have been added again", context do
     %{user: user, admin: admin} = context
     UserDeletionStub.stub(%{mailjet: {500, %{}}})
@@ -324,6 +428,36 @@ defmodule Sanbase.Accounts.DeletionTest do
     set_running.(16)
     refute Deletion.running?(Deletion.get(user.id))
     assert delete(user, admin).status == "completed"
+  end
+
+  test "a run that was taken over writes nothing more", %{user: user, admin: admin} do
+    test_pid = self()
+
+    UserDeletionStub.stub(%{
+      posthog: fn _ ->
+        send(test_pid, {:in_posthog, self()})
+
+        receive do
+          :continue -> :default
+        end
+      end
+    })
+
+    assert {:ok, _} = Deletion.start(user.id, admin)
+    assert_receive {:in_posthog, pid}, 10_000
+
+    # What claiming a run that looked dead does
+    {1, _} =
+      from(d in UserDeletion, where: d.user_id == ^user.id)
+      |> Repo.update_all(inc: [run: 1], set: [steps: %{}])
+
+    ref = Process.monitor(pid)
+    send(pid, :continue)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 10_000
+
+    assert %{status: "running", steps: steps} = Deletion.get(user.id)
+    assert steps == %{}
+    assert Repo.get(User, user.id)
   end
 
   test "a user restored from a backup is deleted from everywhere again", context do

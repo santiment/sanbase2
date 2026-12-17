@@ -34,6 +34,7 @@ defmodule Sanbase.Email.ApiBusinessOnboardingList do
   require Logger
 
   alias Sanbase.Accounts
+  alias Sanbase.Accounts.Deletion.UserDeletion
   alias Sanbase.Billing.Product
   alias Sanbase.Billing.Subscription
   alias Sanbase.Email.MailjetApi
@@ -114,6 +115,7 @@ defmodule Sanbase.Email.ApiBusinessOnboardingList do
               like(p.name, "BUNDLE%") or like(p.name, "INSTITUTIONAL%") or
               like(p.name, "ENTERPRISE%"),
           where: not is_nil(u.email) and u.email != "",
+          where: s.user_id not in subquery(being_deleted()),
           distinct: true,
           select: u.email
         )
@@ -214,6 +216,7 @@ defmodule Sanbase.Email.ApiBusinessOnboardingList do
         from(s in Subscription,
           join: p in assoc(s, :plan),
           where: s.user_id == ^user_id,
+          where: s.user_id not in subquery(being_deleted()),
           where: s.status == :active,
           where: s.inserted_at >= ^since,
           where: p.product_id == ^Product.product_api(),
@@ -227,6 +230,10 @@ defmodule Sanbase.Email.ApiBusinessOnboardingList do
         |> Repo.exists?()
     end
   end
+
+  # A user waiting for their deletion to finish was already removed from Mailjet and
+  # must not be added back
+  defp being_deleted, do: from(d in UserDeletion, select: d.user_id)
 
   defp business_or_higher_api_plan?(%{product_id: product_id, name: name})
        when is_binary(name) do

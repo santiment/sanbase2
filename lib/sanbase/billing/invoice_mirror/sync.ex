@@ -309,7 +309,6 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
 
   defp write_invoices(invoices) do
     now = DateTime.utc_now() |> DateTime.truncate(:second)
-    invoices = erase_deleted_customers(invoices)
     users = user_ids(Enum.map(invoices, &elem(&1, 0)))
     plans = plan_ids(Enum.flat_map(invoices, &elem(&1, 1)))
 
@@ -356,11 +355,13 @@ defmodule Sanbase.Billing.InvoiceMirror.Sync do
   # invoices are upserted, then their lines are replaced whole. A line removed from an
   # invoice before it was finalized must not survive in the mirror.
   defp write_chunk(chunk, users, plans, now) do
-    invoice_entries =
-      Enum.map(chunk, fn {invoice, _lines} -> invoice_attrs(invoice, users, now) end)
-
     {:ok, counts} =
-      Repo.transaction(fn ->
+      Deletion.with_stripe_data_lock(fn ->
+        chunk = erase_deleted_customers(chunk)
+
+        invoice_entries =
+          Enum.map(chunk, fn {invoice, _lines} -> invoice_attrs(invoice, users, now) end)
+
         {invoice_count, upserted} =
           Repo.insert_all(Invoice, invoice_entries,
             on_conflict: {:replace, invoice_replace_fields()},

@@ -143,25 +143,33 @@ defmodule Sanbase.Intercom do
     end
   end
 
-  defp find_contact_ids(user_id, email) do
+  defp find_contact_ids(user_id, email, starting_after \\ nil, acc \\ []) do
     external_id = to_string(user_id)
     by_id = %{field: "external_id", operator: "=", value: external_id}
     by_email = %{field: "email", operator: "=", value: email}
     conditions = if email, do: [by_id, by_email], else: [by_id]
 
-    body = %{
-      query: %{operator: "OR", value: conditions},
-      pagination: %{per_page: 150}
-    }
+    pagination =
+      if starting_after,
+        do: %{per_page: 150, starting_after: starting_after},
+        else: %{per_page: 150}
+
+    body = %{query: %{operator: "OR", value: conditions}, pagination: pagination}
 
     case request(:post, @contacts_url <> "/search", json: body) do
-      {:ok, %{status: 200, body: %{"data" => contacts}}} ->
+      {:ok, %{status: 200, body: %{"data" => contacts} = response}} ->
         ids =
           for %{"id" => id} = contact <- contacts,
               contact["external_id"] in [nil, "", external_id],
               do: id
 
-        {:ok, ids}
+        case get_in(response, ["pages", "next", "starting_after"]) do
+          next when is_binary(next) and next != "" ->
+            find_contact_ids(user_id, email, next, acc ++ ids)
+
+          _ ->
+            {:ok, acc ++ ids}
+        end
 
       error ->
         {:error, request_error(error)}

@@ -30,6 +30,10 @@ defmodule Sanbase.Accounts.Deletion do
   # How long the result of a step is trusted while the deletion is not completed
   @repeat_after_seconds 60 * 60
 
+  # Arbitrary but stable, distinct from Sanbase.Billing.Subscription.PurchaseLock (8412)
+  # and Sanbase.Billing.InvoiceMirror.Sync (8413)
+  @stripe_data_lock [8414, 1]
+
   @admin_roles [
     Role.admin_panel_viewer_role_id(),
     Role.admin_panel_editor_role_id(),
@@ -106,13 +110,19 @@ defmodule Sanbase.Accounts.Deletion do
     if key in Steps.external_keys() and match?(%{status: "needs_attention"}, deletion) and
          UserDeletion.step_status(deletion, key) == "failed" do
       detail = "Deleted by hand, confirmed by user #{admin.id}"
+      steps = UserDeletion.put_step(deletion, key, "confirmed", detail)
 
-      deletion =
-        save(deletion, %{steps: UserDeletion.put_step(deletion, key, "confirmed", detail)})
+      case UserDeletion.update_in_own_run(deletion, %{steps: steps}) do
+        {:ok, deletion} ->
+          broadcast(deletion)
 
-      if Enum.any?(Steps.keys(), &(UserDeletion.step_status(deletion, &1) == "failed")),
-        do: {:ok, deletion},
-        else: start(user_id, admin)
+          if Enum.any?(Steps.keys(), &(UserDeletion.step_status(deletion, &1) == "failed")),
+            do: {:ok, deletion},
+            else: start(user_id, admin)
+
+        {:error, :taken_over} ->
+          {:error, "This step cannot be confirmed now."}
+      end
     else
       {:error, "This step cannot be confirmed now."}
     end
@@ -140,6 +150,26 @@ defmodule Sanbase.Accounts.Deletion do
         |> MapSet.intersection(MapSet.new(ids))
     end
   end
+
+  @doc """
+  Runs `fun` in a transaction that the end of a deletion waits for, and returns the
+  result of `Repo.transaction/1`.
+
+  Whatever stores Stripe data must check `erased_stripe_customer_ids/1` and write inside
+  `fun`. A deletion that completes at the same time then either commits before the check
+  sees it, or waits for the write and erases what it wrote.
+  """
+  def with_stripe_data_lock(fun) do
+    Repo.transaction(fn ->
+      Repo.query!("SELECT pg_advisory_xact_lock_shared($1, $2)", @stripe_data_lock)
+      fun.()
+    end)
+  end
+
+  @doc false
+  # Taken by the transaction that deletes the user, see `with_stripe_data_lock/1`
+  def lock_stripe_data(),
+    do: Repo.query!("SELECT pg_advisory_xact_lock($1, $2)", @stripe_data_lock)
 
   @doc "Whether the Stripe webhook event is about the customer of a deleted account."
   @spec erased_stripe_event?(map()) :: boolean()
@@ -183,7 +213,10 @@ defmodule Sanbase.Accounts.Deletion do
         where: d.user_id == ^user_id,
         where: d.status == "needs_attention" or d.updated_at < ^stale_before
       )
-      |> Repo.update_all(set: [status: "running", requested_by_id: admin.id, updated_at: now])
+      |> Repo.update_all(
+        set: [status: "running", requested_by_id: admin.id, updated_at: now],
+        inc: [run: 1]
+      )
 
     if count == 1, do: {:ok, get(user_id)}, else: {:error, "The deletion is already running."}
   end
@@ -210,6 +243,9 @@ defmodule Sanbase.Accounts.Deletion do
         else: deletion
 
     if deletion.status != "completed", do: save(deletion, %{status: "needs_attention"})
+  catch
+    :taken_over ->
+      Logger.warning("[UserDeletion] A newer run took over the deletion of #{deletion.user_id}")
   end
 
   defp run_step(key, deletion, user) do
@@ -224,8 +260,8 @@ defmodule Sanbase.Accounts.Deletion do
       true ->
         deletion = save(deletion, %{steps: UserDeletion.put_step(deletion, key, "running")})
         result = safe_run(key, deletion, user)
-        # The step may have changed the record too
-        finish_step(key, get(deletion.user_id), result)
+        # The step may have changed the record too. The run stays this one.
+        finish_step(key, %{get(deletion.user_id) | run: deletion.run}, result)
     end
   end
 
@@ -275,11 +311,16 @@ defmodule Sanbase.Accounts.Deletion do
 
   defp describe_exception(error), do: "Unexpected #{inspect(error.__struct__)}, see the logs"
 
-  # Forced, so `updated_at` moves and shows that the run is alive
+  # Stops the run when a newer one took over, see `run/2`
   defp save(deletion, attrs) do
-    deletion = deletion |> UserDeletion.changeset(attrs) |> Repo.update!(force: true)
-    broadcast(deletion)
-    deletion
+    case UserDeletion.update_in_own_run(deletion, attrs) do
+      {:ok, deletion} ->
+        broadcast(deletion)
+        deletion
+
+      {:error, :taken_over} ->
+        throw(:taken_over)
+    end
   end
 
   defp broadcast(deletion) do

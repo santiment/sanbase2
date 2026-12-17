@@ -5603,7 +5603,8 @@ CREATE TABLE public.user_deletions (
     stripe_customer_ids character varying(255)[] DEFAULT ARRAY[]::character varying[] NOT NULL,
     completed_at timestamp(0) without time zone,
     inserted_at timestamp(0) without time zone NOT NULL,
-    updated_at timestamp(0) without time zone NOT NULL
+    updated_at timestamp(0) without time zone NOT NULL,
+    run integer DEFAULT 0 NOT NULL
 );
 
 
@@ -12936,3 +12937,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261215150722);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215150725);
 INSERT INTO public."schema_migrations" (version) VALUES (20261215150727);
 INSERT INTO public."schema_migrations" (version) VALUES (20261216081231);
+INSERT INTO public."schema_migrations" (version) VALUES (20261217101302);

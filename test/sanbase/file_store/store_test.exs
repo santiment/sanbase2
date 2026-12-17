@@ -34,6 +34,27 @@ defmodule Sanbase.FileStoreTest do
              ]
     end
 
+    test "returns every version from the URL of any version" do
+      keys =
+        FileStore.s3_keys_from_url("https://test-images.s3.amazonaws.com/uploads/hash_photo.png")
+
+      assert FileStore.s3_keys_from_url(
+               "https://test-images.s3.amazonaws.com/uploads/w800_hash_photo.png"
+             ) == keys
+
+      assert FileStore.version_urls(
+               "https://test-images.s3.amazonaws.com/uploads/w400_hash_my%20photo.png"
+             ) == [
+               "https://test-images.s3.amazonaws.com/uploads/hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w400_hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w800_hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w1200_hash_my%20photo.png",
+               "https://test-images.s3.amazonaws.com/uploads/w2000_hash_my%20photo.png"
+             ]
+
+      assert FileStore.version_urls("https://example.com/uploads/w400_photo.png") == []
+    end
+
     test "ignores everything that is not in our bucket" do
       assert FileStore.s3_keys_from_url("https://example.com/uploads/photo.png") == []
       assert FileStore.s3_keys_from_url("https://test-images.s3.amazonaws.com/") == []

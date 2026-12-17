@@ -102,17 +102,10 @@ defmodule Sanbase.Accounts.Deletion.Steps do
       # Stored before deleting: a deleted customer is no longer found by email, and the
       # ids are needed later to clean up our copies of the Stripe data
       ids = Enum.uniq(deletion.stripe_customer_ids ++ ids)
-      deletion |> UserDeletion.changeset(%{stripe_customer_ids: ids}) |> Repo.update!()
 
-      case each_ok(ids, &StripeApi.delete_customer_by_id/1) do
-        :ok when ids == [] ->
-          {:ok, :nothing_found, "No customer found"}
-
-        :ok ->
-          {:ok, :deleted, "Deleted #{count(ids, "customer")}. Past invoices stay in Stripe"}
-
-        {:error, error} ->
-          {:error, error}
+      with {:ok, _} <- save_customer_ids(deletion, ids),
+           :ok <- each_ok(ids, &StripeApi.delete_customer_by_id/1) do
+        stripe_result(ids)
       end
     end
   end
@@ -174,6 +167,18 @@ defmodule Sanbase.Accounts.Deletion.Steps do
     with {:ok, detail} <- PostgresData.delete(deletion, user), do: {:ok, :deleted, detail}
   end
 
+  defp save_customer_ids(deletion, ids) do
+    case UserDeletion.update_in_own_run(deletion, %{stripe_customer_ids: ids}) do
+      {:ok, deletion} -> {:ok, deletion}
+      {:error, :taken_over} -> {:error, "A newer run of the deletion took over"}
+    end
+  end
+
+  defp stripe_result([]), do: {:ok, :nothing_found, "No customer found"}
+
+  defp stripe_result(ids),
+    do: {:ok, :deleted, "Deleted #{count(ids, "customer")}. Past invoices stay in Stripe"}
+
   # An invoice raised by hand in Stripe creates a customer we have no id of, so the email
   # is searched too. A customer another user pays with is not this user's to delete.
   defp stripe_customer_ids(user) do
@@ -191,32 +196,62 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   end
 
   defp user_images(user) do
-    avatar_url = if avatar_of_others?(user), do: "", else: user.avatar_url || ""
-
     from(i in PostImage,
-      left_join: p in Post,
+      join: p in Post,
       on: p.id == i.post_id,
-      where: p.user_id == ^user.id or (i.image_url == ^avatar_url and is_nil(i.post_id)),
+      where: p.user_id == ^user.id,
       where: not is_nil(i.file_name)
     )
     |> Repo.all()
+    |> Enum.concat(avatar_images(user))
+    |> Enum.uniq_by(& &1.id)
+  end
+
+  # Uploads record no owner and the avatar URL is whatever the user sent, so it can
+  # point to someone else's image, in any of its versions. The avatar file is deleted
+  # only when nothing of another user uses any version of it.
+
+  # The uploaded rows of the avatar, which are not attached to an insight
+  defp avatar_images(user) do
+    urls = avatar_urls(user)
+
+    if urls == [] or avatar_of_others?(user, urls) do
+      []
+    else
+      from(i in PostImage, where: is_nil(i.post_id) and not is_nil(i.file_name))
+      |> where_any_version(urls)
+      |> Repo.all()
+    end
   end
 
   # Not every uploaded avatar has a row in `post_images`
-  defp avatar_keys(%User{avatar_url: nil}), do: []
-
   defp avatar_keys(user) do
-    recorded? = Repo.exists?(from(i in PostImage, where: i.image_url == ^user.avatar_url))
+    urls = avatar_urls(user)
 
-    if recorded? or avatar_of_others?(user),
-      do: [],
-      else: FileStore.s3_keys_from_url(user.avatar_url)
+    if urls == [] or avatar_of_others?(user, urls) or
+         Repo.exists?(where_any_version(PostImage, urls)),
+       do: [],
+       else: FileStore.s3_keys_from_url(user.avatar_url)
   end
 
-  # Users can share one picture, like a default one
-  defp avatar_of_others?(user) do
-    Repo.exists?(
-      from(u in User, where: u.avatar_url == ^(user.avatar_url || "") and u.id != ^user.id)
+  defp avatar_urls(%User{avatar_url: nil}), do: []
+  defp avatar_urls(%User{avatar_url: url}), do: Enum.uniq([url | FileStore.version_urls(url)])
+
+  # Users can share one picture, like a default one, or use an image of an insight
+  defp avatar_of_others?(user, urls) do
+    Repo.exists?(from(u in User, where: u.avatar_url in ^urls and u.id != ^user.id)) or
+      Repo.exists?(
+        from(i in PostImage, join: p in Post, on: p.id == i.post_id, where: p.user_id != ^user.id)
+        |> where_any_version(urls)
+      )
+  end
+
+  defp where_any_version(query, urls) do
+    where(
+      query,
+      [i],
+      i.image_url in ^urls or i.image_url_w400 in ^urls or i.image_url_w800 in ^urls or
+        i.image_url_w1200 in ^urls or i.image_url_w2000 in ^urls
     )
   end
 

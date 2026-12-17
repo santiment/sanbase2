@@ -48,6 +48,9 @@ defmodule Sanbase.Accounts.Deletion.PostgresData do
   def delete(%UserDeletion{} = deletion, %User{id: user_id}) do
     Repo.transaction(
       fn ->
+        # Waits for the Stripe data that is being written right now, so it is erased too
+        Sanbase.Accounts.Deletion.lock_stripe_data()
+
         # Read again under a lock: the account may have changed since the deletion started
         user = Repo.one(from(u in User, where: u.id == ^user_id, lock: "FOR UPDATE"))
         if is_nil(user), do: Repo.rollback("The user does not exist")
@@ -64,15 +67,16 @@ defmodule Sanbase.Accounts.Deletion.PostgresData do
 
         detail = detail(owned, comments)
 
-        deletion
-        |> UserDeletion.changeset(%{
+        completed = %{
           status: "completed",
           completed_at: DateTime.utc_now(),
           steps: UserDeletion.put_step(deletion, :postgres, "done", detail, :deleted)
-        })
-        |> Repo.update!()
+        }
 
-        detail
+        case UserDeletion.update_in_own_run(deletion, completed) do
+          {:ok, _} -> detail
+          {:error, :taken_over} -> Repo.rollback("A newer run of the deletion took over")
+        end
       end,
       timeout: @timeout
     )

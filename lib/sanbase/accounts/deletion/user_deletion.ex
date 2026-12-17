@@ -20,8 +20,10 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
   use Ecto.Schema
 
   import Ecto.Changeset
+  import Ecto.Query, only: [from: 2]
 
   alias Sanbase.Accounts.User
+  alias Sanbase.Repo
 
   @statuses ~w(running needs_attention completed)
   @settled ~w(done skipped confirmed)
@@ -34,6 +36,8 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
     field(:steps, :map, default: %{})
     field(:stripe_customer_ids, {:array, :string}, default: [])
     field(:completed_at, :utc_datetime)
+    # Increased by every run, which writes only while it is still its own
+    field(:run, :integer, default: 0)
 
     timestamps(type: :utc_datetime)
   end
@@ -44,6 +48,27 @@ defmodule Sanbase.Accounts.Deletion.UserDeletion do
     |> validate_required([:status])
     |> validate_inclusion(:status, @statuses)
     |> unique_constraint(:user_id)
+  end
+
+  @doc """
+  Saves the changes only while the deletion is still in the run that `deletion` was
+  read in. A run that was taken over, as it looked dead, must not overwrite the newer
+  one. Moves `updated_at`, which shows that the run is alive.
+  """
+  @spec update_in_own_run(%__MODULE__{}, map()) :: {:ok, %__MODULE__{}} | {:error, :taken_over}
+  def update_in_own_run(%__MODULE__{} = deletion, attrs) do
+    changeset = changeset(deletion, attrs)
+    if not changeset.valid?, do: raise(Ecto.InvalidChangesetError, changeset: changeset)
+
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+    set = changeset.changes |> Map.put(:updated_at, now) |> Map.to_list()
+
+    from(d in __MODULE__, where: d.id == ^deletion.id and d.run == ^deletion.run, select: d)
+    |> Repo.update_all(set: set)
+    |> case do
+      {1, [saved]} -> {:ok, %{saved | requested_by: deletion.requested_by}}
+      {0, _} -> {:error, :taken_over}
+    end
   end
 
   @doc "The status of a step, `\"pending\"` when it has not started."

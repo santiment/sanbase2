@@ -31,7 +31,7 @@ defmodule Sanbase.Metric do
              execute_if_aggregation_valid: 3,
              get_module: 1,
              get_module: 2,
-             combine_metrics_in_modules: 4
+             combine_metrics_in_modules: 5
            ]
 
   @type datetime :: DateTime.t()
@@ -138,40 +138,49 @@ defmodule Sanbase.Metric do
     Registry.hidden_metrics_mapset()
   end
 
-  defp get_metrics_by_status(statuses) when is_list(statuses) do
-    cache_key = {__MODULE__, :get_metrics_by_statuses, statuses} |> Sanbase.Cache.hash()
+  @experimental_statuses ["alpha", "beta"]
+  @experimental_metrics_cache_key {__MODULE__, :experimental_metrics_by_status}
 
-    {:ok, metrics_mapset} =
-      Sanbase.Cache.get_or_store(cache_key, fn ->
-        # Get all the alpha and beta metrics from the registry
+  @doc ~s"""
+  Expire the cached alpha/beta metric sets, so they are rebuilt from the current
+  registry statuses. Results already filtered with the old sets stay cached until
+  their own TTL expires.
+  """
+  @spec expire_metrics_by_status_cache() :: :ok
+  def expire_metrics_by_status_cache() do
+    Sanbase.Cache.clear(@experimental_metrics_cache_key)
+  end
+
+  # All not released metrics in a single cache entry: %{status => MapSet of metrics}
+  defp experimental_metrics_by_status() do
+    {:ok, metrics_by_status} =
+      Sanbase.Cache.get_or_store(@experimental_metrics_cache_key, fn ->
         # This is precomputed and fast
-
-        registry_mapset =
-          Enum.reduce(statuses, MapSet.new(), fn status, acc ->
-            MapSet.union(acc, MapSet.new(Registry.metrics_by_status(status)))
+        initial =
+          Map.new(@experimental_statuses, fn status ->
+            {status, MapSet.new(Registry.metrics_by_status(status))}
           end)
 
         # Few metrics live outside the registry, so per-metric metadata is cheap enough.
-        others_mapset =
-          Enum.reduce(
-            Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter],
-            MapSet.new(),
-            fn module, acc ->
-              experimental_metrics =
-                module.available_metrics()
-                |> Enum.filter(fn metric ->
-                  {:ok, m} = module.metadata(metric)
-                  m.status in statuses
-                end)
+        metrics_by_status =
+          (Helper.metric_modules() -- [Sanbase.Clickhouse.MetricAdapter])
+          |> Enum.reduce(initial, fn module, acc ->
+            module.available_metrics()
+            |> Enum.reduce(acc, fn metric, status_acc ->
+              {:ok, %{status: status}} = module.metadata(metric)
 
-              MapSet.union(acc, MapSet.new(experimental_metrics))
-            end
-          )
+              if status in @experimental_statuses do
+                Map.update!(status_acc, status, &MapSet.put(&1, metric))
+              else
+                status_acc
+              end
+            end)
+          end)
 
-        {:ok, MapSet.union(registry_mapset, others_mapset)}
+        {:ok, metrics_by_status}
       end)
 
-    metrics_mapset
+    metrics_by_status
   end
 
   @doc ~s"""
@@ -180,7 +189,7 @@ defmodule Sanbase.Metric do
   """
   @spec experimental_metrics() :: MapSet.t()
   def experimental_metrics() do
-    get_metrics_by_status(["alpha", "beta"])
+    experimental_metrics_by_status() |> Map.values() |> Enum.reduce(&MapSet.union/2)
   end
 
   @doc ~s"""
@@ -188,18 +197,14 @@ defmodule Sanbase.Metric do
   They are available only to users with alpha access level.
   """
   @spec alpha_metrics() :: MapSet.t()
-  def alpha_metrics() do
-    get_metrics_by_status(["alpha"])
-  end
+  def alpha_metrics(), do: Map.fetch!(experimental_metrics_by_status(), "alpha")
 
   @doc ~s"""
   Metrics with beta status are not released for all users.
   They are available only to users with alpha or beta access level.
   """
   @spec beta_metrics() :: MapSet.t()
-  def beta_metrics() do
-    get_metrics_by_status(["beta"])
-  end
+  def beta_metrics(), do: Map.fetch!(experimental_metrics_by_status(), "beta")
 
   @doc ~s"""
   Check if a metric has incomplete data.
@@ -868,7 +873,8 @@ defmodule Sanbase.Metric do
 
   def available_metrics_for_selector(selector, opts \\ [])
 
-  def available_metrics_for_selector(%{address: _address}, _opts) do
+  def available_metrics_for_selector(%{address: address}, opts) when not is_nil(address) do
+    user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     hidden = hidden_metrics()
 
     metrics =
@@ -877,7 +883,7 @@ defmodule Sanbase.Metric do
       |> Enum.map(fn {k, _v} -> k end)
       |> Enum.reject(&(&1 in hidden))
 
-    {:ok, metrics}
+    maybe_remove_experimental_metrics({:ok, metrics}, user_metric_access_level)
   end
 
   def available_metrics_for_selector(selector, _opts)
@@ -896,10 +902,13 @@ defmodule Sanbase.Metric do
     # The adapters match `%{contract_address: _}` before `%{slug: _}`, so a null
     # contract address next to a slug must not reach them.
     selector =
-      Map.reject(selector, fn {k, v} -> k in [:slug, :contract_address] and is_nil(v) end)
+      Map.reject(selector, fn {k, v} ->
+        k in [:slug, :contract_address, :address] and is_nil(v)
+      end)
 
     user_metric_access_level = Keyword.get(opts, :user_metric_access_level, "released")
     lookback_days = Keyword.get(opts, :lookback_days)
+    source = Keyword.get(opts, :source)
     # `ordered: true` so each result zips back to its module even on `{:exit, :timeout}`
     # (exit reasons carry no module reference). Without `on_timeout: :kill_task` a task
     # timeout crashes the caller; with it the slow task dies and the batch completes.
@@ -913,14 +922,14 @@ defmodule Sanbase.Metric do
     parallel_fun = fn module ->
       cache_key =
         {__MODULE__, :available_metrics_for_selector_in_module, module, selector,
-         user_metric_access_level, lookback_days}
+         user_metric_access_level, lookback_days, source}
         |> Sanbase.Cache.hash()
 
       ttl =
         @available_metrics_module_cache_ttl +
           :erlang.phash2({module, selector}, @available_metrics_module_cache_jitter)
 
-      breaker_id = {module, selector, user_metric_access_level, lookback_days}
+      breaker_id = {module, selector, user_metric_access_level, lookback_days, source}
 
       # CircuitBreaker.call runs INSIDE the compute function on purpose: the get_or_store
       # lock serializes computations of the same key, so once one caller trips the breaker
@@ -945,14 +954,16 @@ defmodule Sanbase.Metric do
         tagged_results,
         selector,
         user_metric_access_level,
-        lookback_days
+        lookback_days,
+        source
       )
 
     combine_metrics_in_modules(
       tagged_results,
       selector,
       user_metric_access_level,
-      lookback_days
+      lookback_days,
+      source
     )
   end
 
@@ -1270,7 +1281,7 @@ defmodule Sanbase.Metric do
     end
   end
 
-  defp combine_metrics_in_modules(tagged_results, selector, access_level, lookback_days) do
+  defp combine_metrics_in_modules(tagged_results, selector, access_level, lookback_days, source) do
     # A module that did not return `{:ok, _}` (error, open circuit, killed task)
     # contributes its last-known-good list instead of nothing, so a transient failure
     # never drops a module's metrics. The batch is tagged `:nocache` whenever any module
@@ -1284,7 +1295,7 @@ defmodule Sanbase.Metric do
           metrics
 
         {module, _failure} ->
-          CircuitBreaker.last_good({module, selector, access_level, lookback_days})
+          CircuitBreaker.last_good({module, selector, access_level, lookback_days, source})
       end)
       |> maybe_replace_metrics(selector)
       |> Enum.uniq()
@@ -1393,10 +1404,13 @@ defmodule Sanbase.Metric do
   defp maybe_remove_experimental_metrics({:ok, metrics}, "alpha"), do: {:ok, metrics}
 
   defp maybe_remove_experimental_metrics({:ok, metrics}, "beta"),
-    do: {:ok, Enum.reject(metrics, &(&1 in alpha_metrics()))}
+    do: {:ok, reject_metrics(metrics, alpha_metrics())}
 
-  defp maybe_remove_experimental_metrics({:ok, metrics}, "released"),
-    do: {:ok, Enum.reject(metrics, &(&1 in experimental_metrics()))}
+  # "released" and any unknown level: only released metrics
+  defp maybe_remove_experimental_metrics({:ok, metrics}, _released_or_unknown),
+    do: {:ok, reject_metrics(metrics, experimental_metrics())}
 
   defp maybe_remove_experimental_metrics(result, _), do: result
+
+  defp reject_metrics(metrics, mapset), do: Enum.reject(metrics, &(&1 in mapset))
 end

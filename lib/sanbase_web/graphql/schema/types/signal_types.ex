@@ -33,7 +33,7 @@ defmodule SanbaseWeb.Graphql.SignalTypes do
     # The signals can be computed for assets that are no longer linked to
     # an existing project. In this case this field can be nil.
     field :project, :project do
-      cache_resolve(&SignalResolver.project/3)
+      cache_resolve(&SignalResolver.project/3, parent_key: [:slug])
     end
   end
 
@@ -133,7 +133,8 @@ defmodule SanbaseWeb.Graphql.SignalTypes do
     end
 
     field :metadata, :signal_metadata do
-      cache_resolve(&SignalResolver.get_metadata/3)
+      # The metadata includes the user's access restrictions for the signal
+      cache_resolve(&SignalResolver.get_metadata/3, include_subscription_in_key: true)
     end
   end
 

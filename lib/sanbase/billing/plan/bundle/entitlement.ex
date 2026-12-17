@@ -77,6 +77,35 @@ defmodule Sanbase.Billing.Plan.Bundle.Entitlement do
 
   def current_schema_version, do: @current_schema_version
 
+  @doc ~s"""
+  A small term identifying the data an entitlement gives access to, for cache keys.
+
+  The access maps are left out to keep it cheap: they are always resolved from the
+  packages and the snapshot version, so these identify them.
+  """
+  @spec cache_key(t() | nil) :: tuple() | nil
+  def cache_key(nil), do: nil
+
+  def cache_key(%__MODULE__{} = entitlement) do
+    {Enum.sort(entitlement.packages || []), entitlement.package_snapshot_version,
+     entitlement.schema_version, entitlement.historical_data_in_days,
+     entitlement.realtime_data_cut_off_in_days}
+  end
+
+  @doc ~s"""
+  The entitlement with only what `cache_key/1` identifies, for code whose result is
+  cached and shared by every customer with the same key.
+
+  Leaves out `api_call_limits` - it does not change data access and varies per customer
+  with API call volume add-ons.
+  """
+  @spec shared(t() | nil) :: t() | nil
+  def shared(nil), do: nil
+
+  def shared(%__MODULE__{} = entitlement) do
+    %__MODULE__{entitlement | api_call_limits: nil}
+  end
+
   def changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
     |> cast(attrs, @fields)

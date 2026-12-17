@@ -477,4 +477,68 @@ defmodule Sanbase.Billing.Subscription.GrantTest do
         category_id: category.id
       })
   end
+
+  describe "cache_key/1" do
+    test "is nil without a grant" do
+      assert Grant.cache_key(nil) == nil
+    end
+
+    test "holds the packages and the snapshot version, never the metric list" do
+      grant = %Grant{
+        full_history_packages: ["social", "market"],
+        full_history_metrics: Enum.map(1..2000, &"metric_#{&1}"),
+        package_snapshot_version: 3
+      }
+
+      assert Grant.cache_key(grant) == {["market", "social"], 3}
+    end
+
+    test "differs per packages and per snapshot version" do
+      base = %Grant{full_history_packages: ["social"], package_snapshot_version: 3}
+
+      keys =
+        Enum.map(
+          [
+            base,
+            %{base | full_history_packages: ["market"]},
+            %{base | package_snapshot_version: 4}
+          ],
+          &Grant.cache_key/1
+        )
+
+      assert keys == Enum.uniq(keys)
+    end
+  end
+
+  describe "shared/1" do
+    test "is nil without a grant" do
+      assert Grant.shared(nil) == nil
+    end
+
+    test "keeps what data access depends on and drops the customer and sales data" do
+      grant = %Grant{
+        extra_api_calls_per_month: 50_000,
+        full_history_packages: ["market"],
+        full_history_metrics: ["price_usd"],
+        package_snapshot_version: 3,
+        note: "INV-1 for Acme Corp",
+        granted_by_id: 42,
+        granted_at: ~U[2026-12-01 10:00:00Z]
+      }
+
+      assert Grant.shared(grant) == %Grant{
+               extra_api_calls_per_month: 0,
+               full_history_packages: ["market"],
+               full_history_metrics: ["price_usd"],
+               package_snapshot_version: 3,
+               note: nil,
+               granted_by_id: nil,
+               granted_at: nil
+             }
+
+      assert Grant.cache_key(Grant.shared(grant)) == Grant.cache_key(grant)
+      assert Grant.full_history?(Grant.shared(grant), "price_usd")
+      refute Grant.full_history?(Grant.shared(grant), "daily_active_addresses")
+    end
+  end
 end

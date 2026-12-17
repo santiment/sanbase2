@@ -31,7 +31,12 @@ defmodule SanbaseWeb.Graphql.Schema.SignalQueries do
       arg(:from, non_null(:datetime))
       arg(:to, non_null(:datetime))
 
-      cache_resolve(&SignalResolver.get_raw_signals/3, ttl: 30, max_ttl_offset: 30)
+      # Signals the user cannot access are masked
+      cache_resolve(&SignalResolver.get_raw_signals/3,
+        ttl: 30,
+        max_ttl_offset: 30,
+        include_subscription_in_key: true
+      )
     end
   end
 end

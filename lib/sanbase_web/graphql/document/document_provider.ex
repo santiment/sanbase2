@@ -87,6 +87,10 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
   use Absinthe.Phase
 
   alias SanbaseWeb.Graphql.Cache
+  alias Sanbase.Billing.Subscription
+  alias Sanbase.Billing.Subscription.Grant
+  alias Sanbase.Billing.Plan.Bundle.Entitlement
+
   @compile inline: [add_cache_key_to_blueprint: 2, queries_in_request: 1]
 
   @cached_queries SanbaseWeb.Graphql.AbsintheBeforeSend.cached_queries()
@@ -95,17 +99,30 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
   def run(bp_root, _) do
     queries_in_request = queries_in_request(bp_root)
 
-    case Enum.any?(queries_in_request, &(&1 in @cached_queries)) do
-      false ->
+    context = bp_root.execution.context
+
+    cond do
+      not Enum.any?(queries_in_request, &(&1 in @cached_queries)) ->
+        {:ok, bp_root}
+
+      # A shared access token widens what its holder can see. Neither read nor stored,
+      # so its results never reach anyone else.
+      Map.has_key?(context, :resolved_shared_access_token) ->
         {:ok, bp_root}
 
       true ->
-        context = bp_root.execution.context
+        # Add keys that can affect the data the user can have access to. The user id
+        # makes every logged-in user's entries their own: the response can hold their
+        # votes, their own email, their private entities and more. Anonymous users
+        # share entries.
+        current_user = get_in(context, [:auth, :current_user])
 
-        # Add keys that can affect the data the user can have access to
         additional_keys_hash =
-          {context.permissions, context.requested_product_id, context.auth.subscription,
-           context.auth.plan, context.auth.auth_method}
+          {current_user && current_user.id, context.permissions, context[:is_moderator],
+           context.requested_product_id, subscription_cache_key(context.auth.subscription),
+           context.auth.plan, context.auth.auth_method,
+           current_user && current_user.metric_access_level,
+           current_user && current_user.available_metrics_lookback_days}
           |> Sanbase.Cache.hash()
 
         # The ttl/max_ttl_offset might be rewritten in case `caching_params`
@@ -199,6 +216,15 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
   end
 
   defp sanitize_blueprint(data), do: data
+
+  # What the access restrictions depend on, so a changed subscription gets new entries
+  defp subscription_cache_key(nil), do: nil
+
+  defp subscription_cache_key(%Subscription{} = subscription) do
+    {subscription.plan_id, subscription.status,
+     subscription |> Subscription.bundle_entitlement() |> Entitlement.cache_key(),
+     subscription |> Subscription.grant() |> Grant.cache_key()}
+  end
 
   # A private watchlist is accessible only by its owner, so a result built from it
   # depends on the user and must not be cached for everyone. Public watchlists give

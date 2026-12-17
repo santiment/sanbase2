@@ -7,6 +7,10 @@ defmodule SanbaseWeb.Graphql.Cache do
 
   alias __MODULE__, as: CacheMod
   alias SanbaseWeb.Graphql.CachexProvider, as: CacheProvider
+  alias Sanbase.Billing.Subscription
+  alias Sanbase.Billing.Subscription.Grant
+  alias Sanbase.Billing.Plan.Bundle.Entitlement
+  alias Sanbase.Accounts.User
 
   @ttl 300
   @max_ttl_offset 120
@@ -23,8 +27,7 @@ defmodule SanbaseWeb.Graphql.Cache do
             get_or_store: 3,
             cache_modify_middleware: 3,
             cache_key: 2,
-            convert_values: 2,
-            generate_source_args: 1}
+            convert_values: 2}
 
   def child_spec(opts) do
     CacheProvider.child_spec(opts)
@@ -57,6 +60,30 @@ defmodule SanbaseWeb.Graphql.Cache do
   the result can't be constructed but returning an error will crash the whole query.
   In such cases a default/filling value can be passed (0, nil, "No data", etc.)
   and the next query will try to resolve it again
+
+  ## What the resolver sees
+
+  An entry is shared by every caller with the same key, so the resolver is called with
+  only what the key covers. By default that is an anonymous caller: no current user, the
+  FREE plan, no moderator flag. Each option puts something in the key and gives it to
+  the resolver:
+
+  - `include_plan_in_key: true` - the plan name
+  - `include_subscription_in_key: true` - the plan and the subscription
+  - `include_user_details_in_key: true` - the user's metric access level and lookback
+    days, on a user without an id
+  - `include_user_id_in_key: true` - the whole context, for results that belong to the
+    current user
+
+  A private watchlist in the arguments also puts the user id in the key, so then the
+  resolver gets the whole context as well. The field, its parent type and the parent
+  (a struct by its type and id, any other map in full) are always in the key.
+
+  A parent that is a plain map is in the key in full, as nothing says which of its fields
+  the resolver reads. For a field on the rows of a long list that is one entry per row
+  even when the rows share what the resolver reads - the `project` of 5,000 signals over
+  20 slugs. `parent_key: [:slug]` names the fields of the parent the resolver reads, so
+  only they are in the key. It has no effect on a struct parent.
   """
 
   defmacro cache_resolve(captured_mfa_ast, opts \\ []) do
@@ -121,45 +148,142 @@ defmodule SanbaseWeb.Graphql.Cache do
     # Public so it can be used by the resolve macros. You should not use it.
     case Keyword.pop(opts, :fun_name) do
       {nil, opts} ->
-        fun_name = captured_mfa |> :erlang.fun_info() |> Keyword.get(:name)
-        resolver(captured_mfa, fun_name, opts)
+        info = :erlang.fun_info(captured_mfa)
+        resolver(captured_mfa, {info[:module], info[:name]}, opts)
 
       {fun_name, opts} ->
         resolver(captured_mfa, fun_name, opts)
     end
   end
 
+  # Context keys a cached resolver gets as they are. None of them change the returned
+  # data per caller (`:request_context` carries `user_id`/`remote_ip` only for ClickHouse
+  # `activity_traces_hidden` privacy masking and is stripped from cache keys by
+  # `Sanbase.Cache.RequestContextStripper` - resolvers must not read caller identity from
+  # it). Anything else in the context, now or added later, is left out unless the cache
+  # key covers it - see `resolver_context/4`.
+  @shared_context_keys [
+    :loader,
+    :query_cache_key,
+    :request_context,
+    :origin_url,
+    :origin_host,
+    :origin_host_parts,
+    :rate_limiting_enabled
+  ]
+
+  # The product the request is for and the product of the subscription. The access
+  # restrictions differ per product, and only `include_subscription_in_key: true` puts
+  # the product ids in the key (see `generate_subscription_args/2`; the codes are derived
+  # from the ids), so only then does the resolver get them.
+  @product_context_keys [
+    :product_id,
+    :product_code,
+    :requested_product_id,
+    :requested_product,
+    :subscription_product_id,
+    :subscription_product
+  ]
+
+  @doc false
+  # Public for testing. The context a cached resolver is called with: only what the
+  # cache key covers. Without any `include_*_in_key` option the resolver sees an
+  # anonymous caller, so a forgotten option gives everyone the anonymous result instead
+  # of serving one user's result to another. Only when the key identifies the user is
+  # the whole context passed.
+  def resolver_context(context, opts, user_details_args, user_scoped?)
+
+  def resolver_context(context, _opts, _user_details_args, true), do: context
+
+  def resolver_context(context, opts, user_details_args, false) do
+    auth = Map.get(context, :auth) || %{}
+    subscription? = Keyword.get(opts, :include_subscription_in_key, false)
+    plan? = subscription? or Keyword.get(opts, :include_plan_in_key, false)
+
+    shared_auth =
+      %{auth_method: :none, subscription: nil, plan: "FREE"}
+      |> merge_if(plan?, %{plan: auth[:plan]})
+      |> merge_if(subscription?, %{
+        subscription: shared_subscription(auth[:subscription]),
+        auth_method: auth[:auth_method]
+      })
+      |> put_user_details(user_details_args)
+
+    context
+    |> Map.filter(fn {key, _} -> key in @shared_context_keys or internal_key?(key) end)
+    |> Map.merge(%{
+      auth: shared_auth,
+      permissions: User.Permissions.no_permissions(),
+      is_moderator: false
+    })
+    |> merge_if(subscription?, Map.take(context, @product_context_keys))
+  end
+
+  defp merge_if(map, true, other), do: Map.merge(map, other)
+  defp merge_if(map, false, _other), do: map
+
+  # A subscription with only the fields the key holds (see `generate_subscription_args/2`).
+  # No id, user, Stripe data or sales note, so it identifies no one. A resolver that
+  # needs another field must add it to the key as well.
+  defp shared_subscription(nil), do: nil
+
+  defp shared_subscription(%Subscription{} = subscription) do
+    %Subscription{
+      bundle_entitlement: Entitlement.shared(subscription.bundle_entitlement),
+      grant: Grant.shared(subscription.grant)
+    }
+  end
+
+  # A user with only the fields the key holds. No id, so it identifies no one.
+  defp put_user_details(auth, []), do: auth
+
+  defp put_user_details(auth, user_details_args) do
+    user = %User{
+      metric_access_level: Keyword.fetch!(user_details_args, :metric_access_level),
+      available_metrics_lookback_days:
+        Keyword.fetch!(user_details_args, :available_metrics_lookback_days)
+    }
+
+    Map.put(auth, :current_user, user)
+  end
+
+  # Absinthe's and the middlewares' own keys, such as `:__query_argument_atom_name__`
+  defp internal_key?(key) when is_atom(key), do: String.starts_with?(Atom.to_string(key), "__")
+  defp internal_key?(_key), do: false
+
   # Private functions
 
   defp resolver(resolver_fn, name, opts) do
     fn
       %{} = root, args, resolution ->
-        fun = fn -> resolver_fn.(root, args, resolution) end
+        context = resolution.context
 
-        # A non-empty root object contributes some of its arguments to the key.
-        additional_args = Map.take(root, [:id, :slug, :word])
+        user_details_args = generate_user_details_args(context, opts)
 
-        # resolution.source holds the arguments passed to a parent object. To cache
-        # {getMetric(metric: "nvt") {timeseriesData(...)}} correctly, the key must include
-        # `metric` from the parent's args.
-        args_from_source = generate_source_args(resolution.source)
+        # Both identify the user: the user id itself, or a private watchlist in the
+        # selector, which is resolved only for its owner.
+        user_scoped_args =
+          generate_user_id_args(context, opts) ++
+            generate_watchlist_selector_args(context, args)
 
-        # `include_subscription_in_key: true` puts the current product and plan in the key,
-        # for results depending on the user's subscription such as metric restrictions.
-        args_from_subscription = generate_subscription_args(resolution.context, opts)
-        # A private watchlist in the selector is resolved only for its owner, so such
-        # results depend on the current user. Results for public watchlists are shared.
-        args_from_user_details =
-          generate_user_details_args(resolution.context, opts) ++
-            generate_watchlist_selector_args(resolution.context, args)
+        user_scoped? =
+          Keyword.has_key?(user_scoped_args, :user_id) or
+            Keyword.get(user_scoped_args, :watchlist_access, "shared") != "shared"
 
         cache_key =
           cache_key(
-            {name, additional_args, args_from_source, args_from_subscription,
-             args_from_user_details},
+            {name, field_key(resolution), root_key(root, Keyword.get(opts, :parent_key)),
+             generate_subscription_args(context, opts), user_details_args ++ user_scoped_args},
             args,
             opts
           )
+
+        resolution = %{
+          resolution
+          | context: resolver_context(context, opts, user_details_args, user_scoped?)
+        }
+
+        fun = fn -> resolver_fn.(root, args, resolution) end
 
         # Caching is disabled per query: all_projects_by_function sets the
         # do_not_cache_query: true process key when base_projects depends on a watchlist.
@@ -176,20 +300,65 @@ defmodule SanbaseWeb.Graphql.Cache do
     end
   end
 
-  defp generate_user_details_args(%{auth: %{current_user: user}}, opts) do
+  # The field being resolved, so the same resolver used for two fields or two types
+  # never shares an entry.
+  defp field_key(%{parent_type: parent_type, definition: definition}) do
+    {identifier(parent_type), identifier(Map.get(definition || %{}, :schema_node))}
+  end
+
+  defp field_key(_resolution), do: nil
+
+  defp identifier(%{identifier: identifier}), do: identifier
+  defp identifier(_), do: nil
+
+  # The parent the field is resolved on. A stored struct is identified by its type and
+  # non-nil id/slug/word; an unsaved struct with none of those set (such as a built-only
+  # `%BlockchainAddress{id: nil, address: ..., infrastructure_id: ...}`) is kept in full
+  # so distinct unsaved entities do not collide. Any other map is built by the parent
+  # resolver and can carry data of its own, like the labels of a watchlist's address, so
+  # all of it is in the key - unless `parent_key: fields` names the fields the resolver
+  # reads, and then only they are.
+  defp root_key(%module{} = struct, _parent_key) do
+    ids =
+      struct
+      |> Map.take([:id, :slug, :word])
+      |> Map.reject(fn {_k, v} -> is_nil(v) end)
+
+    if map_size(ids) == 0, do: struct, else: {module, ids}
+  end
+
+  defp root_key(%{} = map, nil), do: map
+  defp root_key(%{} = map, fields) when is_list(fields), do: Map.take(map, fields)
+
+  defp generate_user_details_args(%{auth: %{current_user: %{} = user}}, opts) do
     case Keyword.get(opts, :include_user_details_in_key, false) do
       false ->
         []
 
       true ->
-        [
-          access_to_experiemental_metrics: user.metric_access_level,
-          available_metrics_lookback_days: user.available_metrics_lookback_days
-        ]
+        case {user.metric_access_level, user.available_metrics_lookback_days} do
+          {level, lookback_days} when level in ["alpha", "beta"] or not is_nil(lookback_days) ->
+            [metric_access_level: level, available_metrics_lookback_days: lookback_days]
+
+          # Everyone else gets the same result as an anonymous user
+          _ ->
+            []
+        end
     end
   end
 
   defp generate_user_details_args(_context, _opts), do: []
+
+  # `include_user_id_in_key: true` is for results that belong to the current user.
+  defp generate_user_id_args(context, opts) do
+    with true <- Keyword.get(opts, :include_user_id_in_key, false),
+         user_id when not is_nil(user_id) <-
+           get_in(context, [:auth, :current_user, Access.key(:id)]) do
+      [user_id: user_id]
+    else
+      _ -> []
+    end
+  end
 
   defp generate_watchlist_selector_args(context, args) do
     references =
@@ -212,21 +381,30 @@ defmodule SanbaseWeb.Graphql.Cache do
   defp generate_subscription_args(context, opts) do
     case Keyword.get(opts, :include_subscription_in_key, false) do
       false ->
-        []
+        generate_plan_args(context, opts)
 
       true ->
-        [plan: get_in(context, [:auth, :plan]), product_id: get_in(context, [:product_id])]
+        subscription = get_in(context, [:auth, :subscription])
+
+        # Everything the access restrictions are computed from
+        [
+          plan: get_in(context, [:auth, :plan]),
+          auth_method: get_in(context, [:auth, :auth_method]),
+          requested_product_id: context[:requested_product_id],
+          subscription_product_id: context[:subscription_product_id],
+          bundle_entitlement:
+            Subscription.bundle_entitlement(subscription) |> Entitlement.cache_key(),
+          grant: Subscription.grant(subscription) |> Grant.cache_key()
+        ]
     end
   end
 
-  defp generate_source_args(source) do
-    case source do
-      # Make sure to use both metric and version when using version
-      %{metric: _, version: _} = source -> source
-      %{id: id} when not is_nil(id) -> id
-      %{slug: slug} when not is_nil(slug) -> slug
-      %{word: word} when not is_nil(word) -> word
-      _ -> source
+  # Only for results that depend on nothing but the plan name. Anything using the
+  # access restrictions must use `include_subscription_in_key: true` instead.
+  defp generate_plan_args(context, opts) do
+    case Keyword.get(opts, :include_plan_in_key, false) do
+      false -> []
+      true -> [plan: get_in(context, [:auth, :plan])]
     end
   end
 

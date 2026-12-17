@@ -21,8 +21,8 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
   end
 
   # Thin wrappers over the breaker's API for the failing module under the given
-  # selector (access_level "released", no lookback).
-  defp breaker_id(selector), do: {@failing_module, selector, "released", nil}
+  # selector (access_level "released", no lookback, no source).
+  defp breaker_id(selector), do: {@failing_module, selector, "released", nil, nil}
   defp check(selector), do: CircuitBreaker.check(breaker_id(selector))
   defp failure_score(selector), do: CircuitBreaker.failure_score(breaker_id(selector))
   defp last_good(selector), do: CircuitBreaker.last_good(breaker_id(selector))
@@ -32,7 +32,7 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
   # force a cache miss and make the fan-out re-probe the module.
   defp module_cache_key(selector) do
     {Sanbase.Metric, :available_metrics_for_selector_in_module, @failing_module, selector,
-     "released", nil}
+     "released", nil, nil}
     |> Sanbase.Cache.hash()
   end
 
@@ -249,6 +249,34 @@ defmodule Sanbase.Metric.AvailableMetricsCircuitBreakerTest do
       Application.put_env(:sanbase, CircuitBreaker, enabled: value)
       refute CircuitBreaker.enabled?(), "expected #{inspect(value)} to disable the breaker"
     end
+  end
+
+  test "caches available_metrics_for_selector/2 separately per source option", %{
+    selector: selector
+  } do
+    agent = start_supervised!({Agent, fn -> %{mode: :ok, calls: 0} end})
+
+    with_adapter_mocks(agent, fn ->
+      Mimic.stub(Sanbase.PricePair.MetricAdapter, :available_metrics, fn _selector, opts ->
+        case Keyword.get(opts, :source) do
+          "cryptocompare" -> {:ok, ["price_usd"]}
+          "coinmarketcap" -> {:ok, ["price_btc"]}
+          _ -> {:ok, []}
+        end
+      end)
+
+      assert {:ok, cc_metrics} =
+               Metric.available_metrics_for_selector(selector, source: "cryptocompare")
+
+      assert {:ok, cmc_metrics} =
+               Metric.available_metrics_for_selector(selector, source: "coinmarketcap")
+
+      assert "price_usd" in cc_metrics
+      refute "price_btc" in cc_metrics
+
+      assert "price_btc" in cmc_metrics
+      refute "price_usd" in cmc_metrics
+    end)
   end
 
   defp restore_env(nil), do: Application.delete_env(:sanbase, CircuitBreaker)

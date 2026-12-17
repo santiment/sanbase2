@@ -174,15 +174,61 @@ defmodule Sanbase.Alert.Trigger do
 
   def cache_key(%Trigger{settings: trigger_settings}) do
     case Sanbase.Alert.Settings.cache_key(trigger_settings) do
-      :nocache -> :nocache
-      key -> maybe_add_owner_to_cache_key(key, trigger_settings)
+      :nocache ->
+        :nocache
+
+      key ->
+        {maybe_add_owner_to_cache_key(key, trigger_settings),
+         settings_fingerprint(trigger_settings)}
     end
   end
+
+  # Fields that hold evaluation state or do not change the evaluated result.
+  # `owner_user_id` matters only for watchlist targets, which add it to the key above.
+  @fingerprint_excluded_fields [
+    :__struct__,
+    :filtered_target,
+    :triggered?,
+    :payload,
+    :template_kv,
+    :state,
+    :owner_user_id,
+    :channel
+  ]
+
+  # The evaluated result, its `template_kv` included, is shared by every trigger with
+  # the same key. The settings-specific keys list only the fields the data depends on,
+  # but the notification text also uses user-written fields such as `template` and
+  # `extra_explanation`. So the key covers all the settings: triggers share a result
+  # only when their settings are the same. A field missing from the list above only
+  # makes fewer triggers share a result.
+  defp settings_fingerprint(%{} = settings) do
+    settings
+    |> Map.drop(@fingerprint_excluded_fields)
+    |> Sanbase.Cache.hash()
+  end
+
+  defguardp is_watchlist_target(target)
+            when is_map_key(target, :watchlist_id) or is_map_key(target, :user_list)
+
+  @doc ~s"""
+  Drop `owner_user_id` from a trigger whose cache key does not include the owner, so a
+  shared cached evaluation cannot depend on the first caller's user id.
+  """
+  def strip_owner_unless_keyed(%Trigger{settings: %{target: target}} = trigger)
+      when is_watchlist_target(target),
+      do: trigger
+
+  def strip_owner_unless_keyed(%Trigger{settings: %{owner_user_id: _} = settings} = trigger) do
+    %{trigger | settings: %{settings | owner_user_id: nil}}
+  end
+
+  def strip_owner_unless_keyed(%Trigger{} = trigger), do: trigger
 
   # A watchlist target resolves to different projects for different owners, as
   # only public watchlists and the owner's private ones are resolved.
   defp maybe_add_owner_to_cache_key(key, %{target: target, owner_user_id: owner_user_id})
-       when is_map_key(target, :watchlist_id) or is_map_key(target, :user_list),
+       when is_watchlist_target(target),
        do: {key, owner_user_id}
 
   defp maybe_add_owner_to_cache_key(key, _settings), do: key

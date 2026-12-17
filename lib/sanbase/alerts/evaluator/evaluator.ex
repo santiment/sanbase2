@@ -83,9 +83,10 @@ defmodule Sanbase.Alert.Evaluator do
 
         key ->
           cache_key = {key, {last_triggered, cooldown}}
+          shared_trigger = Trigger.strip_owner_unless_keyed(trigger)
 
           Cache.get_or_store(:alerts_evaluator_cache, cache_key, fn ->
-            Trigger.evaluate(trigger)
+            Trigger.evaluate(shared_trigger)
           end)
       end
 

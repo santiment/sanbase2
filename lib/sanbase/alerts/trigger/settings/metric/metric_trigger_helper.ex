@@ -114,10 +114,10 @@ defmodule Sanbase.Alert.Trigger.MetricTriggerHelper do
            when is_number(data) or (is_map(data) and map_size(data) > 0)
 
   defp fetch_metric(selector, settings) do
-    %{metric: metric, time_window: time_window} = settings
+    %{type: type, metric: metric, time_window: time_window} = settings
 
     cache_key =
-      {:metric_alert, metric, selector, time_window, round_datetime(Timex.now())}
+      {:metric_alert, type, metric, selector, time_window, round_datetime(Timex.now())}
       |> Sanbase.Cache.hash()
 
     %{

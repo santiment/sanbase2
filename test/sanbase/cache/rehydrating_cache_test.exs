@@ -539,6 +539,26 @@ defmodule Sanbase.Cache.RehydratingCacheTest do
       send(task, :release)
       assert {:ok, 1} = RehydratingCache.get(key, 1_000)
     end
+
+    test "supports {term, int} keys and TTLs above 86_400 seconds" do
+      tuple_key = {:rc_tuple_key, 42}
+      long_ttl_key = {:rc_long_ttl_key, :v1}
+
+      :ok =
+        RehydratingCache.register_function(fn -> {:ok, :from_tuple_key} end, tuple_key, 60, 30)
+
+      assert {:ok, :from_tuple_key} = RehydratingCache.get(tuple_key, 2_000)
+
+      :ok =
+        RehydratingCache.register_function(
+          fn -> {:ok, :from_long_ttl} end,
+          long_ttl_key,
+          100_000,
+          50_000
+        )
+
+      assert {:ok, :from_long_ttl} = RehydratingCache.get(long_ttl_key, 2_000)
+    end
   end
 
   # --- helpers ---

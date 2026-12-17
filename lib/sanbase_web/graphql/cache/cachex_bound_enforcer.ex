@@ -33,6 +33,11 @@ defmodule SanbaseWeb.Graphql.CachexBoundEnforcer do
   # the point where the async pruner has demonstrably fallen behind a burst.
   @hard_limit_ratio 1.1
 
+  # After a failed prune the pruner waits this long before the bound is
+  # enforced again. Without the wait a prune that keeps failing while the
+  # cache is over the bound would be respawned in a tight loop.
+  @failed_prune_backoff_ms 1_000
+
   @type enforce_result :: :ok | :over_soft_limit | :over_hard_limit
 
   @doc """
@@ -85,29 +90,62 @@ defmodule SanbaseWeb.Graphql.CachexBoundEnforcer do
     case :atomics.compare_exchange(prune_flag, 1, 0, 1) do
       :ok ->
         spawn(fn ->
-          try do
-            Cachex.prune(cache, max_entries, reclaim: reclaim)
-          rescue
-            # The cache can be stopping while a prune is in flight; there is
-            # nothing to enforce in that case.
-            _e in Cachex.Error ->
-              :ok
-
-            e ->
-              Logger.warning(
-                "CachexBoundEnforcer prune for #{inspect(cache)} failed: #{Exception.message(e)}"
-              )
-          after
-            :atomics.put(prune_flag, 1, 0)
-          end
+          outcome =
+            try do
+              outcome = prune(cache, max_entries, reclaim)
+              # The flag is still held during the wait, so no writer starts
+              # another pruner in the meantime.
+              if outcome == :failed, do: Process.sleep(@failed_prune_backoff_ms)
+              outcome
+            after
+              :atomics.put(prune_flag, 1, 0)
+            end
 
           # Writes that landed while pruning may have pushed the size over the
           # bound again with no further writes coming to re-trigger enforcement.
-          enforce(cache)
+          # Only after a prune that worked: a failed one is retried by the next
+          # write (and the scheduled backstop), not in a loop of its own.
+          if outcome == :ok, do: enforce(cache)
         end)
 
       _already_pruning ->
         :ok
     end
+  end
+
+  # :ok | :stopping | :failed
+  defp prune(cache, max_entries, reclaim) do
+    case Cachex.prune(cache, max_entries, reclaim: reclaim) do
+      {:ok, _} ->
+        :ok
+
+      # The cache can be stopping while a prune is in flight; there is
+      # nothing to enforce in that case.
+      {:error, :no_cache} ->
+        :stopping
+
+      error ->
+        Logger.warning(
+          "CachexBoundEnforcer prune for #{inspect(cache)} failed: #{inspect(error)}"
+        )
+
+        :failed
+    end
+  rescue
+    _e in Cachex.Error ->
+      :stopping
+
+    e ->
+      Logger.warning(
+        "CachexBoundEnforcer prune for #{inspect(cache)} failed: #{Exception.message(e)}"
+      )
+
+      :failed
+  catch
+    # A Cachex service process the prune calls into is down
+    :exit, reason ->
+      Logger.warning("CachexBoundEnforcer prune for #{inspect(cache)} exited: #{inspect(reason)}")
+
+      :failed
   end
 end

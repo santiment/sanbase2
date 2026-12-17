@@ -62,7 +62,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.QueriesResolver do
 
   def run_sql_query(
         _root,
-        %{id: query_id},
+        %{id: query_id} = args,
         %{context: %{auth: %{current_user: user}} = context} = resolution
       ) do
     with :ok <-
@@ -71,27 +71,33 @@ defmodule SanbaseWeb.Graphql.Resolvers.QueriesResolver do
       Process.put(:queries_dynamic_repo, Queries.best_dynamic_repo_for_user(user.id))
 
       query_metadata = QueryMetadata.from_resolution(resolution)
-      Queries.run_query(query, user, query_metadata)
+      Queries.run_query_maybe_cached(query, user, query_metadata, args[:caching_params])
     end
   end
 
   def compute_raw_clickhouse_query(
         _root,
-        %{query: query_text, parameters: query_parameters},
-        resolution
-      ) do
-    run_raw_query_resolution(resolution, query_text, normalize_query_parameters(query_parameters))
-  end
-
-  def run_raw_sql_query(
-        _root,
-        %{sql_query_text: query_text, sql_query_parameters: query_parameters},
+        %{query: query_text, parameters: query_parameters} = args,
         resolution
       ) do
     run_raw_query_resolution(
       resolution,
       query_text,
-      normalize_query_parameters(query_parameters)
+      normalize_query_parameters(query_parameters),
+      args[:caching_params]
+    )
+  end
+
+  def run_raw_sql_query(
+        _root,
+        %{sql_query_text: query_text, sql_query_parameters: query_parameters} = args,
+        resolution
+      ) do
+    run_raw_query_resolution(
+      resolution,
+      query_text,
+      normalize_query_parameters(query_parameters),
+      args[:caching_params]
     )
   end
 
@@ -99,7 +105,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.QueriesResolver do
     if params in [nil, "{}"], do: %{}, else: params
   end
 
-  defp run_raw_query_resolution(resolution, query_text, query_parameters) do
+  defp run_raw_query_resolution(resolution, query_text, query_parameters, caching_params) do
     %{context: %{auth: %{current_user: user}} = context} = resolution
 
     with :ok <-
@@ -108,7 +114,7 @@ defmodule SanbaseWeb.Graphql.Resolvers.QueriesResolver do
 
       query_metadata = QueryMetadata.from_resolution(resolution)
       query = Queries.get_ephemeral_query_struct(query_text, query_parameters, user)
-      Queries.run_query(query, user, query_metadata)
+      Queries.run_query_maybe_cached(query, user, query_metadata, caching_params)
     end
   end
 
@@ -135,7 +141,8 @@ defmodule SanbaseWeb.Graphql.Resolvers.QueriesResolver do
              force_parameters_override
            ),
          :ok <- Queries.process_put_best_dynamic_repo(user.id),
-         {:ok, result} <- Queries.run_query(query, user, query_metadata),
+         {:ok, result} <-
+           Queries.run_query_maybe_cached(query, user, query_metadata, args[:caching_params]),
          :ok <-
            maybe_cache_execution(
              cache?,

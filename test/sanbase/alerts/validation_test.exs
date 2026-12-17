@@ -21,6 +21,16 @@ defmodule Sanbase.Alert.ValidationTest do
                {:error, ~s/The trigger contains unsupported or mistyped field "time_windo"/}
     end
 
+    test "settings that are not a JSON object return error" do
+      for settings <- [1, "1", [], nil] do
+        assert StructMapTransformation.load_in_struct_if_valid(settings) ==
+                 {:error, "The trigger settings must be a JSON object."}
+
+        assert UserTrigger.historical_trigger_points(%{cooldown: "1", settings: settings}) ==
+                 {:error, "The trigger settings must be a JSON object."}
+      end
+    end
+
     # The historical activity API accepts JSON string as settings. The string keys
     # are converted to atoms if they exist.
     test "historical activity fails" do

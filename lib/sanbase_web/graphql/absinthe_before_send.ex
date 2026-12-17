@@ -239,19 +239,15 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
 
   defp maybe_create_or_drop_session(conn, _), do: conn
 
-  defp queries_in_request(%{operations: operations}) do
+  defp queries_in_request(blueprint) do
     # Both the name and the alias are needed to export and count only the successful ones.
-    operations
-    |> Enum.flat_map(fn %{selections: selections} ->
-      selections
-      |> Enum.map(fn %{name: name, alias: alias} ->
-        # The alias is the key when there is one, so it maps back to the underlying query
-        # later. A document repeating a query must alias all but one of them anyway.
-        {Sanbase.Utils.Inflect.camelize(alias || name, :lower),
-         Sanbase.Utils.Inflect.camelize(name, :lower)}
-      end)
+    blueprint
+    |> SanbaseWeb.Graphql.DocumentProvider.Utils.root_fields()
+    |> Map.new(fn %{name: name, alias: alias} ->
+      # Key by the response key as written (`alias || name`), not camelized:
+      # camelizing collides distinct GraphQL aliases like `a`, `a_`, `_a`, and `A`.
+      {alias || name, Sanbase.Utils.Inflect.camelize(name, :lower)}
     end)
-    |> Map.new()
   end
 
   # API Call exporting functions
@@ -379,11 +375,12 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
         error_queries =
           errors
           |> Enum.flat_map(fn
-            %{path: [name | _]} -> [Sanbase.Utils.Inflect.camelize(name, :lower)]
+            %{path: [name | _]} -> [name]
             %{path: []} -> []
             %{path: nil} -> []
             _ -> []
           end)
+          |> Enum.uniq()
 
         success_queries = all_aliases -- error_queries
 
@@ -423,10 +420,10 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
       Map.get(blueprint.execution.context, :__get_query_name_arg__, [])
       |> Map.new(fn
         {:get_metric, alias, _metric, _selector, _version} = tuple ->
-          {Sanbase.Utils.Inflect.camelize(alias, :lower), tuple}
+          {alias, tuple}
 
         {:get_signal, alias, _signal, _selector} = tuple ->
-          {Sanbase.Utils.Inflect.camelize(alias, :lower), tuple}
+          {alias, tuple}
       end)
 
     # Rename aliases to the query name, or to the whole tuple for getMetric/getSignal.
@@ -434,7 +431,6 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
     # ({"slugs": ["bitcoin", "ethereum"]}) out of that tuple.
     rename_mapper = fn list ->
       Enum.map(list, fn alias ->
-        alias = alias |> Sanbase.Utils.Inflect.camelize(:lower)
         Map.get(alias_to_get_query_tuple_map, alias) || Map.fetch!(alias_to_query_name_map, alias)
       end)
     end

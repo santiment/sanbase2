@@ -13,9 +13,10 @@ defmodule SanbaseWeb.Graphql.Resolvers.MetricTransform do
   def transform_types(), do: @transform_types
 
   def args_to_transform(args) do
+    # The transform is nil when the argument is explicitly set to null, for example by
+    # a variable that the client always sends.
     transform =
-      args
-      |> Map.get(:transform, %{type: "none"})
+      (Map.get(args, :transform) || %{type: "none"})
       |> Map.update!(:type, &Sanbase.Utils.Inflect.underscore/1)
 
     case transform.type in @transform_types do

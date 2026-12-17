@@ -237,6 +237,58 @@ defmodule Sanbase.ProjectListTest do
     end
   end
 
+  describe "projects with multiple contract addresses" do
+    test "erc20 count, pages, list, and slugs agree without duplicating rows" do
+      p1 = insert(:random_erc20_project) |> update_latest_cmc_data(%{rank: 1})
+      p2 = insert(:random_erc20_project) |> update_latest_cmc_data(%{rank: 2})
+      p3 = insert(:random_erc20_project) |> update_latest_cmc_data(%{rank: 3})
+
+      insert(:contract_address, project: p1)
+      insert(:contract_address, project: p1)
+      insert(:contract_address, project: p2)
+
+      assert Project.List.erc20_projects_count() == 3
+      assert length(Project.List.erc20_projects()) == 3
+      assert length(Project.List.erc20_projects_slugs()) == 3
+
+      page1 = Project.List.erc20_projects_page(1, 2)
+      page2 = Project.List.erc20_projects_page(2, 2)
+
+      assert Enum.map(page1, & &1.id) == [p1.id, p2.id]
+      assert Enum.map(page2, & &1.id) == [p3.id]
+    end
+
+    test "currency count, pages, list, and slugs agree without duplicating rows" do
+      btc_infr = Sanbase.Model.Infrastructure.get_or_insert("BTC")
+
+      p1 =
+        insert(:random_project, infrastructure: btc_infr)
+        |> update_latest_cmc_data(%{rank: 1})
+
+      p2 =
+        insert(:random_project, infrastructure: btc_infr)
+        |> update_latest_cmc_data(%{rank: 2})
+
+      p3 =
+        insert(:random_project, infrastructure: btc_infr)
+        |> update_latest_cmc_data(%{rank: 3})
+
+      insert(:contract_address, project: p1)
+      insert(:contract_address, project: p1)
+      insert(:contract_address, project: p2)
+
+      assert Project.List.currency_projects_count() == 3
+      assert length(Project.List.currency_projects()) == 3
+      assert length(Project.List.currency_projects_slugs([])) == 3
+
+      page1 = Project.List.currency_projects_page(1, 2)
+      page2 = Project.List.currency_projects_page(2, 2)
+
+      assert Enum.map(page1, & &1.id) == [p1.id, p2.id]
+      assert Enum.map(page2, & &1.id) == [p3.id]
+    end
+  end
+
   defp update_latest_cmc_data(project, args) do
     %Sanbase.Model.LatestCoinmarketcapData{}
     |> Sanbase.Model.LatestCoinmarketcapData.changeset(

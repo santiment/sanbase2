@@ -30,6 +30,7 @@ defmodule Sanbase.Accounts.Deletion.Steps do
     intercom: "Intercom",
     mailjet: "Mailjet",
     posthog: "PostHog",
+    firstpromoter: "FirstPromoter",
     images: "Uploaded images",
     postgres: "Sanbase database"
   ]
@@ -48,6 +49,7 @@ defmodule Sanbase.Accounts.Deletion.Steps do
   def description(:intercom), do: "Delete the contact and its conversations"
   def description(:mailjet), do: "Delete the contact from every mailing list"
   def description(:posthog), do: "Delete the person, events and recordings"
+  def description(:firstpromoter), do: "Delete the affiliate and the referral records"
   def description(:images), do: "Delete the avatar and insight images from S3"
   def description(:postgres), do: "Anonymize comments, then delete the account and all it owns"
 
@@ -76,6 +78,11 @@ defmodule Sanbase.Accounts.Deletion.Steps do
 
   def missing_config(:intercom) do
     if not Sanbase.Intercom.has_intercom_api_key?(), do: "INTERCOM_API_KEY is not set"
+  end
+
+  def missing_config(:firstpromoter) do
+    if not Sanbase.Affiliate.FirstPromoterApi.has_api_key?(),
+      do: "FIRST_PROMOTER_API_KEY is not set"
   end
 
   def missing_config(_key), do: nil
@@ -144,6 +151,14 @@ defmodule Sanbase.Accounts.Deletion.Steps do
     case Sanbase.PostHog.delete_user_data(user.id) do
       {:ok, 0} -> {:ok, :nothing_found, "No person found"}
       {:ok, _} -> {:ok, :deleted, "Deletion accepted. Events are erased in PostHog's next batch"}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp do_run(:firstpromoter, _deletion, user) do
+    case Sanbase.Affiliate.FirstPromoterApi.delete_user_data(user.id, user.email) do
+      {:ok, 0} -> {:ok, :nothing_found, "No affiliate or referral found"}
+      {:ok, n} -> {:ok, :deleted, "Deleted #{count(n, "record")}"}
       {:error, error} -> {:error, error}
     end
   end

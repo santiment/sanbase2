@@ -18,6 +18,7 @@ defmodule Sanbase.UserDeletionStub do
     {Sanbase.Intercom, [api_key: "intercom_test_key"]},
     {Sanbase.Email.MailjetApi, []},
     {Sanbase.TemplateMailer, [api_key: "mailjet_test_key", secret: "mailjet_test_secret"]},
+    {Sanbase.Affiliate.FirstPromoterApi, [api_key: "firstpromoter_test_key"]},
     {Sanbase.PostHog,
      [personal_api_key: "posthog_test_key", project_id: "42", host: "https://eu.posthog.com"]}
   ]
@@ -92,6 +93,7 @@ defmodule Sanbase.UserDeletionStub do
   defp service("api.intercom.io"), do: :intercom
   defp service("api.mailjet.com"), do: :mailjet
   defp service("eu.posthog.com"), do: :posthog
+  defp service("firstpromoter.com"), do: :firstpromoter
 
   defp default(:stripe, %{method: "GET", path: "/v1/customers"}), do: {200, %{"data" => []}}
 
@@ -105,6 +107,21 @@ defmodule Sanbase.UserDeletionStub do
   defp default(:mailjet, %{method: "GET"}), do: {200, %{"Data" => [%{"ID" => 77}]}}
   defp default(:mailjet, %{method: "DELETE"}), do: {200, %{}}
   defp default(:posthog, _), do: {202, %{"persons_found" => 1, "deletion_errors" => []}}
+
+  # One lead found by user id, then nothing. The requests of one run come from one
+  # process, so it remembers what it deleted.
+  defp default(:firstpromoter, %{path: "/api/v1/leads/delete", query: %{"uid" => _}} = request) do
+    key = {:firstpromoter_deleted, request.query}
+
+    if Process.get(key) do
+      {404, %{"error" => "Lead not found."}}
+    else
+      Process.put(key, true)
+      {200, %{"message" => "Lead removed."}}
+    end
+  end
+
+  defp default(:firstpromoter, _), do: {404, %{"error" => "Not found."}}
 
   defp decode(""), do: nil
 

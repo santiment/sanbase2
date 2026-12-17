@@ -1,6 +1,6 @@
 defmodule Sanbase.Affiliate.FirstPromoterApi do
   @moduledoc """
-  Wrapper for First Promoter promoters API: https://firstpromoter.com/api/v1/promoters/
+  Wrapper for the First Promoter API v1: https://docs.firstpromoter.com/api-reference-v1
   """
 
   require Logger
@@ -62,6 +62,76 @@ defmodule Sanbase.Affiliate.FirstPromoterApi do
     Path.join(@promoters_api_base_url, "delete?cust_id=#{user_id}")
     |> http_client().delete(headers())
     |> handle_response()
+  end
+
+  @doc """
+  Delete everything FirstPromoter holds about the user: the promoter, when they joined
+  the affiliate program, and the leads, when someone referred them. Returns the number
+  of deleted records.
+
+  Leads are deleted by user id and then by email, which finds those created before the
+  user id was known. Not found is a success.
+  """
+  @spec delete_user_data(non_neg_integer(), String.t() | nil) ::
+          {:ok, non_neg_integer()} | {:error, String.t()}
+  def delete_user_data(user_id, email) do
+    # A user id is the id of one promoter at most
+    with {:ok, promoters} <- delete_once("promoters/delete", cust_id: user_id),
+         {:ok, leads_by_id} <- delete_all("leads/delete", uid: user_id),
+         {:ok, leads_by_email} <-
+           if(email, do: delete_all("leads/delete", email: email), else: {:ok, 0}) do
+      {:ok, promoters + leads_by_id + leads_by_email}
+    end
+  end
+
+  def has_api_key?() do
+    key = Config.module_get(__MODULE__, :api_key)
+    is_binary(key) and key != ""
+  end
+
+  # One request deletes one record, so it is repeated until nothing is found. The limit
+  # stops a loop if FirstPromoter keeps answering that it deleted something.
+  @max_deletes_per_lookup 20
+
+  defp delete_all(path, params, deleted \\ 0)
+
+  defp delete_all(_path, _params, @max_deletes_per_lookup),
+    do: {:error, "FirstPromoter still finds records after #{@max_deletes_per_lookup} deletes"}
+
+  defp delete_all(path, params, deleted) do
+    case delete_once(path, params) do
+      {:ok, 1} -> delete_all(path, params, deleted + 1)
+      {:ok, 0} -> {:ok, deleted}
+      error -> error
+    end
+  end
+
+  # The number of deleted records, 0 or 1
+  defp delete_once(path, params) do
+    [
+      method: :delete,
+      url: "https://firstpromoter.com/api/v1/" <> path,
+      params: params,
+      headers: [{"x-api-key", "#{Config.module_get(__MODULE__, :api_key)}"}],
+      receive_timeout: 30_000,
+      retry: false
+    ]
+    |> Keyword.merge(Config.module_get(__MODULE__, :req_options, nil) || [])
+    |> Req.request()
+    |> case do
+      {:ok, %{status: status}} when status in 200..299 ->
+        {:ok, 1}
+
+      {:ok, %{status: 404}} ->
+        {:ok, 0}
+
+      # The body can hold the user's data, so only the status is reported
+      {:ok, %{status: status}} ->
+        {:error, "FirstPromoter responded with HTTP #{status}"}
+
+      {:error, exception} ->
+        {:error, "Could not reach FirstPromoter: #{Exception.message(exception)}"}
+    end
   end
 
   # helpers

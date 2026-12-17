@@ -64,6 +64,7 @@ defmodule Sanbase.Accounts.DeletionTest do
                intercom: "deleted",
                mailjet: "deleted",
                posthog: "deleted",
+               firstpromoter: "deleted",
                images: "nothing_found",
                postgres: "deleted"
              } = outcomes(deletion)
@@ -95,6 +96,19 @@ defmodule Sanbase.Accounts.DeletionTest do
                "delete_events" => true,
                "delete_recordings" => true
              }
+
+      user_id = to_string(user.id)
+
+      assert [
+               %{
+                 method: "DELETE",
+                 path: "/api/v1/promoters/delete",
+                 query: %{"cust_id" => ^user_id}
+               },
+               %{path: "/api/v1/leads/delete", query: %{"uid" => ^user_id}},
+               %{path: "/api/v1/leads/delete", query: %{"uid" => ^user_id}},
+               %{path: "/api/v1/leads/delete", query: %{"email" => "to+delete@example.com"}}
+             ] = requests(:firstpromoter)
     end
 
     test "keeps no personal data in the record", %{user: user, admin: admin} do
@@ -109,7 +123,8 @@ defmodule Sanbase.Accounts.DeletionTest do
 
       UserDeletionStub.stub(%{
         intercom: {200, %{"data" => []}},
-        posthog: {202, %{"persons_found" => 0, "deletion_errors" => []}}
+        posthog: {202, %{"persons_found" => 0, "deletion_errors" => []}},
+        firstpromoter: {404, %{"error" => "Not found."}}
       })
 
       deletion = delete(user, admin)
@@ -117,7 +132,7 @@ defmodule Sanbase.Accounts.DeletionTest do
       assert requests(:mailjet) == []
       assert requests(:stripe) == []
 
-      for key <- [:stripe, :intercom, :mailjet, :posthog, :images] do
+      for key <- [:stripe, :intercom, :mailjet, :posthog, :firstpromoter, :images] do
         assert outcomes(deletion)[key] == "nothing_found"
       end
 
@@ -187,6 +202,57 @@ defmodule Sanbase.Accounts.DeletionTest do
 
       UserDeletionStub.stub(%{stripe: already_deleted})
       assert delete(context.user, context.admin).status == "completed"
+    end
+  end
+
+  describe "FirstPromoter" do
+    test "the affiliate and every lead with the email are deleted", context do
+      test_pid = self()
+      {:ok, counter} = Agent.start_link(fn -> 0 end)
+
+      UserDeletionStub.stub(%{
+        firstpromoter: fn
+          %{path: "/api/v1/promoters/delete"} ->
+            {200, %{"message" => "Promoter removed."}}
+
+          %{path: "/api/v1/leads/delete", query: %{"email" => _}} ->
+            # Two leads with the email, then none
+            if Agent.get_and_update(counter, &{&1, &1 + 1}) < 2,
+              do: {200, %{"message" => "Lead removed."}},
+              else: {404, %{"error" => "Lead not found."}}
+
+          _ ->
+            send(test_pid, :uid_lookup)
+            {404, %{"error" => "Lead not found."}}
+        end
+      })
+
+      deletion = delete(context.user, context.admin)
+      assert UserDeletion.step_detail(deletion, :firstpromoter) == "Deleted 3 records"
+      assert_received :uid_lookup
+    end
+
+    test "an error is reported without the response body", context do
+      UserDeletionStub.stub(%{firstpromoter: {500, %{"error" => context.user.email}}})
+
+      deletion = delete(context.user, context.admin)
+      assert UserDeletion.step_status(deletion, :firstpromoter) == "failed"
+
+      assert UserDeletion.step_detail(deletion, :firstpromoter) ==
+               "FirstPromoter responded with HTTP 500"
+
+      assert Repo.get(User, context.user.id)
+    end
+
+    test "without an API key the step fails before any request", context do
+      Application.put_env(:sanbase, Sanbase.Affiliate.FirstPromoterApi, api_key: "")
+
+      deletion = delete(context.user, context.admin)
+
+      assert UserDeletion.step_detail(deletion, :firstpromoter) ==
+               "FIRST_PROMOTER_API_KEY is not set"
+
+      assert requests(:firstpromoter) == []
     end
   end
 

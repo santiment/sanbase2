@@ -266,6 +266,15 @@ defmodule Sanbase.Metric.VersionAlias do
     Map.get(by_num, version_num)
   end
 
+  @doc "Like `get/2`, but `:error` when the rows cannot be read, so a failed read is not taken for a missing row."
+  @spec fetch(String.t(), String.t()) :: {:ok, t() | nil} | :error
+  def fetch(version_num, scope \\ "global") when is_binary(version_num) do
+    with {:ok, aliases_by_scope} <- aliases_by_scope() do
+      %{by_num: by_num} = Map.get(aliases_by_scope, scope, @no_aliases)
+      {:ok, Map.get(by_num, version_num)}
+    end
+  end
+
   @doc "Every row the scope sees."
   @spec rows(String.t()) :: [t()]
   def rows(scope \\ "global") do
@@ -393,22 +402,26 @@ defmodule Sanbase.Metric.VersionAlias do
   defp looks_like_version_name?(input), do: Regex.match?(@version_name_regex, input)
 
   defp aliases(scope) do
+    case aliases_by_scope() do
+      {:ok, aliases_by_scope} -> Map.get(aliases_by_scope, scope, @no_aliases)
+      :error -> @no_aliases
+    end
+  end
+
+  defp aliases_by_scope() do
     now = monotonic_seconds()
 
-    aliases_by_scope =
-      case term_get(@term_key, :undefined) do
-        {aliases_by_scope, loaded_at, _refresh_flag} when now - loaded_at < @ttl_seconds ->
-          aliases_by_scope
+    case term_get(@term_key, :undefined) do
+      {aliases_by_scope, loaded_at, _refresh_flag} when now - loaded_at < @ttl_seconds ->
+        {:ok, aliases_by_scope}
 
-        {stale_aliases, _loaded_at, refresh_flag} ->
-          maybe_refresh_async(refresh_flag, now)
-          stale_aliases
+      {stale_aliases, _loaded_at, refresh_flag} ->
+        maybe_refresh_async(refresh_flag, now)
+        {:ok, stale_aliases}
 
-        :undefined ->
-          load_aliases()
-      end
-
-    Map.get(aliases_by_scope, scope, @no_aliases)
+      :undefined ->
+        load_aliases()
+    end
   end
 
   # Atomic single-flight refresh: exactly one caller flips the refresh flag and spawns
@@ -471,10 +484,10 @@ defmodule Sanbase.Metric.VersionAlias do
     case fetch_aliases() do
       {:ok, aliases_by_scope} ->
         store_aliases(aliases_by_scope, generation)
-        aliases_by_scope
+        {:ok, aliases_by_scope}
 
       :error ->
-        %{}
+        :error
     end
   end
 

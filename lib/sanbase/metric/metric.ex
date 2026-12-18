@@ -169,16 +169,10 @@ defmodule Sanbase.Metric do
             |> Enum.reduce(acc, fn metric, status_acc ->
               {:ok, %{status: status}} = module.metadata(metric)
 
-              case status do
-                "released" ->
-                  status_acc
-
-                status when status in @experimental_statuses ->
-                  Map.update!(status_acc, status, &MapSet.put(&1, metric))
-
-                other ->
-                  raise ArgumentError,
-                        "Unknown status #{inspect(other)} for metric #{inspect(metric)}"
+              if status in @experimental_statuses do
+                Map.update!(status_acc, status, &MapSet.put(&1, metric))
+              else
+                status_acc
               end
             end)
           end)

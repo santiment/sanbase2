@@ -428,6 +428,28 @@ defmodule Sanbase.Metric.VersionAliasTest do
 
       assert %{status: ["is invalid"]} =
                errors_on(changeset(%{version_num: "7.0", version_name: "seven:v1", status: "x"}))
+
+      assert %{status: ["must be released for the default version"]} =
+               errors_on(
+                 changeset(%{version_num: "1.0", version_name: "original:v1", status: "beta"})
+               )
+    end
+
+    test "the database check constraint rejects typos bypassing the changeset" do
+      now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
+
+      assert_raise Postgrex.Error, ~r/metric_version_aliases_status_check/, fn ->
+        Sanbase.Repo.insert_all(VersionAlias, [
+          %{
+            scope: "global",
+            version_num: "7.9",
+            version_name: "seven_typo:v1",
+            status: "alpa",
+            inserted_at: now,
+            updated_at: now
+          }
+        ])
+      end
     end
   end
 

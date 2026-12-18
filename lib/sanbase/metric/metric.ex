@@ -169,10 +169,16 @@ defmodule Sanbase.Metric do
             |> Enum.reduce(acc, fn metric, status_acc ->
               {:ok, %{status: status}} = module.metadata(metric)
 
-              if status in @experimental_statuses do
-                Map.update!(status_acc, status, &MapSet.put(&1, metric))
-              else
-                status_acc
+              case status do
+                "released" ->
+                  status_acc
+
+                status when status in @experimental_statuses ->
+                  Map.update!(status_acc, status, &MapSet.put(&1, metric))
+
+                other ->
+                  raise ArgumentError,
+                        "Unknown status #{inspect(other)} for metric #{inspect(metric)}"
               end
             end)
           end)
@@ -210,7 +216,8 @@ defmodule Sanbase.Metric do
   @spec status_accessible?(String.t() | nil, String.t() | nil) :: boolean()
   def status_accessible?("alpha", access_level), do: access_level == "alpha"
   def status_accessible?("beta", access_level), do: access_level in ["alpha", "beta"]
-  def status_accessible?(_released, _access_level), do: true
+  def status_accessible?("released", _access_level), do: true
+  def status_accessible?(_unknown, _access_level), do: false
 
   @doc ~s"""
   Check if a metric has incomplete data.

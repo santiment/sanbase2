@@ -127,6 +127,12 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
               placeholder="modern_pit:v2"
             />
             <.input
+              field={@new_form[:status]}
+              type="select"
+              label="Status"
+              options={Sanbase.Metric.Registry.allowed_statuses()}
+            />
+            <.input
               field={@new_form[:description]}
               type="textarea"
               label="Description"
@@ -190,7 +196,13 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
                 </span>
               </td>
               <td><.scope_badge scope={version.scope} /></td>
-              <td id={"status-#{version.id}"} class="text-sm">{version.status}</td>
+              <td id={"status-#{version.id}"} class="text-sm">
+                <%= if experimental?(version) do %>
+                  <span class="text-base-content/40">—</span>
+                <% else %>
+                  {version.status}
+                <% end %>
+              </td>
               <td class="text-sm">{exposure_label(version.exposed_in)}</td>
               <td :for={product <- @products}>
                 <.access_summary

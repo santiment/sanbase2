@@ -63,6 +63,26 @@ defmodule Sanbase.FileStoreTest do
     end
   end
 
+  describe "s3_object_headers/2" do
+    test "sets the content type from the file extension" do
+      for {name, type} <- [
+            {"chart.png", "image/png"},
+            {"chart.PNG", "image/png"},
+            {"photo.jpg", "image/jpeg"},
+            {"photo.jpeg", "image/jpeg"},
+            {"anim.gif", "image/gif"},
+            {"report.pdf", "application/pdf"},
+            {"data.csv", "text/csv"},
+            {"clip.mp4", "video/mp4"}
+          ],
+          version <- [:original, :w400, :w2000] do
+        headers = FileStore.s3_object_headers(version, {%{file_name: name}, "scope"})
+        assert Keyword.fetch!(headers, :content_type) == type
+        assert Keyword.fetch!(headers, :cache_control) == "max-age=2592000"
+      end
+    end
+  end
+
   describe "safe_file_name/1" do
     test "replaces spaces with dashes" do
       assert FileStore.safe_file_name("Screenshot 2026-12-07 143257.png") ==

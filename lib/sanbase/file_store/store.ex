@@ -90,8 +90,16 @@ defmodule Sanbase.FileStore do
     "#{version}_#{scope}_#{file_name}"
   end
 
-  def s3_object_headers(_version, {_file, _scope}) do
-    [cache_control: "max-age=#{@cache_max_age}"]
+  @doc ~s"""
+  Headers stored on the S3 object. Without an explicit content type S3 serves
+  the file as `binary/octet-stream`, so browsers download images instead of
+  showing them, and editors that import images by URL reject them.
+  """
+  def s3_object_headers(_version, {file, _scope}) do
+    [
+      content_type: MIME.from_path(file.file_name),
+      cache_control: "max-age=#{@cache_max_age}"
+    ]
   end
 
   @doc ~s"""

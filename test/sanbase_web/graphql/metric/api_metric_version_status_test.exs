@@ -93,6 +93,34 @@ defmodule SanbaseWeb.Graphql.ApiMetricVersionStatusTest do
       end
     end
 
+    test "a failed read of the version rows denies, also while enforcement is off" do
+      config = Application.get_env(:sanbase, MetricVersionAccess)
+      fail = fn _query -> raise DBConnection.ConnectionError, message: "db down" end
+      alpha_user = user("alpha")
+      VersionAlias.clear_cache()
+
+      try do
+        Application.put_env(:sanbase, MetricVersionAccess, enforce: false)
+
+        ExUnit.CaptureLog.capture_log(fn ->
+          Sanbase.MimicHelpers.with_stubs([{Sanbase.Repo, [], [all: fail]}], fn ->
+            context = %{auth: %{auth_method: :apikey, current_user: alpha_user}}
+
+            assert MetricVersionAccess.check(@metric, "7.1", context) ==
+                     {:error, "Metric version 7.1 cannot be checked right now. Try again later."}
+
+            assert MetricVersionAccess.check(@metric, "1.0", context) == :ok
+
+            assert MetricVersionAccess.usable_versions(@metric, ["1.0", "7.1"], context) == [
+                     "1.0"
+                   ]
+          end)
+        end)
+      after
+        Application.put_env(:sanbase, MetricVersionAccess, config)
+      end
+    end
+
     test "team-only hides the version name and phase from outsiders" do
       create_alias!(%{
         version_num: "7.3",

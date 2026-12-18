@@ -191,9 +191,10 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
     enforce? = enforce?()
 
     Enum.filter(versions, fn version ->
-      row = VersionAlias.get(version, scope)
+      row = fetch_row(version, scope)
 
       cond do
+        row == :unreadable -> version == Sanbase.Metric.default_version()
         hidden?(row, user) -> false
         # Experimental versions have their own alpha-only rule and never reach `check/3`.
         version =~ "Experimental" -> true
@@ -212,16 +213,34 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   """
   @spec check_team_only(String.t(), String.t(), map()) :: :ok | {:error, String.t()}
   def check_team_only(metric, version, context) do
-    row = VersionAlias.get(version, Sanbase.Metric.version_scope(metric))
+    row = fetch_row(version, Sanbase.Metric.version_scope(metric))
 
-    if hidden?(row, context[:auth][:current_user]) do
-      case caller(context) do
-        :unrestricted -> :ok
-        caller -> deny_hidden(metric, version, caller, context)
+    # The caller is resolved only for a denial - it costs a subscription lookup.
+    deny =
+      cond do
+        row == :unreadable -> &deny_unreadable/4
+        hidden?(row, context[:auth][:current_user]) -> &deny_hidden/4
+        true -> nil
       end
-    else
-      :ok
+
+    case deny && caller(context) do
+      nil -> :ok
+      :unrestricted -> :ok
+      caller -> deny.(metric, version, caller, context)
     end
+  end
+
+  # A failed read is not a missing row: the version's limits are unknown, so it is denied.
+  defp fetch_row(version, scope) do
+    case VersionAlias.fetch(version, scope) do
+      {:ok, row} -> row
+      :error -> :unreadable
+    end
+  end
+
+  defp deny_unreadable(metric, version, caller, context) do
+    log("Denied", metric, version, "aliases_unreadable", caller, context)
+    {:error, "Metric version #{version} cannot be checked right now. Try again later."}
   end
 
   # Always enforced, and answered as a version without a row is while plan access is
@@ -240,10 +259,13 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
   defp check_caller(metric, version, caller, context) do
     scope = Sanbase.Metric.version_scope(metric)
-    row = VersionAlias.get(version, scope)
+    row = fetch_row(version, scope)
     user = context[:auth][:current_user]
 
     cond do
+      row == :unreadable ->
+        deny_unreadable(metric, version, caller, context)
+
       hidden?(row, user) ->
         deny_hidden(metric, version, caller, context)
 

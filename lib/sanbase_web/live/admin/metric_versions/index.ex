@@ -158,6 +158,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
             <tr>
               <th>Version</th>
               <th>Scope</th>
+              <th>Status</th>
               <th>Exposed in</th>
               <th :for={product <- @products}>{product_label(product)} plans</th>
               <th></th>
@@ -189,6 +190,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Index do
                 </span>
               </td>
               <td><.scope_badge scope={version.scope} /></td>
+              <td id={"status-#{version.id}"} class="text-sm">{version.status}</td>
               <td class="text-sm">{exposure_label(version.exposed_in)}</td>
               <td :for={product <- @products}>
                 <.access_summary

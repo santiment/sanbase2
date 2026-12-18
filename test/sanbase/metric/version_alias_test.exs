@@ -414,6 +414,23 @@ defmodule Sanbase.Metric.VersionAliasTest do
     end
   end
 
+  describe "status" do
+    test "is released by default, and alpha, beta or released" do
+      assert get_field(changeset(%{version_num: "7.0", version_name: "seven:v1"}), :status) ==
+               "released"
+
+      for status <- ["alpha", "beta", "released"] do
+        assert changeset(%{version_num: "7.0", version_name: "seven:v1", status: status}).valid?
+      end
+
+      assert %{status: ["can't be blank"]} =
+               errors_on(changeset(%{version_num: "7.0", version_name: "seven:v1", status: nil}))
+
+      assert %{status: ["is invalid"]} =
+               errors_on(changeset(%{version_num: "7.0", version_name: "seven:v1", status: "x"}))
+    end
+  end
+
   describe "plan access" do
     test "comes with the cached row of the scope" do
       create_alias!(%{

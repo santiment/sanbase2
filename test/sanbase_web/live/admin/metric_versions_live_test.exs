@@ -237,6 +237,26 @@ defmodule SanbaseWeb.Admin.MetricVersionsLiveTest do
       refute has_element?(view, "#team-only-access")
     end
 
+    test "sets and clears the status", %{conn: conn, version: version} do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+      refute has_element?(view, "#status-badge")
+
+      view |> form("#version-details-form", version_alias: %{status: "beta"}) |> render_submit()
+
+      assert %VersionAlias{status: "beta"} = VersionAlias.get("7.0")
+      assert has_element?(view, "#status-badge", "beta")
+
+      {:ok, index, _html} = live(conn, ~p"/admin/metric_versions")
+      assert has_element?(index, "#status-#{version.id}", "beta")
+
+      view
+      |> form("#version-details-form", version_alias: %{status: "released"})
+      |> render_submit()
+
+      assert %VersionAlias{status: "released"} = VersionAlias.get("7.0")
+      refute has_element?(view, "#status-badge")
+    end
+
     test "the team only text says when plan access is not enforced", %{
       conn: conn,
       version: version

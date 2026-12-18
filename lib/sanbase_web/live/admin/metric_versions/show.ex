@@ -357,6 +357,13 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             <div class="mt-1 flex items-center gap-2 text-sm text-base-content/70">
               <span class="font-mono">{@version.version_num}</span>
               <.scope_badge scope={@version.scope} />
+              <span
+                :if={@version.status in ["alpha", "beta"]}
+                id="status-badge"
+                class="badge badge-warning badge-sm"
+              >
+                {@version.status}
+              </span>
               <span :if={@version.team_only} id="team-only-badge" class="badge badge-info badge-sm">
                 Team only
               </span>
@@ -474,6 +481,19 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
               outer_div_class="md:col-span-2"
               disabled={not @editable?}
             />
+            <div :if={not default_version?(@version)} class="md:col-span-2">
+              <.input
+                field={@details_form[:status]}
+                type="select"
+                label="Status"
+                options={Sanbase.Metric.Registry.allowed_statuses()}
+                disabled={not @editable?}
+              />
+              <p class="text-xs text-base-content/60 -mt-1 mb-2">
+                Applies to every metric in the {@version.scope} scope. Released adds no
+                limit; if the metric's own status is stricter, it wins.
+              </p>
+            </div>
             <div :if={not default_version?(@version)} class="md:col-span-2">
               <.input
                 field={@details_form[:team_only]}

@@ -14,8 +14,8 @@ defmodule Sanbase.Metric.VersionAlias do
   its own rows and the "global" ones; its own win for the same version.
 
   A row also says where the version can be used (`exposed_in`), which plans may use
-  it (`plan_access`, see `Sanbase.Metric.VersionPlanAccess`) and whether only the
-  Santiment team may see and use it (`team_only`). All are enforced by
+  it (`plan_access`, see `Sanbase.Metric.VersionPlanAccess`), whether only the
+  Santiment team may see and use it (`team_only`) and its `status`. All are enforced by
   `Sanbase.Billing.Plan.MetricVersionAccess`.
   """
 
@@ -83,6 +83,8 @@ defmodule Sanbase.Metric.VersionAlias do
     # Seen and used only by @santiment.net users, who still need the plan access (or,
     # for an Experimental version, alpha access).
     field(:team_only, :boolean, default: false)
+    # alpha/beta/released. Released adds no limit: the metric's own status applies.
+    field(:status, :string, default: "released")
 
     has_many(:plan_access, VersionPlanAccess)
 
@@ -92,14 +94,28 @@ defmodule Sanbase.Metric.VersionAlias do
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = version_alias, attrs) do
     version_alias
-    |> cast(attrs, [:scope, :version_num, :version_name, :description, :exposed_in, :team_only])
+    |> cast(attrs, [
+      :scope,
+      :version_num,
+      :version_name,
+      :description,
+      :exposed_in,
+      :team_only,
+      :status
+    ])
     |> update_change(:version_num, &trim/1)
     |> update_change(:version_name, &trim/1)
-    |> validate_required([:scope, :version_num, :version_name, :exposed_in, :team_only])
+    |> validate_required([:scope, :version_num, :version_name, :exposed_in, :team_only, :status])
     |> validate_inclusion(:scope, @scopes)
     |> validate_inclusion(:exposed_in, Map.keys(@exposures))
     |> validate_default_version_exposed()
     |> validate_team_only()
+    |> validate_inclusion(:status, Sanbase.Metric.Registry.allowed_statuses())
+    |> check_constraint(:status,
+      name: :metric_version_aliases_status_check,
+      message: "is invalid"
+    )
+    |> validate_default_version_released()
     |> validate_format(:version_name, @version_name_regex,
       message: "must look like modern_pit:v1 - lowercase, digits, underscores, then :vN or :vN.N"
     )
@@ -133,6 +149,14 @@ defmodule Sanbase.Metric.VersionAlias do
     if get_field(changeset, :team_only) == true and
          get_field(changeset, :version_num) == Sanbase.Metric.default_version(),
        do: add_error(changeset, :team_only, "cannot be set for the default version"),
+       else: changeset
+  end
+
+  # Access checks skip the default version, so a status on it would never apply.
+  defp validate_default_version_released(changeset) do
+    if get_field(changeset, :status) != "released" and
+         get_field(changeset, :version_num) == Sanbase.Metric.default_version(),
+       do: add_error(changeset, :status, "must be released for the default version"),
        else: changeset
   end
 
@@ -240,6 +264,15 @@ defmodule Sanbase.Metric.VersionAlias do
   def get(version_num, scope \\ "global") when is_binary(version_num) do
     %{by_num: by_num} = aliases(scope)
     Map.get(by_num, version_num)
+  end
+
+  @doc "Like `get/2`, but `:error` when the rows cannot be read, so a failed read is not taken for a missing row."
+  @spec fetch(String.t(), String.t()) :: {:ok, t() | nil} | :error
+  def fetch(version_num, scope \\ "global") when is_binary(version_num) do
+    with {:ok, aliases_by_scope} <- aliases_by_scope() do
+      %{by_num: by_num} = Map.get(aliases_by_scope, scope, @no_aliases)
+      {:ok, Map.get(by_num, version_num)}
+    end
   end
 
   @doc "Every row the scope sees."
@@ -369,22 +402,26 @@ defmodule Sanbase.Metric.VersionAlias do
   defp looks_like_version_name?(input), do: Regex.match?(@version_name_regex, input)
 
   defp aliases(scope) do
+    case aliases_by_scope() do
+      {:ok, aliases_by_scope} -> Map.get(aliases_by_scope, scope, @no_aliases)
+      :error -> @no_aliases
+    end
+  end
+
+  defp aliases_by_scope() do
     now = monotonic_seconds()
 
-    aliases_by_scope =
-      case term_get(@term_key, :undefined) do
-        {aliases_by_scope, loaded_at, _refresh_flag} when now - loaded_at < @ttl_seconds ->
-          aliases_by_scope
+    case term_get(@term_key, :undefined) do
+      {aliases_by_scope, loaded_at, _refresh_flag} when now - loaded_at < @ttl_seconds ->
+        {:ok, aliases_by_scope}
 
-        {stale_aliases, _loaded_at, refresh_flag} ->
-          maybe_refresh_async(refresh_flag, now)
-          stale_aliases
+      {stale_aliases, _loaded_at, refresh_flag} ->
+        maybe_refresh_async(refresh_flag, now)
+        {:ok, stale_aliases}
 
-        :undefined ->
-          load_aliases()
-      end
-
-    Map.get(aliases_by_scope, scope, @no_aliases)
+      :undefined ->
+        load_aliases()
+    end
   end
 
   # Atomic single-flight refresh: exactly one caller flips the refresh flag and spawns
@@ -447,10 +484,10 @@ defmodule Sanbase.Metric.VersionAlias do
     case fetch_aliases() do
       {:ok, aliases_by_scope} ->
         store_aliases(aliases_by_scope, generation)
-        aliases_by_scope
+        {:ok, aliases_by_scope}
 
       :error ->
-        %{}
+        :error
     end
   end
 

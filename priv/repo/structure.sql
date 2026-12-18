@@ -3038,7 +3038,9 @@ CREATE TABLE public.metric_version_aliases (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     exposed_in character varying(255) DEFAULT 'all'::character varying NOT NULL,
-    team_only boolean DEFAULT false NOT NULL
+    team_only boolean DEFAULT false NOT NULL,
+    status character varying(255) DEFAULT 'released'::character varying NOT NULL,
+    CONSTRAINT metric_version_aliases_status_check CHECK (((status)::text = ANY ((ARRAY['alpha'::character varying, 'beta'::character varying, 'released'::character varying])::text[])))
 );
 
 
@@ -12940,3 +12942,5 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261215150727);
 INSERT INTO public."schema_migrations" (version) VALUES (20261216081231);
 INSERT INTO public."schema_migrations" (version) VALUES (20261217101302);
 INSERT INTO public."schema_migrations" (version) VALUES (20261217115305);
+INSERT INTO public."schema_migrations" (version) VALUES (20261218125156);
+INSERT INTO public."schema_migrations" (version) VALUES (20261218165836);

@@ -206,6 +206,13 @@ defmodule Sanbase.Metric do
   @spec beta_metrics() :: MapSet.t()
   def beta_metrics(), do: Map.fetch!(experimental_metrics_by_status(), "beta")
 
+  @doc "Whether a user with the metric access level can use a metric or version with the status."
+  @spec status_accessible?(String.t() | nil, String.t() | nil) :: boolean()
+  def status_accessible?("alpha", access_level), do: access_level == "alpha"
+  def status_accessible?("beta", access_level), do: access_level in ["alpha", "beta"]
+  def status_accessible?("released", _access_level), do: true
+  def status_accessible?(_unknown, _access_level), do: false
+
   @doc ~s"""
   Check if a metric has incomplete data.
 

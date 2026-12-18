@@ -147,6 +147,50 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
     "Not saved yet - until you click Save details, the version stays #{saved}."
   end
 
+  defp team_only_access_notice(version, status, plan_access_enforced?) do
+    cond do
+      experimental?(version) ->
+        "Team only: of the users with alpha access, only @santiment.net users can use " <>
+          "this version. Untick \"Team only\" above to release it to every alpha user."
+
+      plan_access_enforced? ->
+        case status do
+          "alpha" ->
+            "Team only: of the alpha users on the plans ticked below, only @santiment.net " <>
+              "users can use this version. Untick \"Team only\" above to release it to all " <>
+              "alpha users on these plans."
+
+          "beta" ->
+            "Team only: of the alpha and beta users on the plans ticked below, only " <>
+              "@santiment.net users can use this version. Untick \"Team only\" above to " <>
+              "release it to all alpha and beta users on these plans."
+
+          _ ->
+            "Team only: of the plans ticked below, only @santiment.net users can use this " <>
+              "version. Untick \"Team only\" above to release it to everyone on these plans."
+        end
+
+      true ->
+        case status do
+          "alpha" ->
+            "Team only: only @santiment.net users with alpha access can use this version. " <>
+              "Plan access is not enforced right now, so any alpha team member can, whatever " <>
+              "their plan, and unticking \"Team only\" releases it to all alpha users."
+
+          "beta" ->
+            "Team only: only @santiment.net users with alpha or beta access can use this " <>
+              "version. Plan access is not enforced right now, so any alpha or beta team " <>
+              "member can, whatever their plan, and unticking \"Team only\" releases it to " <>
+              "all alpha and beta users."
+
+          _ ->
+            "Team only: only @santiment.net users can use this version. Plan access is not " <>
+              "enforced right now, so any team member can, whatever their plan, and unticking " <>
+              "\"Team only\" releases it to everyone."
+        end
+    end
+  end
+
   attr(:id, :string, required: true)
   attr(:field, :string, required: true)
   attr(:unlocked, :boolean, required: true)
@@ -233,6 +277,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
     |> assign(:new_team_only, Ecto.Changeset.get_change(changeset, :team_only))
     # What the form says now, saved or not, so the plan access notice follows the box.
     |> assign(:team_only?, Ecto.Changeset.get_field(changeset, :team_only) == true)
+    |> assign(:status, Ecto.Changeset.get_field(changeset, :status))
     |> assign(:removed_by_exposure, removed_by_exposure(version, exposed_in))
   end
 
@@ -357,6 +402,13 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
             <div class="mt-1 flex items-center gap-2 text-sm text-base-content/70">
               <span class="font-mono">{@version.version_num}</span>
               <.scope_badge scope={@version.scope} />
+              <span
+                :if={not experimental?(@version) and @version.status in ["alpha", "beta"]}
+                id="status-badge"
+                class="badge badge-warning badge-sm"
+              >
+                {@version.status}
+              </span>
               <span :if={@version.team_only} id="team-only-badge" class="badge badge-info badge-sm">
                 Team only
               </span>
@@ -474,6 +526,22 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
               outer_div_class="md:col-span-2"
               disabled={not @editable?}
             />
+            <div
+              :if={not default_version?(@version) and not experimental?(@version)}
+              class="md:col-span-2"
+            >
+              <.input
+                field={@details_form[:status]}
+                type="select"
+                label="Status"
+                options={Sanbase.Metric.Registry.allowed_statuses()}
+                disabled={not @editable?}
+              />
+              <p class="text-xs text-base-content/60 -mt-1 mb-2">
+                Applies to every metric in the {@version.scope} scope. Released adds no
+                limit; if the metric's own status is stricter, it wins.
+              </p>
+            </div>
             <div :if={not default_version?(@version)} class="md:col-span-2">
               <.input
                 field={@details_form[:team_only]}
@@ -517,19 +585,7 @@ defmodule SanbaseWeb.Admin.MetricVersionsLive.Show do
           </div>
 
           <div :if={@team_only?} id="team-only-access" class="alert alert-info text-sm">
-            <%= if experimental?(@version) do %>
-              Team only: of the users with alpha access, only @santiment.net users can use
-              this version. Untick "Team only" above to release it to every alpha user.
-            <% else %>
-              <%= if @plan_access_enforced? do %>
-                Team only: of the plans ticked below, only @santiment.net users can use this
-                version. Untick "Team only" above to release it to everyone on these plans.
-              <% else %>
-                Team only: only @santiment.net users can use this version. Plan access is not
-                enforced right now, so any team member can, whatever their plan, and unticking
-                "Team only" releases it to everyone.
-              <% end %>
-            <% end %>
+            {team_only_access_notice(@version, @status, @plan_access_enforced?)}
           </div>
 
           <div :if={experimental?(@version)} class="alert alert-info text-sm">

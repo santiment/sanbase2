@@ -70,6 +70,27 @@ defmodule SanbaseWeb.Admin.MetricVersionsLiveTest do
       assert %VersionAlias{team_only: true} = VersionAlias.get("7.0")
     end
 
+    test "creates a version with a status", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions")
+
+      view |> element("#new-version-button") |> render_click()
+
+      {:ok, _show, _html} =
+        view
+        |> form("#new-version-form",
+          version_alias: %{
+            scope: "global",
+            version_num: "7.0",
+            version_name: "seven:v1",
+            status: "beta"
+          }
+        )
+        |> render_submit()
+        |> follow_redirect(conn)
+
+      assert %VersionAlias{status: "beta"} = VersionAlias.get("7.0")
+    end
+
     test "shows validation errors on the form", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/admin/metric_versions")
 
@@ -235,6 +256,62 @@ defmodule SanbaseWeb.Admin.MetricVersionsLiveTest do
 
       assert %VersionAlias{team_only: false} = VersionAlias.get("7.0")
       refute has_element?(view, "#team-only-access")
+    end
+
+    test "sets and clears the status", %{conn: conn, version: version} do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+      refute has_element?(view, "#status-badge")
+
+      view |> form("#version-details-form", version_alias: %{status: "beta"}) |> render_submit()
+
+      assert %VersionAlias{status: "beta"} = VersionAlias.get("7.0")
+      assert has_element?(view, "#status-badge", "beta")
+
+      {:ok, index, _html} = live(conn, ~p"/admin/metric_versions")
+      assert has_element?(index, "#status-#{version.id}", "beta")
+
+      view
+      |> form("#version-details-form", version_alias: %{status: "released"})
+      |> render_submit()
+
+      assert %VersionAlias{status: "released"} = VersionAlias.get("7.0")
+      refute has_element?(view, "#status-badge")
+    end
+
+    test "hides status for Experimental versions", %{conn: conn} do
+      version =
+        create_alias!(%{
+          version_num: "Experimental (Status Test)",
+          version_name: "experimental_status_test:v1",
+          status: "beta"
+        })
+
+      {:ok, index, _html} = live(conn, ~p"/admin/metric_versions")
+      assert has_element?(index, "#status-#{version.id}", "—")
+      refute has_element?(index, "#status-#{version.id}", "beta")
+
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+      refute has_element?(view, "#version-details-form select[name='version_alias[status]']")
+      refute has_element?(view, "#status-badge")
+    end
+
+    test "team-only plan access notice reflects alpha and beta status", %{
+      conn: conn,
+      version: version
+    } do
+      {:ok, view, _html} = live(conn, ~p"/admin/metric_versions/#{version.id}")
+
+      view
+      |> form("#version-details-form", version_alias: %{team_only: "true", status: "beta"})
+      |> render_change()
+
+      assert has_element?(view, "#team-only-access", "alpha and beta users")
+
+      view
+      |> form("#version-details-form", version_alias: %{team_only: "true", status: "alpha"})
+      |> render_change()
+
+      assert has_element?(view, "#team-only-access", "alpha users on the plans ticked below")
     end
 
     test "the team only text says when plan access is not enforced", %{

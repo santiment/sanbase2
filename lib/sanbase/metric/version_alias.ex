@@ -111,6 +111,11 @@ defmodule Sanbase.Metric.VersionAlias do
     |> validate_default_version_exposed()
     |> validate_team_only()
     |> validate_inclusion(:status, Sanbase.Metric.Registry.allowed_statuses())
+    |> check_constraint(:status,
+      name: :metric_version_aliases_status_check,
+      message: "is invalid"
+    )
+    |> validate_default_version_released()
     |> validate_format(:version_name, @version_name_regex,
       message: "must look like modern_pit:v1 - lowercase, digits, underscores, then :vN or :vN.N"
     )
@@ -144,6 +149,14 @@ defmodule Sanbase.Metric.VersionAlias do
     if get_field(changeset, :team_only) == true and
          get_field(changeset, :version_num) == Sanbase.Metric.default_version(),
        do: add_error(changeset, :team_only, "cannot be set for the default version"),
+       else: changeset
+  end
+
+  # Access checks skip the default version, so a status on it would never apply.
+  defp validate_default_version_released(changeset) do
+    if get_field(changeset, :status) != "released" and
+         get_field(changeset, :version_num) == Sanbase.Metric.default_version(),
+       do: add_error(changeset, :status, "must be released for the default version"),
        else: changeset
   end
 

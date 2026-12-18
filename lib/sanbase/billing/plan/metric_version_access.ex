@@ -95,8 +95,9 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   subscription) the plan is judged by that subscription's billing interval and trial.
   Without the key the plan is judged at its best - any billing interval, not on
   trial - as it answers what the plan can give. `:user` adds the versions the user
-  is exempt for, and the team-only ones if the user is a team member. Without it
-  team-only versions are left out, as they are for a customer on the plan.
+  is exempt for, the team-only ones if the user is a team member, and the alpha/beta
+  ones their metric access level reaches. Without it team-only and alpha/beta
+  versions are left out, as they are for a customer on the plan.
   """
   @spec plan_versions(String.t(), [String.t()], String.t(), String.t(), keyword()) ::
           [String.t()]
@@ -173,10 +174,17 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
   defp hidden?(row, user), do: VersionAlias.team_only?(row) and not team_member?(user)
 
   # Released versions (the default) and versions without a row are never limited.
-  defp status_allows?(%VersionAlias{status: status}, user) when status in ["alpha", "beta"],
+  defp status_allows?(%VersionAlias{status: status}, user),
     do: Sanbase.Metric.status_accessible?(status, Map.get(user || %{}, :metric_access_level))
 
-  defp status_allows?(_row, _user), do: true
+  defp status_allows?(nil, _user), do: true
+
+  defp status_denial_message(%VersionAlias{version_name: name, status: status})
+       when status in ["alpha", "beta"],
+       do: "Metric version #{name} is in #{status} phase."
+
+  defp status_denial_message(%VersionAlias{version_name: name}),
+    do: "Metric version #{name} is not available."
 
   defp filter_usable(metric, versions, caller, user) do
     scope = Sanbase.Metric.version_scope(metric)
@@ -241,7 +249,7 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
       not status_allows?(row, user) ->
         log("Denied", metric, version, "status_#{row.status}", caller, context)
-        {:error, "Metric version #{row.version_name} is in #{row.status} phase."}
+        {:error, status_denial_message(row)}
 
       not exposed?(row, caller) ->
         log("Not exposed", metric, version, "not_exposed", caller, context)

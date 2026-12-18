@@ -176,7 +176,7 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
       end
 
     with {:ok, metadata} <- Sanbase.Metric.metadata(metric_name),
-         true <- metadata.status in ["alpha", "beta"] do
+         true <- metadata.status != "released" do
       do_check_experimental_metric(
         user_metric_access_level,
         metric_name,

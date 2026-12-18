@@ -14,8 +14,8 @@ defmodule Sanbase.Metric.VersionAlias do
   its own rows and the "global" ones; its own win for the same version.
 
   A row also says where the version can be used (`exposed_in`), which plans may use
-  it (`plan_access`, see `Sanbase.Metric.VersionPlanAccess`) and whether only the
-  Santiment team may see and use it (`team_only`). All are enforced by
+  it (`plan_access`, see `Sanbase.Metric.VersionPlanAccess`), whether only the
+  Santiment team may see and use it (`team_only`) and its `status`. All are enforced by
   `Sanbase.Billing.Plan.MetricVersionAccess`.
   """
 
@@ -83,6 +83,8 @@ defmodule Sanbase.Metric.VersionAlias do
     # Seen and used only by @santiment.net users, who still need the plan access (or,
     # for an Experimental version, alpha access).
     field(:team_only, :boolean, default: false)
+    # alpha/beta/released. Released adds no limit: the metric's own status applies.
+    field(:status, :string, default: "released")
 
     has_many(:plan_access, VersionPlanAccess)
 
@@ -92,14 +94,23 @@ defmodule Sanbase.Metric.VersionAlias do
   @spec changeset(t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = version_alias, attrs) do
     version_alias
-    |> cast(attrs, [:scope, :version_num, :version_name, :description, :exposed_in, :team_only])
+    |> cast(attrs, [
+      :scope,
+      :version_num,
+      :version_name,
+      :description,
+      :exposed_in,
+      :team_only,
+      :status
+    ])
     |> update_change(:version_num, &trim/1)
     |> update_change(:version_name, &trim/1)
-    |> validate_required([:scope, :version_num, :version_name, :exposed_in, :team_only])
+    |> validate_required([:scope, :version_num, :version_name, :exposed_in, :team_only, :status])
     |> validate_inclusion(:scope, @scopes)
     |> validate_inclusion(:exposed_in, Map.keys(@exposures))
     |> validate_default_version_exposed()
     |> validate_team_only()
+    |> validate_inclusion(:status, Sanbase.Metric.Registry.allowed_statuses())
     |> validate_format(:version_name, @version_name_regex,
       message: "must look like modern_pit:v1 - lowercase, digits, underscores, then :vN or :vN.N"
     )

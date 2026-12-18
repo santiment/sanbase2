@@ -18,6 +18,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
       enforced. While it is not, a version without a row is let through but a
       team-only one is still denied, so a caller probing version numbers can tell
       the two apart - they still learn neither its name nor its data.
+    * `status` - alpha/beta, like a metric's status. Checked on top of the metric's
+      own status, so the stricter one applies. Released (the default) adds no limit.
 
   The default version is always available.
 
@@ -34,9 +36,9 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
   Plan access is behind the `:enforce` flag (`METRIC_VERSION_ACCESS_ENFORCE`). While it
   is off, a request that would be denied is logged and then allowed, so the impact can
-  be measured before any customer loses access. `exposed_in` and `team_only` are always
-  enforced - every version is exposed everywhere, and to everyone, until an admin
-  changes it.
+  be measured before any customer loses access. `exposed_in`, `team_only` and `status`
+  are always enforced - every version is exposed everywhere, and to everyone, until an
+  admin changes it.
 
   If the alias rows cannot be read (the cache is empty and the database read fails),
   every version looks like one without a row: denied while plan access is enforced,
@@ -170,6 +172,12 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
 
   defp hidden?(row, user), do: VersionAlias.team_only?(row) and not team_member?(user)
 
+  # Released versions (the default) and versions without a row are never limited.
+  defp status_allows?(%VersionAlias{status: status}, user) when status in ["alpha", "beta"],
+    do: Sanbase.Metric.status_accessible?(status, Map.get(user || %{}, :metric_access_level))
+
+  defp status_allows?(_row, _user), do: true
+
   defp filter_usable(metric, versions, caller, user) do
     scope = Sanbase.Metric.version_scope(metric)
     enforce? = enforce?()
@@ -182,6 +190,7 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
         # Experimental versions have their own alpha-only rule and never reach `check/3`.
         version =~ "Experimental" -> true
         version == Sanbase.Metric.default_version() -> true
+        not status_allows?(row, user) -> false
         not exposed?(row, caller) -> false
         not enforce? -> true
         true -> allowed?(row, caller) or exempt?(version, user)
@@ -229,6 +238,10 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
     cond do
       hidden?(row, user) ->
         deny_hidden(metric, version, caller, context)
+
+      not status_allows?(row, user) ->
+        log("Denied", metric, version, "status_#{row.status}", caller, context)
+        {:error, "Metric version #{row.version_name} is in #{row.status} phase."}
 
       not exposed?(row, caller) ->
         log("Not exposed", metric, version, "not_exposed", caller, context)
@@ -481,7 +494,8 @@ defmodule Sanbase.Billing.Plan.MetricVersionAccess do
     # Names come from the same rows the checks ran on - see the moduledoc.
     allowed =
       for row <- rows,
-          not hidden?(row, user) and exposed?(row, caller) and allowed?(row, caller),
+          not hidden?(row, user) and status_allows?(row, user) and exposed?(row, caller) and
+            allowed?(row, caller),
           do: {row.version_num, row.version_name}
 
     default = Sanbase.Metric.default_version()

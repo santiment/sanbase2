@@ -197,7 +197,7 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
          %Resolution{} = resolution
        ) do
     cond do
-      user_can_access_metric?(user_metric_access_level, metric_status) ->
+      Sanbase.Metric.status_accessible?(metric_status, user_metric_access_level) ->
         resolution
 
       "alpha" == metric_status ->
@@ -220,14 +220,6 @@ defmodule SanbaseWeb.Graphql.Middlewares.AccessControl do
           "Should not have reached here. The status is neither alpha nor beta, \
           but #{inspect(metric_status)} and the user does not have access to it."
         )
-    end
-  end
-
-  defp user_can_access_metric?(user_metric_access_level, metric_status) do
-    case metric_status do
-      "alpha" -> user_metric_access_level == "alpha"
-      "beta" -> user_metric_access_level in ["alpha", "beta"]
-      _ -> false
     end
   end
 

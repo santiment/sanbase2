@@ -130,7 +130,7 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
         cache_key =
           SanbaseWeb.Graphql.Cache.cache_key(
             {"bp_root", additional_keys_hash},
-            sanitize_blueprint(bp_root),
+            sanitize_blueprint(executed_document(bp_root)),
             ttl: 30,
             max_ttl_offset: 30
           )
@@ -154,12 +154,17 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
 
   # Private functions
 
-  defp queries_in_request(%{operations: operations}) do
-    operations
-    |> Enum.flat_map(fn %{selections: selections} ->
-      selections
-      |> Enum.map(fn %{name: name} -> Sanbase.Utils.Inflect.camelize(name, :lower) end)
-    end)
+  defp queries_in_request(blueprint) do
+    blueprint
+    |> SanbaseWeb.Graphql.DocumentProvider.Utils.root_fields()
+    |> Enum.map(fn %{name: name} -> Sanbase.Utils.Inflect.camelize(name, :lower) end)
+  end
+
+  # A document can hold more than one operation and the request names the one to
+  # execute. The others are dropped, so the same document executed with a different
+  # operation gets a different cache key.
+  defp executed_document(%{operations: operations} = blueprint) do
+    %{blueprint | operations: Enum.filter(operations, & &1.current)}
   end
 
   defp add_cache_key_to_blueprint(
@@ -194,6 +199,14 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
 
   defp sanitize_blueprint({:argument_data, _} = tuple), do: tuple
 
+  # The Absinthe directives phase flags a field or a fragment with `skip` or `include`
+  # after it evaluates `@skip` and `@include`. Their arguments can be variables, so the
+  # same document can execute different selections. The values of the flags are module
+  # names and the other flags do not affect the result.
+  defp sanitize_blueprint({:flags, flags}) when is_map(flags) do
+    {:flags, flags |> Map.take([:skip, :include]) |> Map.keys()}
+  end
+
   defp sanitize_blueprint({a, b}), do: {a, sanitize_blueprint(b)}
 
   @cache_fields [
@@ -203,7 +216,9 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Execution.CacheDocument do
     :selections,
     :fragments,
     :operations,
-    :alias
+    :alias,
+    :flags,
+    :type_condition
   ]
   defp sanitize_blueprint(map) when is_map(map) do
     Map.take(map, @cache_fields)
@@ -284,107 +299,142 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepth do
     end
   end
 
-  defp operation_depth(%{selections: selections}, fragments),
-    do: selections_depth(selections, 1, fragments, MapSet.new())
+  defp operation_depth(%{selections: selections}, fragments) do
+    {depth, _memo} = selections_depth(selections, fragments, %{}, MapSet.new())
+
+    1 + depth
+  end
 
   defp operation_depth(_, _), do: 0
 
-  defp selections_depth([], depth, _fragments, _seen), do: depth
+  # The depth is how many levels the selections add below the place they are at. It is
+  # the same wherever a fragment is spread, so it is computed once per fragment and kept
+  # in `memo`. Without it fragments that spread each other many times make the walker do
+  # exponential work.
+  defp selections_depth(selections, fragments, memo, in_progress) do
+    Enum.reduce(selections, {0, memo}, fn node, {max_depth, memo} ->
+      {depth, memo} = node_depth(node, fragments, memo, in_progress)
 
-  defp selections_depth(selections, depth, fragments, seen) do
-    selections
-    |> Enum.map(&node_depth(&1, depth, fragments, seen))
-    |> Enum.max(fn -> depth end)
+      {max(max_depth, depth), memo}
+    end)
   end
 
   # Named fragment spreads carry no inline selections, so they resolve against
-  # bp_root.fragments, with visited names tracked so a cyclic fragment graph cannot loop the
-  # walker. Without it a query chains spreads to arbitrary depth while this phase reports 0.
+  # bp_root.fragments. The fragments being walked are tracked in `in_progress` so a
+  # cyclic fragment graph cannot loop the walker. Such a document is rejected by the
+  # validation of the fragment cycles, so its depth does not have to be exact. Without
+  # resolving the spreads a query chains them to arbitrary depth while this phase
+  # reports 0.
   defp node_depth(
          %Absinthe.Blueprint.Document.Fragment.Spread{name: name},
-         depth,
          fragments,
-         seen
+         memo,
+         in_progress
        ) do
     cond do
-      MapSet.member?(seen, name) ->
-        depth
+      is_map_key(memo, name) ->
+        {Map.fetch!(memo, name), memo}
+
+      MapSet.member?(in_progress, name) ->
+        {0, memo}
 
       fragment = Map.get(fragments, name) ->
-        selections_depth(fragment.selections, depth, fragments, MapSet.put(seen, name))
+        {depth, memo} =
+          selections_depth(fragment.selections, fragments, memo, MapSet.put(in_progress, name))
+
+        {depth, Map.put(memo, name, depth)}
 
       true ->
-        depth
+        {0, memo}
     end
   end
 
-  defp node_depth(%{selections: inner}, depth, fragments, seen)
+  defp node_depth(%{selections: inner}, fragments, memo, in_progress)
        when is_list(inner) and inner != [] do
-    selections_depth(inner, depth + 1, fragments, seen)
+    {depth, memo} = selections_depth(inner, fragments, memo, in_progress)
+
+    {depth + 1, memo}
   end
 
-  defp node_depth(_, depth, _fragments, _seen), do: depth
+  defp node_depth(_, _fragments, memo, _in_progress), do: {0, memo}
 end
 
 defmodule SanbaseWeb.Graphql.Phase.Document.Complexity.Preprocess do
   use Absinthe.Phase
+
+  alias SanbaseWeb.Graphql.DocumentProvider.Utils
+
+  @metric_complexity_fields [
+    "timeseries_data",
+    "timeseries_data_json",
+    "timeseries_data_per_slug",
+    "timeseries_data_per_slug_json",
+    "aggregated_timeseries_data"
+  ]
+
   @spec run(Absinthe.Blueprint.t(), Keyword.t()) :: Absinthe.Phase.result_t()
   def run(bp_root, _) do
-    metrics =
-      bp_root.operations
-      |> Enum.flat_map(fn %{selections: selections} ->
-        selections_to_metrics(selections)
-      end)
+    fragments_map = Map.new(bp_root.fragments || [], &{&1.name, &1})
 
-    case metrics do
-      [_ | _] = metrics -> Process.put(:__metric_name_from_get_metric_api__, metrics)
-      _ -> :ok
+    # Absinthe's complexity analysis evaluates every field in the current operation
+    # (including skipped ones), and walks fragments before the operation. Map each
+    # metric subfield by its `source_location` so complexity lookup is order-independent
+    # and never leaks into unrelated queries (like `historyPrice`) or other operations.
+    # Non-skipped occurrences take precedence when a fragment is shared across `getMetric`
+    # fields, while unshared skipped `getMetric` fields still keep their metric weight.
+    non_skipped = metric_fields_by_location(bp_root, fragments_map, skip_excluded?: true)
+    all = metric_fields_by_location(bp_root, fragments_map, skip_excluded?: false)
+    metrics_by_location = Map.merge(all, non_skipped)
+
+    if map_size(metrics_by_location) > 0 do
+      Process.put(:__metric_name_from_get_metric_api__, metrics_by_location)
+    else
+      Process.delete(:__metric_name_from_get_metric_api__)
     end
 
     {:ok, bp_root}
   end
 
-  defp selections_to_metrics(selections) do
-    selections
-    |> Enum.flat_map(fn
-      %{name: name, argument_data: %{metric: metric}} = struct ->
-        case Sanbase.Utils.Inflect.underscore(name) do
-          "get_metric" ->
-            get_metric_selections_to_metrics(struct.selections, metric)
+  defp metric_fields_by_location(bp_root, fragments_map, opts) do
+    bp_root
+    |> Utils.root_fields(opts)
+    |> Enum.filter(&get_metric_field?/1)
+    |> Enum.group_by(fn %{name: name, alias: alias} -> alias || name end)
+    |> Enum.reduce(%{}, fn {_response_key, fields}, acc ->
+      # Absinthe merges sibling fields with the same response key into the last one
+      # (keeping its arguments while flattening every sibling's selections into it).
+      # Attribute every metric subfield in the group to all metrics in the group so
+      # complexity analysis uses the highest weight among them.
+      metrics = Enum.map(fields, & &1.argument_data.metric) |> Enum.uniq()
 
-          _ ->
-            []
-        end
-
-      _ ->
-        []
+      Enum.reduce(fields, acc, fn %{selections: selections}, acc ->
+        put_metric_subfields(acc, selections, fragments_map, metrics, opts)
+      end)
     end)
   end
 
-  defp get_metric_selections_to_metrics(selections, metric) do
-    selections =
-      Enum.map(selections, fn
-        %{name: name} -> name |> Sanbase.Utils.Inflect.underscore()
-        _ -> nil
-      end)
-      |> Enum.reject(&is_nil/1)
+  defp get_metric_field?(%{name: name, argument_data: %{metric: _}, selections: selections})
+       when is_list(selections) do
+    Sanbase.Utils.Inflect.underscore(name) == "get_metric"
+  end
 
-    # The metric name goes in 0, 1 or 2 times: `timeseries_data` and
-    # `aggregated_timeseries_data` each run the complexity code once and each remove the
-    # name. `timeseries_data_complexity` does not take that path, and `histogram_data` has
-    # no complexity checks yet.
-    temp =
-      selections --
-        [
-          "timeseries_data",
-          "timeseries_data_json",
-          "timeseries_data_per_slug",
-          "timeseries_data_per_slug_json",
-          "aggregated_timeseries_data"
-        ]
+  defp get_metric_field?(_), do: false
 
-    common_parts = selections -- temp
+  defp put_metric_subfields(acc, selections, fragments_map, metrics, opts) do
+    selections
+    |> Utils.expand_selections(fragments_map, opts)
+    |> Enum.reduce(acc, fn
+      %{name: name, source_location: source_location}, acc when not is_nil(source_location) ->
+        if Sanbase.Utils.Inflect.underscore(name) in @metric_complexity_fields do
+          Map.update(acc, source_location, metrics, fn existing ->
+            Enum.uniq(metrics ++ existing)
+          end)
+        else
+          acc
+        end
 
-    Enum.map(common_parts, fn _ -> metric end)
+      _, acc ->
+        acc
+    end)
   end
 end

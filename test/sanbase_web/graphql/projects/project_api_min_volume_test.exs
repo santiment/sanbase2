@@ -153,6 +153,112 @@ defmodule SanbaseWeb.Graphql.ProjectApiMinVolumeTest do
     end
   end
 
+  describe "projects_count query" do
+    test "no min_volume specified counts all projects", context do
+      result = projects_count(context.conn, "")
+
+      assert result == %{
+               "projectsCount" => context.projects_count,
+               "erc20ProjectsCount" => context.erc20_projects_count,
+               "currencyProjectsCount" => context.currency_projects_count
+             }
+    end
+
+    test "min_volume specified counts only projects above that volume", context do
+      result = projects_count(context.conn, "(minVolume: 0)")
+
+      assert result == %{
+               "projectsCount" => context.projects_with_volume_count,
+               "erc20ProjectsCount" => context.erc20_projects_with_volume_count,
+               "currencyProjectsCount" => context.currency_projects_with_volume_count
+             }
+
+      result = projects_count(context.conn, "(minVolume: 2000)")
+
+      assert result == %{
+               "projectsCount" => 3,
+               "erc20ProjectsCount" => 1,
+               "currencyProjectsCount" => 2
+             }
+    end
+
+    test "a project with more than one contract address is counted once", context do
+      two_addresses = fn infrastructure_id ->
+        insert(:random_project, %{
+          infrastructure_id: infrastructure_id,
+          contract_addresses: [build(:contract_address), build(:contract_address)]
+        })
+        |> update_latest_coinmarketcap_data(%{volume_usd: 9000, rank: 1})
+      end
+
+      two_addresses.(context.project1.infrastructure_id)
+      two_addresses.(context.project3.infrastructure_id)
+
+      assert projects_count(context.conn, "") == %{
+               "projectsCount" => context.projects_count + 2,
+               "erc20ProjectsCount" => context.erc20_projects_count + 1,
+               "currencyProjectsCount" => context.currency_projects_count + 1
+             }
+
+      assert projects_count(context.conn, "(minVolume: 9000)") == %{
+               "projectsCount" => 2,
+               "erc20ProjectsCount" => 1,
+               "currencyProjectsCount" => 1
+             }
+
+      # The lists return the projects once too
+      for query <- ["allProjects", "allErc20Projects", "allCurrencyProjects"] do
+        result =
+          context.conn
+          |> post("/graphql", query_skeleton("{ #{query}(minVolume: 9000){ slug } }", query))
+          |> json_response(200)
+
+        slugs = Enum.map(result["data"][query], & &1["slug"])
+        assert slugs == Enum.uniq(slugs), "#{query} returns a project more than once"
+      end
+    end
+
+    test "selector pagination is ignored when counting projects", context do
+      result =
+        projects_count(context.conn, "(selector: { pagination: { page: 2, pageSize: 1 } })")
+
+      assert result == %{
+               "projectsCount" => context.projects_count,
+               "erc20ProjectsCount" => context.erc20_projects_count,
+               "currencyProjectsCount" => context.currency_projects_count
+             }
+
+      result =
+        projects_count(
+          context.conn,
+          "(minVolume: 2000, selector: { pagination: { page: 3, pageSize: 2 } })"
+        )
+
+      assert result == %{
+               "projectsCount" => 3,
+               "erc20ProjectsCount" => 1,
+               "currencyProjectsCount" => 2
+             }
+    end
+
+    defp projects_count(conn, args) do
+      query = """
+      {
+        projectsCount#{args}{
+          projectsCount
+          erc20ProjectsCount
+          currencyProjectsCount
+        }
+      }
+      """
+
+      conn
+      |> post("/graphql", query_skeleton(query, "projectsCount"))
+      |> json_response(200)
+      |> get_in(["data", "projectsCount"])
+    end
+  end
+
   describe "all_erc20_projects query" do
     test "no min_volume specified fetches all projects", context do
       query = """

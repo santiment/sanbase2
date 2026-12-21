@@ -78,6 +78,67 @@ defmodule SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepthTest do
     assert Enum.any?(errors, &String.contains?(&1["message"], "maximum nesting depth of 15"))
   end
 
+  describe "fragments spread more than once" do
+    alias Absinthe.Blueprint
+    alias Absinthe.Blueprint.Document.Field
+    alias Absinthe.Blueprint.Document.Fragment
+    alias Absinthe.Blueprint.Document.Operation
+    alias SanbaseWeb.Graphql.Phase.Document.Validation.MaxDepth
+
+    # A chain of `depth` nested fields
+    defp nested_fields(1), do: [%Field{name: "name"}]
+    defp nested_fields(depth), do: [%Field{name: "ofType", selections: nested_fields(depth - 1)}]
+
+    defp blueprint(selections, fragments) do
+      %Blueprint{
+        fragments: fragments,
+        operations: [%Operation{name: nil, type: :query, selections: selections}]
+      }
+    end
+
+    defp depth_error?(blueprint) do
+      {:ok, blueprint} = MaxDepth.run(blueprint, [])
+
+      Enum.any?(blueprint.errors, &(&1.phase == MaxDepth))
+    end
+
+    test "the walker does not repeat the work for every spread" do
+      # Walking every spread separately doubles the work at each of the 60 levels
+      fragments =
+        for i <- 1..60 do
+          %Fragment.Named{
+            name: "f#{i}",
+            type_condition: nil,
+            selections: [%Fragment.Spread{name: "f#{i + 1}"}, %Fragment.Spread{name: "f#{i + 1}"}]
+          }
+        end
+
+      last = %Fragment.Named{name: "f61", type_condition: nil, selections: nested_fields(3)}
+
+      refute depth_error?(blueprint([%Fragment.Spread{name: "f1"}], [last | fragments]))
+    end
+
+    test "the depth of a fragment is added to the depth of every place it is spread at" do
+      fragment = %Fragment.Named{
+        name: "f",
+        type_condition: nil,
+        selections: nested_fields(@max_depth - 1)
+      }
+
+      at_top_level = %Fragment.Spread{name: "f"}
+
+      two_levels_down = %Field{
+        name: "a",
+        selections: [%Field{name: "b", selections: [at_top_level]}]
+      }
+
+      refute depth_error?(blueprint([at_top_level], [fragment]))
+      assert depth_error?(blueprint([two_levels_down], [fragment]))
+      assert depth_error?(blueprint([at_top_level, two_levels_down], [fragment]))
+      assert depth_error?(blueprint([two_levels_down, at_top_level], [fragment]))
+    end
+  end
+
   test "cyclic fragment graph terminates without stack overflow", %{conn: conn} do
     # F1 -> F2 -> F1 with finite inline nesting in each. The walker must mark
     # visited fragments; otherwise this recurses until the process dies.

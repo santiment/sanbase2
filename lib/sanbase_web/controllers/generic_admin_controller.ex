@@ -189,6 +189,7 @@ defmodule SanbaseWeb.GenericAdminController do
       {"Bundle Subscriptions", ~p"/admin/bundle_subscriptions"},
       {"Subscription Grants", ~p"/admin/subscription_grants"},
       {"Monitored Users", ~p"/admin/monitored_users"},
+      {"Hyperliquid API Access", ~p"/admin/hyperliquid_api_access"},
       {"User Deletions", ~p"/admin/user_deletions"},
       {"Broadcast Notifications Overview", ~p"/admin/notifications/broadcast/overview"}
     ]

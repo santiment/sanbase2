@@ -2,6 +2,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
   use Absinthe.Schema.Notation
 
   alias SanbaseWeb.Graphql.Complexity
+  alias SanbaseWeb.Graphql.Middlewares.HyperliquidApiAccess
   alias SanbaseWeb.Graphql.Middlewares.UserAuth
   alias SanbaseWeb.Graphql.Resolvers.HyperliquidLiquidationsResolver
 
@@ -32,7 +33,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:datetime, non_null(:datetime))
 
-      middleware(UserAuth)
+      middleware(HyperliquidApiAccess)
       resolve(&HyperliquidLiquidationsResolver.liquidation_heatmap/3)
     end
 
@@ -46,7 +47,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:coin, non_null(:string))
       arg(:datetime, non_null(:datetime))
 
-      middleware(UserAuth)
+      middleware(HyperliquidApiAccess)
       resolve(&HyperliquidLiquidationsResolver.liquidation_heatmap/3)
     end
 
@@ -64,7 +65,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:interval, non_null(:interval), default_value: "5m")
 
       complexity(&Complexity.from_to_interval/3)
-      middleware(UserAuth)
+      middleware(HyperliquidApiAccess)
       resolve(&HyperliquidLiquidationsResolver.liquidations_timeseries/3)
     end
 
@@ -84,7 +85,7 @@ defmodule SanbaseWeb.Graphql.Schema.HyperliquidQueries do
       arg(:cursor, :string)
 
       complexity(&HyperliquidLiquidationsResolver.liquidations_complexity/3)
-      middleware(UserAuth)
+      middleware(HyperliquidApiAccess)
       resolve(&HyperliquidLiquidationsResolver.liquidations/3)
     end
   end

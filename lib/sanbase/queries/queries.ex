@@ -15,6 +15,7 @@ defmodule Sanbase.Queries do
   alias Sanbase.Dashboards.DashboardQueryMapping
   alias Sanbase.Accounts.User
   alias Sanbase.Clickhouse.Query.Environment
+  alias SanbaseWeb.Graphql.CachexProvider
 
   import Sanbase.Utils.ErrorHandling, only: [changeset_errors_string: 1]
 
@@ -103,6 +104,108 @@ defmodule Sanbase.Queries do
       maybe_store_execution_data_async(result, user.id, opts)
 
       {:ok, result}
+    end
+  end
+
+  # The query results cache, a Cachex cache (see SanbaseWeb.Graphql.CachexProvider)
+  # that holds at most @max_cache_entries entries: when it is full the oldest ones
+  # are evicted. Results whose rows are over @max_cached_rows_bytes are not cached.
+  # Entries are stored compressed; the provider's own size limit is set above any
+  # result this module caches, so it never drops one silently.
+  @result_cache :queries_result_cache
+  @max_cache_entries 200
+  @max_cached_rows_bytes 1024 * 1024
+  @max_compressed_entry_bytes 2 * @max_cached_rows_bytes
+  # Upper bounds for the client-provided caching params.
+  @max_cache_base_ttl 900
+  @max_cache_ttl_offset 300
+  @default_cache_base_ttl 60
+  @default_cache_ttl_offset 30
+  # How long a failed run is shared with identical requests.
+  @failed_run_ttl 5
+
+  @doc "The name of the cache that holds the results of run_query_maybe_cached/5."
+  def result_cache_name(), do: @result_cache
+
+  @doc "The child spec of the cache that holds the results of run_query_maybe_cached/5."
+  def result_cache_child_spec() do
+    CachexProvider.child_spec(
+      id: @result_cache,
+      name: @result_cache,
+      max_entries: @max_cache_entries,
+      max_compressed_bytes: @max_compressed_entry_bytes,
+      default_ttl_seconds: @max_cache_base_ttl + @max_cache_ttl_offset
+    )
+  end
+
+  @doc ~s"""
+  Run the query like run_query/4, serving the result from an in-memory cache
+  when `caching_params` (`%{base_ttl: seconds, max_ttl_offset: seconds}`) are given.
+  With `nil` caching params the query is always executed.
+
+  The cache is shared between users. The key is built from the Clickhouse repo
+  (which is chosen by the user's plan), the SQL text, the parameters and the
+  caching params, so users whose plans give the same database access share entries.
+  Identical requests that arrive together wait for one run.
+
+  Queries with `{% ... %}` code templates are never cached: they can read per-user
+  environment bindings like `@me`, `@owner` and `@executor`, so the same SQL text
+  can return different data for different users.
+
+  The cache holds at most #{@max_cache_entries} entries and evicts the oldest ones
+  when it is full. Results whose rows are over #{@max_cached_rows_bytes} bytes are
+  returned but not cached. A failed run is returned to the identical requests made
+  in the next #{@failed_run_ttl} seconds.
+
+  A cache hit does not execute the query, so it stores no execution data and costs
+  no credits. The returned `clickhouse_query_id` is the one of the run that filled
+  the cache, which may belong to another user.
+  """
+  @spec run_query_maybe_cached(Query.t(), User.t(), QueryMetadata.t(), map() | nil, Keyword.t()) ::
+          {:ok, Queries.Executor.Result.t()} | {:error, String.t()}
+  def run_query_maybe_cached(query, user, query_metadata, caching_params, opts \\ [])
+
+  def run_query_maybe_cached(%Query{} = query, user, query_metadata, nil, opts) do
+    run_query(query, user, query_metadata, opts)
+  end
+
+  def run_query_maybe_cached(%Query{} = query, user, query_metadata, %{} = caching_params, opts) do
+    if cacheable_query?(query) do
+      {key, ttl} = cache_key = run_query_cache_key(query, caching_params, opts)
+      # A run whose result is not cached (failed or too large) leaves a small marker
+      # under this key. Without it the requests waiting on the key's lock would each
+      # run the query in turn while holding the lock.
+      marker_key = {:run_query_marker, key}
+      run = fn -> run_query(query, user, query_metadata, opts) end
+
+      result =
+        case CachexProvider.get(@result_cache, marker_key) do
+          nil ->
+            CachexProvider.get_or_store(
+              @result_cache,
+              cache_key,
+              fn ->
+                case CachexProvider.get(@result_cache, marker_key) do
+                  nil -> run.() |> mark_uncached_run(marker_key, ttl)
+                  marker -> {:error, {:run_query_marker, marker}}
+                end
+              end,
+              fn _cache, _key, _middleware -> raise "run_query does not return middleware" end
+            )
+            |> case do
+              {:error, {:run_query_marker, marker}} -> run_for_marker(marker, run)
+              {:error, {:run_query_uncached, result}} -> result
+              result -> result
+            end
+
+          marker ->
+            run_for_marker(marker, run)
+        end
+
+      # Another saved query with the same SQL and parameters may have filled the entry.
+      put_requested_query_id(result, query)
+    else
+      run_query(query, user, query_metadata, opts)
     end
   end
 
@@ -378,6 +481,57 @@ defmodule Sanbase.Queries do
   end
 
   # Private functions
+
+  defp cacheable_query?(%Query{sql_query_text: sql}), do: not String.contains?(sql, "{%")
+
+  defp run_query_cache_key(%Query{} = query, caching_params, opts) do
+    base_ttl =
+      clamp(caching_params[:base_ttl], @default_cache_base_ttl, @max_cache_base_ttl)
+
+    ttl_offset =
+      clamp(caching_params[:max_ttl_offset], @default_cache_ttl_offset, @max_cache_ttl_offset)
+
+    # The same default as Sanbase.Queries.Executor uses when no repo is put.
+    dynamic_repo = Process.get(:queries_dynamic_repo, Sanbase.ClickhouseRepo.ReadOnly)
+
+    key =
+      {__MODULE__, :run_query, dynamic_repo, query.sql_query_text, query.sql_query_parameters,
+       Keyword.get(opts, :clickhouse_settings, []), base_ttl, ttl_offset}
+      |> Sanbase.Cache.hash()
+
+    # Spread the expiry of entries with the same caching params.
+    {key, base_ttl + :erlang.phash2(key, ttl_offset)}
+  end
+
+  defp clamp(value, _default, max) when is_integer(value), do: value |> max(1) |> min(max)
+  defp clamp(_value, default, _max), do: default
+
+  # Decide if the result of a run is cached. When it is not, leave a marker that
+  # tells the waiting and the next identical requests what to do instead.
+  # CachexProvider caches only `{:ok, _}` values, so a result that must not be
+  # cached is returned wrapped in an error tuple and unwrapped by the caller.
+  # (`{:nocache, _}` would also set the :do_not_cache_query process flag.)
+  defp mark_uncached_run({:error, error} = result, marker_key, _ttl) do
+    CachexProvider.store(@result_cache, {marker_key, @failed_run_ttl}, {:failed, error})
+    result
+  end
+
+  defp mark_uncached_run({:ok, %Queries.Executor.Result{rows: rows}} = result, marker_key, ttl) do
+    if :erlang.external_size(rows) > @max_cached_rows_bytes do
+      CachexProvider.store(@result_cache, {marker_key, ttl}, :run_without_lock)
+      {:error, {:run_query_uncached, result}}
+    else
+      result
+    end
+  end
+
+  defp run_for_marker({:failed, error}, _run), do: {:error, error}
+  defp run_for_marker(:run_without_lock, run), do: run.()
+
+  defp put_requested_query_id({:ok, %Queries.Executor.Result{} = result}, %Query{id: id}),
+    do: {:ok, %{result | query_id: id}}
+
+  defp put_requested_query_id(result, _query), do: result
 
   defp get_store_execution_opts(opts) do
     # In test env allow the configuration to be provided as application env

@@ -71,10 +71,13 @@ defmodule Sanbase.MCP.Dev.DescribeTablesTool do
     end
   end
 
+  # Table metadata changes rarely and agents describe the same tables in most sessions.
+  @caching_params %{base_ttl: 600, max_ttl_offset: 60}
+
   defp describe(tables, frame) do
     user = frame.assigns.current_user
     params = %{"tables" => tables}
-    opts = [store_execution_details: false]
+    opts = [store_execution_details: false, caching_params: @caching_params]
 
     with {:ok, tables_result} <- SQL.run(@tables_sql, params, user, opts),
          {:ok, columns_result} <- SQL.run(@columns_sql, params, user, opts) do

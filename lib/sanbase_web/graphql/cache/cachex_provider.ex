@@ -39,6 +39,7 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
 
   # Values whose compressed size exceeds this are not cached. A handful of huge
   # results can dominate the memory bound that max_entries alone cannot express.
+  # A cache can set its own value with the :max_compressed_bytes option.
   @max_compressed_bytes 500_000
 
   # The byte-size bound of the whole cache, enforced periodically by
@@ -76,6 +77,11 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
       Keyword.get(opts, :expiration_interval_seconds, @default_expiration_interval_seconds)
 
     CachexBoundEnforcer.register(name, max_entries, reclaim)
+
+    :persistent_term.put(
+      {__MODULE__, :max_compressed_bytes, name},
+      Keyword.get(opts, :max_compressed_bytes, @max_compressed_bytes)
+    )
 
     [
       name: name,
@@ -289,7 +295,10 @@ defmodule SanbaseWeb.Graphql.CachexProvider do
   defp put_compressed(cache, true_key, value, put_opts) do
     compressed = compress_value(value)
 
-    if byte_size(compressed) < @max_compressed_bytes and
+    max_compressed_bytes =
+      :persistent_term.get({__MODULE__, :max_compressed_bytes, cache}, @max_compressed_bytes)
+
+    if byte_size(compressed) < max_compressed_bytes and
          CachexBoundEnforcer.enforce(cache) != :over_hard_limit do
       Cachex.put(cache, true_key, compressed, put_opts)
       # Both enforce calls are needed: the one above sheds writes when far

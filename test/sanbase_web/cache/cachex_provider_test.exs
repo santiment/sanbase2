@@ -601,5 +601,26 @@ defmodule SanbaseWeb.Graphql.CachexProviderTest do
       assert value == CacheProvider.get_or_store(cache, "huge_gos_key", compute, & &1)
       assert 2 == :counters.get(counter, 1)
     end
+
+    test "a cache can set its own cap" do
+      n = System.unique_integer([:positive])
+      big_cache = :"graphql_cache_test_big_#{n}"
+      small_cache = :"graphql_cache_test_small_#{n}"
+
+      start_supervised!(
+        {CacheProvider, name: big_cache, id: :"big_id_#{n}", max_compressed_bytes: 2_000_000}
+      )
+
+      start_supervised!(
+        {CacheProvider, name: small_cache, id: :"small_id_#{n}", max_compressed_bytes: 100}
+      )
+
+      value = oversized_value()
+      CacheProvider.store(big_cache, "key", value)
+      assert value == CacheProvider.get(big_cache, "key")
+
+      CacheProvider.store(small_cache, "key", {:ok, :crypto.strong_rand_bytes(200)})
+      assert nil == CacheProvider.get(small_cache, "key")
+    end
   end
 end

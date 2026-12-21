@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict FUNNB3yDl3QCB14kpJDt6s4oR0fJhzOheCO2RQvQGKJLluRA8PDsMzFKwmJP5bY
+\restrict axp3sGnBHvKGoMPHwow8iZIvbYAXJli6oehvjm7ZzuLaJneYuE4uN9SB5dcON78
 
 -- Dumped from database version 17.10 (Homebrew)
 -- Dumped by pg_dump version 17.10 (Homebrew)
@@ -2003,6 +2003,39 @@ CREATE TABLE public.guardian_tokens (
 
 
 --
+-- Name: hyperliquid_api_allowed_users; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.hyperliquid_api_allowed_users (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    granted_by_id bigint,
+    note text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: hyperliquid_api_allowed_users_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.hyperliquid_api_allowed_users_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: hyperliquid_api_allowed_users_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.hyperliquid_api_allowed_users_id_seq OWNED BY public.hyperliquid_api_allowed_users.id;
+
+
+--
 -- Name: ico_currencies; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3040,7 +3073,7 @@ CREATE TABLE public.metric_version_aliases (
     exposed_in character varying(255) DEFAULT 'all'::character varying NOT NULL,
     team_only boolean DEFAULT false NOT NULL,
     status character varying(255) DEFAULT 'released'::character varying NOT NULL,
-    CONSTRAINT metric_version_aliases_status_check CHECK (((status)::text = ANY ((ARRAY['alpha'::character varying, 'beta'::character varying, 'released'::character varying])::text[])))
+    CONSTRAINT metric_version_aliases_status_check CHECK (((status)::text = ANY (ARRAY[('alpha'::character varying)::text, ('beta'::character varying)::text, ('released'::character varying)::text])))
 );
 
 
@@ -6566,6 +6599,13 @@ ALTER TABLE ONLY public.github_organizations ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: hyperliquid_api_allowed_users id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hyperliquid_api_allowed_users ALTER COLUMN id SET DEFAULT nextval('public.hyperliquid_api_allowed_users_id_seq'::regclass);
+
+
+--
 -- Name: ico_currencies id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -7758,6 +7798,14 @@ ALTER TABLE ONLY public.github_organizations
 
 ALTER TABLE ONLY public.guardian_tokens
     ADD CONSTRAINT guardian_tokens_pkey PRIMARY KEY (jti);
+
+
+--
+-- Name: hyperliquid_api_allowed_users hyperliquid_api_allowed_users_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hyperliquid_api_allowed_users
+    ADD CONSTRAINT hyperliquid_api_allowed_users_pkey PRIMARY KEY (id);
 
 
 --
@@ -9376,6 +9424,13 @@ CREATE UNIQUE INDEX featured_items_user_trigger_id_index ON public.featured_item
 --
 
 CREATE UNIQUE INDEX github_organizations_project_id_organization_index ON public.github_organizations USING btree (project_id, organization);
+
+
+--
+-- Name: hyperliquid_api_allowed_users_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX hyperliquid_api_allowed_users_user_id_index ON public.hyperliquid_api_allowed_users USING btree (user_id);
 
 
 --
@@ -11215,6 +11270,22 @@ ALTER TABLE ONLY public.github_organizations
 
 
 --
+-- Name: hyperliquid_api_allowed_users hyperliquid_api_allowed_users_granted_by_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hyperliquid_api_allowed_users
+    ADD CONSTRAINT hyperliquid_api_allowed_users_granted_by_id_fkey FOREIGN KEY (granted_by_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: hyperliquid_api_allowed_users hyperliquid_api_allowed_users_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.hyperliquid_api_allowed_users
+    ADD CONSTRAINT hyperliquid_api_allowed_users_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: ico_currencies ico_currencies_currency_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12298,7 +12369,7 @@ ALTER TABLE ONLY public.webinar_registrations
 -- PostgreSQL database dump complete
 --
 
-\unrestrict FUNNB3yDl3QCB14kpJDt6s4oR0fJhzOheCO2RQvQGKJLluRA8PDsMzFKwmJP5bY
+\unrestrict axp3sGnBHvKGoMPHwow8iZIvbYAXJli6oehvjm7ZzuLaJneYuE4uN9SB5dcON78
 
 INSERT INTO public."schema_migrations" (version) VALUES (20171008200815);
 INSERT INTO public."schema_migrations" (version) VALUES (20171008203355);
@@ -12944,3 +13015,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261217101302);
 INSERT INTO public."schema_migrations" (version) VALUES (20261217115305);
 INSERT INTO public."schema_migrations" (version) VALUES (20261218125156);
 INSERT INTO public."schema_migrations" (version) VALUES (20261218165836);
+INSERT INTO public."schema_migrations" (version) VALUES (20261221085717);

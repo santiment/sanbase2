@@ -6,6 +6,7 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
 
   alias Sanbase.Accounts.Apikey
   alias Sanbase.ClickhouseFake
+  alias Sanbase.Hyperliquid.ApiAccess
 
   @from "2026-12-13T00:00:00Z"
   @to "2026-12-14T00:00:00Z"
@@ -14,6 +15,7 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
   setup do
     user = insert(:user)
     {:ok, apikey} = Apikey.generate_apikey(user)
+    {:ok, _} = ApiAccess.grant(user.id, insert(:user))
 
     %{
       conn: setup_apikey_auth(build_conn(), apikey),
@@ -23,35 +25,49 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
   end
 
   describe "access" do
-    test "only logged in users are allowed, with an API key or JWT", %{
-      conn: conn,
-      user: user,
-      coin: coin
-    } do
-      heatmap_args = ~s|coin: "#{coin}", datetime: "#{@to}"|
+    test "only allowed users get the data, with an API key or JWT", context do
+      %{conn: conn, user: user, coin: coin} = context
 
-      queries = [
-        "{ getHyperliquidLiquidationHeatmap(#{heatmap_args}) { priceFrom } }",
-        "{ getHyperliquidLiquidationHeatmapWithPositions(#{heatmap_args}) { priceFrom } }",
-        timeseries_query(coin),
-        liquidations_query(coin)
-      ]
+      not_allowed_user = insert(:user)
+      {:ok, not_allowed_apikey} = Apikey.generate_apikey(not_allowed_user)
 
       with_rows([], fn ->
-        for query <- queries do
+        for query <- all_queries(coin) do
           for allowed_conn <- [conn, setup_jwt_auth(build_conn(), user)] do
             refute Map.has_key?(execute(allowed_conn, query), "errors")
           end
 
-          # The result is already cached, but still not given to anonymous users
+          # The result is already cached, but still not given to the others
+          for not_allowed_conn <- [
+                setup_apikey_auth(build_conn(), not_allowed_apikey),
+                setup_jwt_auth(build_conn(), not_allowed_user)
+              ] do
+            assert error(not_allowed_conn, query) =~ "granted per user"
+          end
+
           assert error(build_conn(), query) =~ "unauthorized"
         end
+
+        # Only the first allowed request reached ClickHouse, the rest were cached or refused.
+        # The two heatmap queries share one cached result.
+        assert length(ClickhouseFake.calls()) == 3
+      end)
+    end
+
+    test "a grant and a revoke apply to the next request", %{conn: conn, user: user, coin: coin} do
+      with_rows([], fn ->
+        :ok = ApiAccess.revoke(user.id)
+        assert error(conn, liquidations_query(coin)) =~ "granted per user"
+
+        {:ok, _} = ApiAccess.grant(user.id, user)
+        refute Map.has_key?(execute(conn, liquidations_query(coin)), "errors")
       end)
     end
 
     test "the user must have accepted the privacy policy", %{coin: coin} do
       user = insert(:user, privacy_policy_accepted: false)
       {:ok, apikey} = Apikey.generate_apikey(user)
+      {:ok, _} = ApiAccess.grant(user.id, user)
       conn = setup_apikey_auth(build_conn(), apikey)
 
       with_rows([], fn ->
@@ -415,6 +431,17 @@ defmodule SanbaseWeb.Graphql.HyperliquidLiquidationsApiTest do
 
   defp with_rows(rows, fun) do
     ClickhouseFake.with_stub(fn _sql, _args, _opts -> {:ok, %{rows: rows}} end, fun)
+  end
+
+  defp all_queries(coin) do
+    heatmap_args = ~s|coin: "#{coin}", datetime: "#{@to}"|
+
+    [
+      "{ getHyperliquidLiquidationHeatmap(#{heatmap_args}) { priceFrom } }",
+      "{ getHyperliquidLiquidationHeatmapWithPositions(#{heatmap_args}) { priceFrom } }",
+      timeseries_query(coin),
+      liquidations_query(coin)
+    ]
   end
 
   defp build_query(:timeseries_query, coin, opts), do: timeseries_query(coin, opts)

@@ -447,6 +447,7 @@ defmodule SanbaseWeb.Router do
       live("/user_overview", Admin.UserOverviewLive)
       live("/user_metrics_usage", Admin.UserMetricsUsageLive)
       live("/user_rankings", Admin.UserRankingsLive)
+      live("/hyperliquid_api_access", Admin.HyperliquidApiAccessLive)
     end
 
     live_session :admin_panel_roles, on_mount: @admin_panel_owner_on_mount do

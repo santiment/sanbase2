@@ -32,7 +32,8 @@ defmodule SanbaseWeb.Graphql.CachexKeyLock do
   would leak it. Every lock therefore gets a tiny guard process that monitors
   the owner and releases the lock on `:DOWN` with an owner-matched
   `:ets.delete_object/2` — precise even if the key has since been re-locked
-  by someone else.
+  by someone else. The guard is started before the lock attempt, so there is
+  no moment at which the lock is held without a guard watching its owner.
   """
 
   import Cachex.Spec
@@ -55,21 +56,37 @@ defmodule SanbaseWeb.Graphql.CachexKeyLock do
   @spec try_with_lock(atom(), term(), (-> result)) :: {:executed, result} | :locked
         when result: term()
   def try_with_lock(cache, key, fun) when is_function(fun, 0) do
-    {:ok, cache_record} = Cachex.inspect(cache, :cache)
+    {:ok, cache(name: cache_name) = cache_record} = Cachex.inspect(cache, :cache)
 
-    case Locksmith.lock(cache_record, [key]) do
-      false ->
-        :locked
+    # Waiters retry a held lock again and again: a plain lookup first, so
+    # only an attempt that can succeed pays for a guard process.
+    case :ets.member(@locksmith_table, {cache_name, key}) do
+      true -> :locked
+      false -> lock_and_run(cache_record, key, fun)
+    end
+  end
 
-      true ->
-        guard = start_release_guard(cache_record, key, self())
+  defp lock_and_run(cache_record, key, fun) do
+    # The guard starts BEFORE the lock is taken: started after, a brutal kill
+    # between the two would leak the lock with nobody to release it. Its
+    # cleanup is owner-matched, so it is a no-op when the lock is never taken.
+    guard = start_release_guard(cache_record, key, self())
 
-        try do
-          {:executed, fun.()}
-        after
-          Locksmith.unlock(cache_record, [key])
-          send(guard, :done)
-        end
+    try do
+      case Locksmith.lock(cache_record, [key]) do
+        false ->
+          :locked
+
+        true ->
+          try do
+            {:executed, fun.()}
+          after
+            Locksmith.unlock(cache_record, [key])
+          end
+      end
+    after
+      # Also when taking the lock raised, so the guard never outlives its use
+      send(guard, :done)
     end
   end
 

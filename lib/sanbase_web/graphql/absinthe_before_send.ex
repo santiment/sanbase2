@@ -62,7 +62,9 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
 
     _ ->
       defp enabled?(), do: true
-      defp maybe_async(fun), do: Task.Supervisor.async_nolink(Sanbase.TaskSupervisor, fun)
+      # Nothing awaits these tasks. `async_nolink` would send its reply and
+      # monitor messages to the request process.
+      defp maybe_async(fun), do: Task.Supervisor.start_child(Sanbase.TaskSupervisor, fun)
   end
 
   def before_send(conn, %Absinthe.Blueprint{} = blueprint) do
@@ -74,8 +76,18 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
     if success_queries != [] and enabled?() do
       query_metadata = query_metadata(conn, blueprint, success_queries, error_queries)
 
-      maybe_async(fn -> export_api_call_data(query_metadata) end)
-      maybe_async(fn -> maybe_update_api_call_limit_usage(query_metadata) end)
+      # Measuring the result (term_to_binary + zstd) costs 10-20ms on large responses and
+      # only the two tasks below read it, so it runs off the request path. Bound outside
+      # the closure so only the result is copied into the task, not the whole blueprint.
+      result = blueprint.result
+
+      maybe_async(fn ->
+        query_metadata = Map.put(query_metadata, :result_sizes, result_sizes(result))
+
+        # Still two tasks, so a failure in one does not skip the other.
+        maybe_async(fn -> export_api_call_data(query_metadata) end)
+        maybe_async(fn -> maybe_update_api_call_limit_usage(query_metadata) end)
+      end)
 
       do_not_cache? = Process.get(:do_not_cache_query) == true
 
@@ -100,8 +112,6 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
     duration_ms = div(now_mono - blueprint.telemetry.start_time_mono, 1_000_000)
     duration_ms = Enum.max([duration_ms, 0])
     user_agent = Plug.Conn.get_req_header(conn, "user-agent") |> List.first()
-
-    result_sizes = result_sizes(blueprint)
 
     caller_data =
       extract_caller_data(blueprint.execution.context)
@@ -133,7 +143,6 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
       success_queries: success_queries,
       success_queries_count: length(success_queries),
       error_queries: error_queries,
-      result_sizes: result_sizes,
       caller_data: caller_data,
       remote_ip: remote_ip(blueprint),
       partial_context: partial_context,
@@ -141,10 +150,12 @@ defmodule SanbaseWeb.Graphql.AbsintheBeforeSend do
     }
   end
 
-  defp result_sizes(%{result: result = _blueprint}) do
+  # Added to the query metadata inside the async task, see before_send/2.
+  defp result_sizes(result) do
     byte_result = :erlang.term_to_binary(result)
     byte_size = byte_result |> byte_size()
-    compressed_byte_size = byte_result |> :zlib.gzip() |> byte_size()
+    # zstd, as for the cached values. :zstd returns iodata.
+    compressed_byte_size = byte_result |> :zstd.compress() |> IO.iodata_length()
 
     %{
       byte_size: byte_size,

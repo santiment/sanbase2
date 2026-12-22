@@ -130,7 +130,7 @@ defmodule Sanbase.MCP2.Catalog.AssetIndex do
     |> Enum.map(fn project ->
       %{
         slug: project.slug,
-        name: project.name || project.slug,
+        name: String.trim(project.name || project.slug),
         ticker: project.ticker,
         type: :crypto,
         subtype: nil,

@@ -30,6 +30,7 @@ defmodule Sanbase.MCP2.Server do
   component(Sanbase.MCP2.Tools.SearchAssets)
   component(Sanbase.MCP2.Tools.GetAssetProfile)
   component(Sanbase.MCP2.Tools.FetchMetrics)
+  component(Sanbase.MCP2.Tools.ScreenAssets)
 
   @impl true
   def init(_client_info, %Frame{} = frame), do: {:ok, assign_current_user(frame)}
@@ -63,7 +64,10 @@ defmodule Sanbase.MCP2.Server do
 
     with %{} <- tool,
          :ok <- check_argument_names(tool, arguments) do
+      arguments = integers_to_floats(tool.input_schema, arguments)
+
       request
+      |> put_in(["params", "arguments"], arguments)
       |> Handlers.handle(__MODULE__, frame)
       |> invalid_params_to_tool_error(tool, arguments)
     else
@@ -71,6 +75,18 @@ defmodule Sanbase.MCP2.Server do
       {:error, %Error{} = error} -> tool_error(error, frame)
     end
   end
+
+  # In JSON 10 is a number like 10.5, but the validation takes only floats as numbers
+  defp integers_to_floats(%{"type" => "number"}, value) when is_integer(value), do: value / 1
+
+  defp integers_to_floats(%{"properties" => properties}, %{} = value) do
+    Map.new(value, fn {name, nested} -> {name, integers_to_floats(properties[name], nested)} end)
+  end
+
+  defp integers_to_floats(%{"items" => %{} = schema}, values) when is_list(values),
+    do: Enum.map(values, &integers_to_floats(schema, &1))
+
+  defp integers_to_floats(_schema, value), do: value
 
   # An unknown argument is dropped by the schema validation, and the caller would read
   # the answer as if the argument had been applied.

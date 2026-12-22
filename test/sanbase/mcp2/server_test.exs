@@ -22,6 +22,7 @@ defmodule Sanbase.MCP2.ServerTest do
                "describe_metrics",
                "fetch_metrics",
                "get_asset_profile",
+               "screen_assets",
                "search_assets",
                "search_metrics"
              ]

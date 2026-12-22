@@ -13,11 +13,16 @@ defmodule Sanbase.MCP2.Query.LabelOverlap do
   @tables ["intraday_label_based_metrics", "daily_label_based_metrics"]
   @max_pairs 20
 
+  @doc "Whether the metric has a value for every owner and label."
+  @spec labelled?(String.t()) :: boolean()
+  def labelled?(metric) do
+    # The NFT metrics always use one owner, see `Sanbase.Clickhouse.MetricAdapter`
+    Map.get(Registry.table_map(), metric) in @tables and not String.starts_with?(metric, "nft_")
+  end
+
   @spec check?(Series.t()) :: boolean()
   def check?(%Series{} = series) do
-    # The NFT metrics always use one owner, see `Sanbase.Clickhouse.MetricAdapter`
-    Map.get(Registry.table_map(), series.metric) in @tables and
-      not String.starts_with?(series.metric, "nft_") and
+    labelled?(series.metric) and
       not (Keyword.has_key?(series.filters, :owner) and Keyword.has_key?(series.filters, :label))
   end
 

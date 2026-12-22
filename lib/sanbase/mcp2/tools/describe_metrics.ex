@@ -20,7 +20,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
   alias Sanbase.MCP2.Catalog.SelectorValues
   alias Sanbase.MCP2.Error
   alias Sanbase.MCP2.Number
-  alias Sanbase.MCP2.Query.Series
+  alias Sanbase.MCP2.Query.Names
   alias Sanbase.MCP2.Response
   alias Sanbase.Metric
 
@@ -181,7 +181,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
 
   defp render_metric(%{metric: metric, description: description} = entry, names, families) do
     {:ok, metadata} = Metric.metadata(metric)
-    default_aggregation = Series.default_aggregation(metric)
+    default_aggregation = Names.default_aggregation(metric)
 
     [
       "## #{metric} — #{entry.name}",
@@ -201,7 +201,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
           do: "difference, the values can be zero or negative",
           else: "percentage"
         ),
-      "default aggregation: #{default_aggregation} (valid: #{Enum.join(Series.valid_aggregations(metric), ", ")})",
+      "default aggregation: #{default_aggregation} (valid: #{Enum.join(Names.valid_aggregations(metric), ", ")})",
       "min_interval: #{entry.min_interval}",
       render_mutability(metadata),
       render_selectors(entry),

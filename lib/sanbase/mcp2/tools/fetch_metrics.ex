@@ -21,6 +21,7 @@ defmodule Sanbase.MCP2.Tools.FetchMetrics do
   alias Sanbase.MCP2.Query.Budget
   alias Sanbase.MCP2.Query.Engine
   alias Sanbase.MCP2.Query.Interval
+  alias Sanbase.MCP2.Query.Names
   alias Sanbase.MCP2.Query.Series
   alias Sanbase.MCP2.Query.Summary
   alias Sanbase.MCP2.Response
@@ -63,7 +64,7 @@ defmodule Sanbase.MCP2.Tools.FetchMetrics do
         field(:watchlist, :string, description: "Watchlist id or slug, one series per asset")
 
         field(:market_segments, {:list, :string},
-          description: "Assets that are in all of these segments, one series per asset"
+          description: "Assets that are in any of these segments, one series per asset"
         )
 
         field(:ecosystem, :string,
@@ -87,7 +88,7 @@ defmodule Sanbase.MCP2.Tools.FetchMetrics do
 
       field(:aggregation, :enum,
         type: :string,
-        values: Enum.map(Series.aggregations(), &to_string/1),
+        values: Enum.map(Names.aggregations(), &to_string/1),
         description: "How the values in a bucket are combined. Default: the one of the metric"
       )
 

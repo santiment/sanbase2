@@ -19,6 +19,7 @@ defmodule Sanbase.MCP2.Query.Engine do
   alias Sanbase.MCP2.Error
   alias Sanbase.MCP2.Query.Interval
   alias Sanbase.MCP2.Query.LabelOverlap
+  alias Sanbase.MCP2.Query.Names
   alias Sanbase.MCP2.Query.Series
   alias Sanbase.Metric
 
@@ -109,9 +110,9 @@ defmodule Sanbase.MCP2.Query.Engine do
          "#{interval} does not work for this series, use a fixed interval such as 1d, 7d or 30d"}
 
       module not in @aggregation_modules and
-          aggregation != Series.default_aggregation(entry.metric) ->
+          aggregation != Names.default_aggregation(entry.metric) ->
         {:invalid_argument,
-         "only the default aggregation #{Series.default_aggregation(entry.metric)} works for this series"}
+         "only the default aggregation #{Names.default_aggregation(entry.metric)} works for this series"}
 
       aggregation == :sum and entry.description.deduplicated != nil and
           seconds > Interval.seconds(min_interval) ->

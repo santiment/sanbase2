@@ -417,6 +417,24 @@ defmodule Sanbase.MCP2.FetchMetricsTest do
   end
 
   describe "selectors" do
+    test "market segments select the assets in any of them", %{auth: auth} do
+      for {slug, name} <- [{"bitcoin", "Layer 1"}, {"santiment", "Data"}] do
+        Sanbase.Repo.insert!(%Sanbase.Project.ProjectMarketSegment{
+          project_id: Sanbase.Project.by_slug(slug).id,
+          market_segment_id: insert(:market_segment, name: name).id
+        })
+      end
+
+      expire_caches()
+      Mimic.stub(Metric, :timeseries_data_per_slug, fn _, _, _, _, _, _ -> {:ok, []} end)
+
+      assert {:ok, text} =
+               fetch(auth, series("price_usd", %{"market_segments" => ["layer 1", "Data"]}))
+
+      selectors = for id <- ~w(s1 s2), do: inventory(text, id)["selector"]
+      assert Enum.sort(selectors) == ["asset=bitcoin", "asset=santiment"]
+    end
+
     test "a watchlist and an ecosystem become one series per asset", %{auth: auth, user: user} do
       Mimic.stub(Metric, :timeseries_data_per_slug, fn _, _, _, _, _, _ -> {:ok, []} end)
       project = Sanbase.Project.by_slug("bitcoin")

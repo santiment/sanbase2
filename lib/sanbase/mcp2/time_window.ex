@@ -13,7 +13,8 @@ defmodule Sanbase.MCP2.TimeWindow do
   @spec parse(String.t() | nil, String.t() | nil) ::
           {:ok, {DateTime.t(), DateTime.t()}} | {:error, Error.t()}
   def parse(from, to) do
-    now = DateTime.utc_now(:second)
+    # Whole minutes, as the tools print the window. The printed window can be sent again.
+    now = %{DateTime.utc_now(:second) | second: 0}
 
     with {:ok, from} <- parse_datetime(:from, from, now),
          {:ok, to} <- parse_datetime(:to, to, now) do

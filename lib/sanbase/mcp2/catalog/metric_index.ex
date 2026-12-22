@@ -9,6 +9,7 @@ defmodule Sanbase.MCP2.Catalog.MetricIndex do
   """
 
   alias Sanbase.Cache.PersistentTermTtl
+  alias Sanbase.MCP2.Catalog.MetricDescription
   alias Sanbase.MCP2.Catalog.MetricFamily
   alias Sanbase.MCP2.Catalog.MetricSearch
   alias Sanbase.Metric
@@ -30,6 +31,7 @@ defmodule Sanbase.MCP2.Catalog.MetricIndex do
           selectors: [atom()],
           required_selectors: [[atom()]],
           family: String.t(),
+          description: MetricDescription.t(),
           search_words: %{atom() => [String.t()]}
         }
 
@@ -55,26 +57,40 @@ defmodule Sanbase.MCP2.Catalog.MetricIndex do
     alpha = Metric.alpha_metrics()
     beta = Metric.beta_metrics()
 
-    Directory.entries()
-    |> Enum.filter(&(&1.metric in timeseries_metrics and &1.metric not in hidden))
-    |> Enum.map(fn %{metric: metric} = entry ->
+    metrics =
+      for entry <- Directory.entries(),
+          entry.metric in timeseries_metrics,
+          entry.metric not in hidden do
+        %{
+          metric: entry.metric,
+          name: entry.human_readable_name || entry.metric,
+          category: entry.category_name,
+          group: entry.group_name,
+          min_interval: entry.min_interval,
+          intraday?: intraday?(entry.min_interval),
+          deprecated?: entry.is_deprecated,
+          status: status(entry.metric, alpha, beta),
+          docs: Enum.map(entry.docs, & &1.link)
+        }
+      end
+
+    descriptions = MetricDescription.build(metrics)
+
+    Enum.map(metrics, fn %{metric: metric} = entry ->
       {:ok, selectors} = Metric.available_selectors(metric)
       {:ok, required_selectors} = Metric.required_selectors(metric)
 
-      %{
-        metric: metric,
-        name: entry.human_readable_name || metric,
-        category: entry.category_name,
-        group: entry.group_name,
-        min_interval: entry.min_interval,
-        intraday?: intraday?(entry.min_interval),
-        deprecated?: entry.is_deprecated,
-        status: status(metric, alpha, beta),
-        selectors: selectors,
-        required_selectors: Enum.map(required_selectors, &List.wrap/1),
-        family: MetricFamily.key(metric)
-      }
-      |> then(&Map.put(&1, :search_words, MetricSearch.search_words(&1)))
+      entry =
+        entry
+        |> Map.delete(:docs)
+        |> Map.merge(%{
+          selectors: selectors,
+          required_selectors: Enum.map(required_selectors, &List.wrap/1),
+          family: MetricFamily.key(metric),
+          description: Map.fetch!(descriptions, metric)
+        })
+
+      Map.put(entry, :search_words, MetricSearch.search_words(entry))
     end)
   end
 

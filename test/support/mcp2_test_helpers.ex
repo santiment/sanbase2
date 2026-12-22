@@ -14,6 +14,18 @@ defmodule Sanbase.MCP2.TestHelpers do
     "Apikey #{apikey}"
   end
 
+  @doc "Store the Academy page of a metric, parsed the way the reindex does it."
+  def insert_metric_page(name, markdown) do
+    Sanbase.Repo.insert!(%Sanbase.Knowledge.AcademyArticle{
+      github_path: "src/content/docs/resources/metrics/#{name}/index.mdx",
+      academy_url: "https://academy.santiment.net/metrics/#{name}/",
+      title: name,
+      content_sha: name,
+      metric_doc: Sanbase.Knowledge.AcademyMetricDoc.parse(markdown),
+      metric_doc_version: Sanbase.Knowledge.AcademyMetricDoc.version()
+    })
+  end
+
   @doc "Call a tool and return its text as `{:ok, text}`, or `{:error, text}` for a tool error."
   def call_tool(name, arguments, authorization) do
     %{"result" => %{"content" => [%{"text" => text}], "isError" => error?}} =

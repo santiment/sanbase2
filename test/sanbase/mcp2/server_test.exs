@@ -16,9 +16,14 @@ defmodule Sanbase.MCP2.ServerTest do
     test "a @santiment.net user lists and calls the tools" do
       auth = authorization(insert(:user, email: "Team@Santiment.net"))
 
-      assert %{"result" => %{"tools" => [tool]}} = rpc("tools/list", %{}, auth)
-      assert tool["name"] == "search_metrics"
-      assert tool["annotations"]["readOnlyHint"] == true
+      assert %{"result" => %{"tools" => tools}} = rpc("tools/list", %{}, auth)
+
+      assert Enum.map(tools, & &1["name"]) |> Enum.sort() == [
+               "describe_metrics",
+               "search_metrics"
+             ]
+
+      assert Enum.all?(tools, &(&1["annotations"]["readOnlyHint"] == true))
       assert {:ok, _} = call_tool("search_metrics", %{}, auth)
     end
 

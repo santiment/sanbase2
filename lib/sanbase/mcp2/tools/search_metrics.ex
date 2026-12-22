@@ -13,6 +13,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
 
   use Anubis.Server.Component, type: :tool
 
+  alias Sanbase.MCP2.AssetSlug
   alias Sanbase.MCP2.Catalog.MetricIndex
   alias Sanbase.MCP2.Catalog.MetricSearch
   alias Sanbase.MCP2.Error
@@ -25,9 +26,6 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
   @max_variants_shown 6
   @closest_families 3
   @selector_types ~w(any asset text source address label ecosystem contract_address holders_count)
-
-  # An ETS table of all slugs in prod and dev, a database query in the test env
-  @slugs_module Application.compile_env(:sanbase, :available_slugs_module)
 
   # The argument name on the left, the selectors of the metric on the right.
   @selectors_by_type %{
@@ -169,10 +167,8 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
 
   defp asset_metrics(%{asset: asset}, frame) do
     access_level = frame.assigns.current_user.metric_access_level
-    asset = String.trim(asset)
 
-    # A few group slugs are upper case, so the slug is tried as given first
-    if slug = Enum.find([asset, String.downcase(asset)], &@slugs_module.valid_slug?/1) do
+    with {:ok, slug} <- AssetSlug.resolve(asset) do
       case Sanbase.Metric.available_metrics_for_selector(%{slug: slug},
              user_metric_access_level: access_level
            ) do
@@ -181,11 +177,6 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
         {:nocache, {:ok, metrics}} -> {:ok, {slug, MapSet.new(metrics), :partial}}
         _error -> {:error, asset_metrics_error(slug)}
       end
-    else
-      {:error,
-       Error.permanent(:unknown_asset, "\"#{asset}\" is not an asset slug.", [
-         "Use the lowercase slug, for example \"bitcoin\" and not \"BTC\"."
-       ])}
     end
   end
 
@@ -390,6 +381,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
   defp render_hit(%{entry: entry, variants: variants}, names) do
     [
       "- #{render_title(entry)}",
+      entry.description.summary,
       render_currency_pair(entry, names),
       render_required_selectors(entry),
       render_variants(variants)
@@ -405,6 +397,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
       "**#{entry.metric}** (#{entry.name})",
       taxonomy,
       entry.min_interval && "min #{entry.min_interval}",
+      entry.description.unit && "unit: #{entry.description.unit}",
       if(entry.deprecated?, do: "deprecated")
     ]
     |> Enum.reject(&(&1 in [nil, false]))
@@ -426,8 +419,12 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
 
   defp render_required_selectors(%{required_selectors: required}) do
     case Enum.reject(required, &(&1 == [:slug])) do
-      [] -> nil
-      extra -> "requires selector: #{Enum.map_join(extra, ", ", &Enum.join(&1, "|"))}"
+      [] ->
+        nil
+
+      extra ->
+        "requires selector: #{Enum.map_join(extra, ", ", &Enum.join(&1, "|"))}. " <>
+          "Complete it with describe_metrics."
     end
   end
 

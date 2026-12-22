@@ -4,7 +4,7 @@ defmodule Sanbase.MCP2.Catalog.MetricSearch do
   external call.
 
   Every query word is looked for in the metric name, the human readable name, the
-  group and the category. Rare words weigh more than common ones, and entries that
+  hand-written keywords, the group, the summary and the category. Rare words weigh more than common ones, and entries that
   match more of the query rank higher. The exact metric name always comes first.
   Words that no entry has are ignored, see `unmatched_words/2`.
   """
@@ -18,13 +18,22 @@ defmodule Sanbase.MCP2.Catalog.MetricSearch do
           score: float()
         }
 
-  @field_weights [metric: 3.0, name: 2.5, group: 1.0, category: 0.5]
+  @field_weights [
+    metric: 3.0,
+    name: 2.5,
+    keywords: 1.5,
+    group: 1.0,
+    summary: 0.7,
+    category: 0.5
+  ]
   @prefix_match_factor 0.6
   @min_prefix_length 3
   # An entry must match at least this part of the query, weighted by word rarity.
   @min_coverage 0.5
   @exact_name_score 1_000.0
-  @stopwords ~w(a an and are at by does for from how i in is it many me metric metrics
+  # The large assets are here because they name the subject and not the measure: without
+  # it "is bitcoin overvalued" finds only the metrics with bitcoin in the name.
+  @stopwords ~w(bitcoin ethereum a an and are at by does for from how i in is it many me metric metrics
     much of on or per show tell that the to use using what which with)
 
   @doc """
@@ -32,8 +41,10 @@ defmodule Sanbase.MCP2.Catalog.MetricSearch do
   does not split all the names again.
   """
   @spec search_words(map()) :: %{atom() => [String.t()]}
-  def search_words(entry),
-    do: Map.new(@field_weights, fn {field, _weight} -> {field, words(Map.get(entry, field))} end)
+  def search_words(%{description: description} = entry) do
+    fields = Map.merge(entry, Map.take(description, [:keywords, :summary]))
+    Map.new(@field_weights, fn {field, _weight} -> {field, words(Map.get(fields, field))} end)
+  end
 
   @doc """
   The entries that match the query, best first, with their scores.

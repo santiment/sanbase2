@@ -265,7 +265,10 @@ CREATE TABLE public.academy_articles (
     updated_at timestamp without time zone NOT NULL,
     index_version integer DEFAULT 0 NOT NULL,
     suggested_questions character varying(255)[] DEFAULT ARRAY[]::character varying[] NOT NULL,
-    questions_content_sha character varying(255)
+    questions_content_sha character varying(255),
+    metric_doc jsonb,
+    metric_doc_version integer,
+    content_updated_at timestamp(0) without time zone
 );
 
 
@@ -13016,3 +13019,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20261217115305);
 INSERT INTO public."schema_migrations" (version) VALUES (20261218125156);
 INSERT INTO public."schema_migrations" (version) VALUES (20261218165836);
 INSERT INTO public."schema_migrations" (version) VALUES (20261221085717);
+INSERT INTO public."schema_migrations" (version) VALUES (20261222111532);

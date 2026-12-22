@@ -26,6 +26,7 @@ defmodule Sanbase.MCP2.Server do
   require Logger, warn: false
 
   component(Sanbase.MCP2.Tools.SearchMetrics)
+  component(Sanbase.MCP2.Tools.DescribeMetrics)
 
   @impl true
   def init(_client_info, %Frame{} = frame), do: {:ok, assign_current_user(frame)}
@@ -68,24 +69,41 @@ defmodule Sanbase.MCP2.Server do
 
   # An unknown argument is dropped by the schema validation, and the caller would read
   # the answer as if the argument had been applied.
-  defp check_argument_names(tool, arguments) do
-    known =
-      tool.input_schema |> Map.get("properties", %{}) |> Map.keys() |> Enum.map(&to_string/1)
+  defp check_argument_names(tool, arguments),
+    do: check_argument_names(tool.name, tool.input_schema, arguments)
 
-    case Map.keys(arguments) -- known do
+  defp check_argument_names(path, schema, arguments) do
+    properties =
+      schema
+      |> Map.get("properties", %{})
+      |> Map.new(fn {name, prop} -> {to_string(name), prop} end)
+
+    case Map.keys(arguments) -- Map.keys(properties) do
       [] ->
-        :ok
+        # The arguments that are objects have names of their own
+        Enum.find_value(arguments, :ok, fn {name, value} ->
+          with true <- is_map(value) and is_map(properties[name]["properties"]),
+               {:error, _} = error <-
+                 check_argument_names("#{path}.#{name}", properties[name], value) do
+            error
+          else
+            _ -> nil
+          end
+        end)
 
       [unknown | _] ->
-        hint =
-          case Error.closest(unknown, known) do
-            [] -> "Arguments: #{known |> Enum.sort() |> Enum.join(", ")}"
-            closest -> "Did you mean: #{Enum.join(closest, ", ")}?"
-          end
-
-        message = "#{tool.name} has no argument \"#{unknown}\"."
-        {:error, Error.permanent(:invalid_argument, message, [hint])}
+        {:error, unknown_argument(path, unknown, Map.keys(properties))}
     end
+  end
+
+  defp unknown_argument(path, unknown, known) do
+    hint =
+      case Error.closest(unknown, known) do
+        [] -> "Arguments: #{known |> Enum.sort() |> Enum.join(", ")}"
+        closest -> "Did you mean: #{Enum.join(closest, ", ")}?"
+      end
+
+    Error.permanent(:invalid_argument, "#{path} has no argument \"#{unknown}\".", [hint])
   end
 
   # Clients show a tool error to the model, which can then fix the arguments. A

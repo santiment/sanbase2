@@ -236,7 +236,7 @@ defmodule Sanbase.MCP2.GetAssetProfileTest do
     trending = %{~U[2026-11-24 09:00:00Z] => [], ~U[2026-11-24 10:00:00Z] => words}
     arguments = %{"assets" => ["arbitrum"], "include" => ["trending"]}
 
-    Mimic.stub(TrendingWords, :get_trending_words, fn _, _, "1h", 10, :all -> {:ok, trending} end)
+    Mimic.stub(TrendingWords, :get_trending_words, fn _, _, "1h", 10, _ -> {:ok, trending} end)
 
     {:ok, text} = profile(auth, arguments)
     assert text =~ "trending (as of 2026-11-24T10:00Z): position 1 of the top 10 words"

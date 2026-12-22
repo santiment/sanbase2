@@ -34,21 +34,26 @@ defmodule Sanbase.MCP2.TestHelpers do
     {if(error?, do: :error, else: :ok), text}
   end
 
-  def rpc(method, params, authorization),
-    do: method |> post_rpc(params, authorization) |> Map.fetch!(:resp_body) |> Jason.decode!()
+  def rpc(method, params, authorization, user_agent \\ nil, capabilities \\ %{}) do
+    method
+    |> post_rpc(params, authorization, user_agent, capabilities)
+    |> Map.fetch!(:resp_body)
+    |> Jason.decode!()
+  end
 
   @doc "One request of the stateless protocol, returns the conn."
-  def post_rpc(method, params, authorization) do
+  def post_rpc(method, params, authorization, user_agent \\ nil, capabilities \\ %{}) do
     meta = %{
       "io.modelcontextprotocol/protocolVersion" => @stateless_version,
-      "io.modelcontextprotocol/clientCapabilities" => %{},
+      "io.modelcontextprotocol/clientCapabilities" => capabilities,
       "io.modelcontextprotocol/clientInfo" => @client_info
     }
 
     post_json(body(method, Map.put(params, "_meta", meta)), [
       {"mcp-protocol-version", @stateless_version},
       {"mcp-method", method},
-      {"mcp-name", params["name"]},
+      {"mcp-name", params["name"] || params["uri"]},
+      {"user-agent", user_agent},
       {"authorization", authorization}
     ])
   end

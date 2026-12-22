@@ -22,9 +22,11 @@ defmodule Sanbase.MCP2.ServerTest do
                "describe_metrics",
                "fetch_metrics",
                "get_asset_profile",
+               "get_social_trends",
                "screen_assets",
                "search_assets",
-               "search_metrics"
+               "search_metrics",
+               "show_chart"
              ]
 
       assert Enum.all?(tools, &(&1["annotations"]["readOnlyHint"] == true))

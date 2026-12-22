@@ -126,7 +126,7 @@ defmodule Sanbase.MCP2.Query.Budget do
     coarser = coarser(call)
 
     summary =
-      if call.points? and is_nil(raise_limit) and is_nil(coarser) and
+      if call.tool == "fetch_metrics" and call.points? and is_nil(raise_limit) and is_nil(coarser) and
            buckets <= @max_scanned_buckets,
          do: {"only the summary of the whole window", %{include: ["summary"]}}
 

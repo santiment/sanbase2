@@ -13,6 +13,7 @@ defmodule Sanbase.MCP2.Catalog.AssetProfile do
   alias Sanbase.Clickhouse.TopHolders
   alias Sanbase.MCP2.Catalog.AssetIndex
   alias Sanbase.MCP2.Catalog.MetricIndex
+  alias Sanbase.MCP2.SocialTrends
   alias Sanbase.Metric
   alias Sanbase.Model.LatestCoinmarketcapData
   alias Sanbase.NonCryptoAsset
@@ -155,7 +156,13 @@ defmodule Sanbase.MCP2.Catalog.AssetProfile do
     from = DateTime.add(now, -@trending_lookback_hours, :hour)
 
     with {:ok, by_datetime} <-
-           TrendingWords.get_trending_words(from, now, "1h", @trending_words, :all) do
+           TrendingWords.get_trending_words(
+             from,
+             now,
+             "1h",
+             @trending_words,
+             SocialTrends.all_sources()
+           ) do
       case Enum.max_by(by_datetime, &elem(&1, 0), DateTime, fn -> nil end) do
         nil -> {:ok, nil}
         {datetime, words} -> {:ok, {datetime, Enum.sort_by(words, & &1.score, :desc)}}

@@ -9,7 +9,7 @@ defmodule Sanbase.MCP2.Server do
   use Anubis.Server,
     name: "santiment",
     version: "2.0.0",
-    capabilities: [:tools]
+    capabilities: [:tools, :resources]
 
   alias Anubis.MCP.Error, as: ProtocolError
   alias Anubis.Server.Frame
@@ -31,6 +31,12 @@ defmodule Sanbase.MCP2.Server do
   component(Sanbase.MCP2.Tools.GetAssetProfile)
   component(Sanbase.MCP2.Tools.FetchMetrics)
   component(Sanbase.MCP2.Tools.ScreenAssets)
+  component(Sanbase.MCP2.Tools.GetSocialTrends)
+  component(Sanbase.MCP2.Tools.ShowChart)
+
+  # The widgets of the last two tools, the same as in v1
+  component(Sanbase.MCP.SocialTrendsUI)
+  component(Sanbase.MCP.ChartUI)
 
   @impl true
   def init(_client_info, %Frame{} = frame), do: {:ok, assign_current_user(frame)}

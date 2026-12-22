@@ -7,11 +7,27 @@ defmodule Sanbase.MCP2.Response do
   alias Anubis.Server.Frame
   alias Anubis.Server.Response
   alias Sanbase.MCP2.Error
+  alias Sanbase.MCP2.Widgets
 
   @type section :: String.t() | [String.t()]
 
   @spec ok(String.t(), Frame.t()) :: {:reply, Response.t(), Frame.t()}
   def ok(text, %Frame{} = frame), do: {:reply, Response.text(Response.tool(), text), frame}
+
+  @doc """
+  The text, with data for the widget of the tool.
+
+  Some clients show the model the structured content instead of the text. So only the clients
+  that can draw the widget get it.
+  """
+  @spec with_widget(String.t(), map(), Frame.t()) :: {:reply, Response.t(), Frame.t()}
+  def with_widget(text, data, %Frame{} = frame) do
+    {:reply, response, frame} = ok(text, frame)
+
+    if Widgets.supported?(frame),
+      do: {:reply, %{response | structured_content: data}, frame},
+      else: {:reply, response, frame}
+  end
 
   @spec error(Error.t(), Frame.t()) :: {:reply, Response.t(), Frame.t()}
   def error(%Error{} = error, %Frame{} = frame),

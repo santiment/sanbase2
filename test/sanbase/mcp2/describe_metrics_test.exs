@@ -217,7 +217,9 @@ defmodule Sanbase.MCP2.DescribeMetricsTest do
 
       assert text ==
                "# describe_metrics · #{@per_exchange} · asset=santiment · completing owner · " <>
-                 "prefix \"BI\" · 3 of 3\nowner\nBinance_US\nbinance\nbitfinex"
+                 "prefix \"BI\" · 3 of 3\nowner\nBinance_US\nbinance\nbitfinex\n## notes\n" <>
+                 ~s(- in series of fetch_metrics: {"metric":"#{@per_exchange}",) <>
+                 ~s("selector":{"asset":"santiment","owner":"Binance_US"}})
     end
 
     test "paging", context do

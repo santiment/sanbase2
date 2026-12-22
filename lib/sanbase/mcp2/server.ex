@@ -29,6 +29,7 @@ defmodule Sanbase.MCP2.Server do
   component(Sanbase.MCP2.Tools.DescribeMetrics)
   component(Sanbase.MCP2.Tools.SearchAssets)
   component(Sanbase.MCP2.Tools.GetAssetProfile)
+  component(Sanbase.MCP2.Tools.FetchMetrics)
 
   @impl true
   def init(_client_info, %Frame{} = frame), do: {:ok, assign_current_user(frame)}
@@ -62,7 +63,9 @@ defmodule Sanbase.MCP2.Server do
 
     with %{} <- tool,
          :ok <- check_argument_names(tool, arguments) do
-      request |> Handlers.handle(__MODULE__, frame) |> invalid_params_to_tool_error()
+      request
+      |> Handlers.handle(__MODULE__, frame)
+      |> invalid_params_to_tool_error(tool, arguments)
     else
       nil -> Handlers.handle(request, __MODULE__, frame)
       {:error, %Error{} = error} -> tool_error(error, frame)
@@ -82,14 +85,10 @@ defmodule Sanbase.MCP2.Server do
 
     case Map.keys(arguments) -- Map.keys(properties) do
       [] ->
-        # The arguments that are objects have names of their own
         Enum.find_value(arguments, :ok, fn {name, value} ->
-          with true <- is_map(value) and is_map(properties[name]["properties"]),
-               {:error, _} = error <-
-                 check_argument_names("#{path}.#{name}", properties[name], value) do
-            error
-          else
-            _ -> nil
+          case check_nested_names("#{path}.#{name}", properties[name], value) do
+            :ok -> nil
+            error -> error
           end
         end)
 
@@ -98,9 +97,29 @@ defmodule Sanbase.MCP2.Server do
     end
   end
 
+  # The arguments that are objects, or lists of objects, have names of their own
+  defp check_nested_names(path, %{"properties" => %{}} = schema, %{} = value),
+    do: check_argument_names(path, schema, value)
+
+  defp check_nested_names(path, %{"items" => %{} = schema}, values) when is_list(values),
+    do: Enum.find_value(values, :ok, &nested_error(path, schema, &1))
+
+  defp check_nested_names(_path, _schema, _value), do: :ok
+
+  defp nested_error(path, schema, value) do
+    with :ok <- check_nested_names(path, schema, value), do: nil
+  end
+
   defp unknown_argument(path, unknown, known) do
+    # The API calls it slug
+    aliases =
+      Enum.filter(
+        %{"slug" => "asset", "slugs" => "assets"}[unknown] |> List.wrap(),
+        &(&1 in known)
+      )
+
     hint =
-      case Error.closest(unknown, known) do
+      case aliases ++ (Error.closest(unknown, known) -- aliases) do
         [] -> "Arguments: #{known |> Enum.sort() |> Enum.join(", ")}"
         closest -> "Did you mean: #{Enum.join(closest, ", ")}?"
       end
@@ -111,12 +130,29 @@ defmodule Sanbase.MCP2.Server do
   # Clients show a tool error to the model, which can then fix the arguments. A
   # protocol error often stops at the client.
   defp invalid_params_to_tool_error(
-         {:error, %ProtocolError{reason: :invalid_params} = error, frame}
+         {:error, %ProtocolError{reason: :invalid_params} = error, frame},
+         tool,
+         arguments
        ) do
-    tool_error(Error.permanent(:invalid_argument, error.data[:message] || error.message), frame)
+    message =
+      case is_function(tool.validate_input, 1) and tool.validate_input.(arguments) do
+        {:error, [_ | _] = errors} -> errors |> Enum.flat_map(&messages/1) |> Enum.join("; ")
+        _ -> error.data[:message] || error.message
+      end
+
+    tool_error(Error.permanent(:invalid_argument, message), frame)
   end
 
-  defp invalid_params_to_tool_error(result), do: result
+  defp invalid_params_to_tool_error(result, _tool, _arguments), do: result
+
+  # The library leaves out what is wrong inside of an object or a list of objects
+  defp messages(%{errors: [_ | _] = errors}), do: Enum.flat_map(errors, &messages/1)
+
+  defp messages(%{path: [_ | _] = path, message: message}),
+    do: ["#{Enum.join(path, ".")}: #{message}"]
+
+  defp messages(%{message: message}), do: [message]
+  defp messages(error), do: [inspect(error)]
 
   defp tool_error(%Error{} = error, frame) do
     {:reply, response, frame} = Response.error(error, frame)

@@ -20,6 +20,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
   alias Sanbase.MCP2.Catalog.SelectorValues
   alias Sanbase.MCP2.Error
   alias Sanbase.MCP2.Number
+  alias Sanbase.MCP2.Query.Series
   alias Sanbase.MCP2.Response
   alias Sanbase.Metric
 
@@ -180,6 +181,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
 
   defp render_metric(%{metric: metric, description: description} = entry, names, families) do
     {:ok, metadata} = Metric.metadata(metric)
+    default_aggregation = Series.default_aggregation(metric)
 
     [
       "## #{metric} — #{entry.name}",
@@ -193,13 +195,13 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
         Enum.join(Enum.reject([description.source, description.docs_url], &is_nil/1), " · "),
       "unit: #{description.unit || "not documented"}",
       description.unit_note && "unit note: #{description.unit_note}",
-      render_additivity(description, metadata.default_aggregation),
+      render_additivity(description, default_aggregation),
       "change over time: as a " <>
         if(description.change_mode == :difference,
           do: "difference, the values can be zero or negative",
           else: "percentage"
         ),
-      "default aggregation: #{metadata.default_aggregation} (valid: #{valid_aggregations(metric)})",
+      "default aggregation: #{default_aggregation} (valid: #{Enum.join(Series.valid_aggregations(metric), ", ")})",
       "min_interval: #{entry.min_interval}",
       render_mutability(metadata),
       render_selectors(entry),
@@ -213,13 +215,6 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
 
   defp render_additivity(_description, :sum), do: "additive over time: yes"
   defp render_additivity(_description, _aggregation), do: "additive over time: no"
-
-  defp valid_aggregations(metric) do
-    Metric.Helper.aggregations_per_metric()
-    |> Map.get(metric, [])
-    |> Enum.reject(&(&1 in [nil, :any, :ohlc]))
-    |> Enum.join(", ")
-  end
 
   # Only the metrics of the registry have these fields
   defp render_mutability(metadata) do
@@ -467,6 +462,16 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
     end
   end
 
+  # The first value as an entry of the series argument, to copy from
+  defp fetch_example(entry, slug, completion, value) do
+    selector =
+      %{"asset" => slug, completion.field => value}
+      |> Map.merge(if(completion[:owner], do: %{"owner" => completion.owner}, else: %{}))
+
+    series = Jason.encode!(%{"metric" => entry.metric, "selector" => selector})
+    "in series of fetch_metrics: #{series}"
+  end
+
   defp render_completion(entry, slug, completion, {values, matching}, params) do
     offset = params[:offset] || 0
     limit = params[:limit] || @default_limit
@@ -488,6 +493,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
       [completion.field | page],
       [
         params[:asset_note],
+        if(page != [] and slug != nil, do: fetch_example(entry, slug, completion, hd(page))),
         Response.next_offset(offset, length(page), total),
         if(values == [], do: "There is no data for this combination."),
         if(values != [] and matching == [],

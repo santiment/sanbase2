@@ -20,6 +20,7 @@ defmodule Sanbase.MCP2.ServerTest do
 
       assert Enum.map(tools, & &1["name"]) |> Enum.sort() == [
                "describe_metrics",
+               "fetch_metrics",
                "get_asset_profile",
                "search_assets",
                "search_metrics"

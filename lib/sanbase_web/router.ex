@@ -152,6 +152,15 @@ defmodule SanbaseWeb.Router do
     forward("/", Sanbase.MCP.StreamableHTTPPlug)
   end
 
+  # v2 of the metrics MCP. It has no OAuth discovery and no plan restrictions yet, so
+  # it is not served in production.
+  if Mix.env() in [:dev, :test] do
+    scope "/mcp2" do
+      pipe_through(:mcp_auth)
+      forward("/", Sanbase.MCP2.StreamableHTTPPlug)
+    end
+  end
+
   # Team-only knowledge MCP (FAQ, Academy, Insights, FAQ drafts)
   pipeline :mcp_knowledge_auth do
     plug(Sanbase.MCP.TeamAuthPlug,

@@ -69,6 +69,12 @@ defmodule Sanbase.Metric.Catalog.Directory do
   end
 
   @doc """
+  All metrics, deprecated and hidden ones included, sorted by name.
+  """
+  @spec entries() :: [entry()]
+  def entries(), do: all_entries()
+
+  @doc """
   All categories with their groups and the number of metrics in each. The counts
   come from the same entries `metrics/1` lists, so the per-category counts and
   the total are always consistent with the listing.

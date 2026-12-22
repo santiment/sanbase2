@@ -7,6 +7,8 @@ defmodule Sanbase.Application.Mcp do
     children = [
       # MCP server for metrics access
       {Sanbase.MCP.Server, [transport: {:streamable_http, start: true}]},
+      # v2 of the metrics MCP server
+      {Sanbase.MCP2.Server, [transport: {:streamable_http, start: true}]},
       # Team-only MCP server for the knowledge base (FAQ, Academy, Insights)
       {Sanbase.MCP.Knowledge.Server, [transport: {:streamable_http, start: true}]},
       # Team-only dev MCP server (ClickHouse SQL, social messages)

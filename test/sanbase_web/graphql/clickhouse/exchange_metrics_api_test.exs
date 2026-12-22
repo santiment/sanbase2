@@ -107,6 +107,29 @@ defmodule SanbaseWeb.Graphql.ExchangeMetricsApiTest do
                } in result
       end)
     end
+
+    test "a change is the latest balance minus the earlier one", context do
+      test_pid = self()
+
+      Sanbase.Mock.prepare_mock(Sanbase.ClickhouseRepo, :query, fn sql, _params, _opts ->
+        send(test_pid, {:sql, sql})
+        {:ok, %{rows: []}}
+      end)
+      |> Sanbase.Mock.run_with_mocks(fn ->
+        query = top_exchanges_by_balance(context.project.slug, 10)
+        assert execute_query(context.conn, query, "topExchangesByBalance") == []
+
+        assert_received {:sql, sql}
+
+        for period <- ~w(1d 7d 30d) do
+          assert sql =~
+                   "all_balances.latest_balance - all_balances.balance_#{period} AS balance_change_#{period}"
+        end
+
+        # The last computed version of a row is used
+        assert sql =~ "argMax(value, (dt, computed_at)) AS latest_balance"
+      end)
+    end
   end
 
   describe "get label based metric owners" do

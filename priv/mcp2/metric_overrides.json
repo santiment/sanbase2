@@ -1,0 +1,105 @@
+{
+  "family_rules": [
+    {
+      "id": "change",
+      "match": "^(.+)_change_(\\d+)([hdwy])$",
+      "base": ["\\1", "\\1_total"],
+      "text": "Relative change of {base} over the last \\2\\3: 0.05 means +5%, -0.05 means -5%.",
+      "unit": "fraction (0.05 = +5%)"
+    },
+    {
+      "id": "timebound",
+      "match": "^((?:circulation|eth2_stakers_mvrv_usd|eth2_stakers_realized_value_usd|mean_age|mean_dollar_invested_age|mean_realized_price_usd|mvrv_usd|mvrv_usd_intraday|realized_value_usd))_(\\d+)([dy])$",
+      "base": ["\\1"],
+      "text": "{base} computed only from the coins/tokens that moved in the last \\2\\3. The \\2\\3 is part of the metric, not a time window of the query."
+    },
+    {
+      "id": "intraday",
+      "match": "^(.+)_intraday(_\\d+[dy])?$",
+      "base": ["\\1\\2"],
+      "text": "{base} with several values per day."
+    },
+    {
+      "id": "five_minutes",
+      "match": "^(.+)_(?:5m|5min)$",
+      "base": ["\\1"],
+      "text": "{base} with a value every 5 minutes."
+    },
+    {
+      "id": "social_source",
+      "match": "^(social_volume|social_dominance|sentiment_[a-z]+|unique_social_volume|nft_social_volume)_(4chan|bitcointalk|farcaster|reddit|telegram|twitter|youtube_videos)(_\\d+[hmd])?$",
+      "base": ["\\1_total\\3", "\\1_total"],
+      "text": "{base} counted only on one source: \\2."
+    },
+    {
+      "id": "usd",
+      "match": "^(.+)_usd$",
+      "base": ["\\1"],
+      "text": "{base} valued in USD.",
+      "unit": "USD"
+    }
+  ],
+  "metrics": {
+    "dev_activity": {
+      "definition": "The number of GitHub events that are development work. Comments, issues created and closed, forks, stars, release downloads and project management events are not counted, so projects that use GitHub for issue tracking and projects that do not can be compared."
+    },
+    "mvrv_long_short_diff_usd": {
+      "definition": "mvrv_usd_365d minus mvrv_usd_60d: the average profit of long-term holders compared to that of short-term holders.",
+      "interpretation": "Positive: long-term holders would realize higher profits than short-term holders if they sold now. Negative: the opposite."
+    }
+  },
+  "keywords": [
+    {"match": "^exchange_(inflow|deposits)|^active_deposits|^deposit_transactions", "words": "sell selling pressure deposit cex"},
+    {"match": "^exchange_outflow|withdrawals", "words": "accumulation accumulating withdraw cex"},
+    {"match": "^(exchange_balance|supply_on_exchanges|percent_of_total_supply_on_exchanges)", "words": "netflow net flow reserve reserves cex"},
+    {"match": "^holders_distribution|^percent_of_holders|^holders_labeled", "words": "accumulation accumulating whale whales shark retail holder wallet cohort supply distribution"},
+    {"match": "whale", "words": "large holder big accumulation accumulating"},
+    {"match": "^mvrv", "words": "overvalued undervalued profit loss valuation top bottom profitability short long term holder"},
+    {"match": "^(nvt|nupl|network_profit_loss|stock_to_flow)", "words": "overvalued undervalued valuation"},
+    {"match": "^(network_profit_loss|percent_of_total_supply_in_profit|total_supply_in_profit)", "words": "profit taking capitulation realized loss"},
+    {"match": "^(age_consumed|age_destroyed|dormant_circulation|mean_age|mean_dollar_invested_age|stack_)", "words": "dormant old coin hodl hodler long term holder"},
+    {"match": "^sentiment_", "words": "mood crowd bullish bearish fear greed opinion"},
+    {"match": "^(social_volume|social_dominance|unique_social_volume)", "words": "mention hype buzz attention crowd talk chatter discussion"},
+    {"match": "funding_rate", "words": "leverage long short perpetual perp future derivative"},
+    {"match": "open_interest", "words": "leverage perpetual perp future derivative"},
+    {"match": "liquidation", "words": "lending borrowing protocol defi"},
+    {"match": "^(dev_activity|github_activity|ecosystem_dev)", "words": "developer development commit building"},
+    {"match": "^(daily_active_addresses|active_addresses|network_growth)", "words": "user adoption usage new"},
+    {"match": "_per_exchange$", "words": "each binance coinbase kraken"},
+    {"match": "^realized_value", "words": "realized cap capitalization"},
+    {"match": "^mean_realized_price", "words": "cost basis average holder"},
+    {"match": "^holders_distribution_total$", "words": "holder token"},
+    {"match": "^eth2_stak|^eth_beacon", "words": "staking staked eth validator"},
+    {"match": "^whale_transaction_count", "words": "large transaction transfer"},
+    {"match": "^(price_volatility|price_usd)", "words": "quote rate"},
+    {"match": "^volume_usd", "words": "trading turnover liquidity"},
+    {"match": "^marketcap_usd", "words": "market capitalization mcap"}
+  ],
+  "units": [
+    {"match": "_change_\\d+[hdwy]$", "unit": "fraction (0.05 = +5%)"},
+    {"match": "mvrv_long_short_diff", "unit": "difference of two ratios"},
+    {"match": "mvrv_usd_z_score", "unit": "standard deviations"},
+    {"match": "mvrv", "unit": "ratio (1.15 = 15% average unrealized profit)"},
+    {"match": "^(active_)?holders_distribution_(over_)?[\\d.]", "unit": "addresses"},
+    {"match": "^(active_)?holders_distribution_combined_balance_", "unit": "coins/tokens"},
+    {"match": "^(deposit|withdrawal)_transactions(_5m)?$", "unit": "transactions"},
+    {"match": "(dev|github)_activity(_1d)?$", "unit": "GitHub events"},
+    {"match": "_apy$|_apr$|_apy_", "unit": "percent"},
+    {"match": "^percent_of_|_percent$|^bitcoin_dominance$|^social_dominance_", "unit": "percent"}
+  ],
+  "difference_change": [
+    "funding_rate",
+    "_flow$",
+    "^exchange_balance",
+    "^sentiment_(weighted|balance)",
+    "^network_profit_loss",
+    "^mvrv_long_short_diff",
+    "_change_\\d+[hdwy]$"
+  ],
+  "deduplicated_counts": [
+    {"match": "active_addresses|active_deposits|active_withdrawals", "counts": "unique addresses"},
+    {"match": "^unique_social_volume", "counts": "unique documents"},
+    {"match": "^social_active_users", "counts": "unique users"},
+    {"match": "^dev_activity_contributors_count|^github_activity_contributors_count|contributors_count", "counts": "unique contributors"}
+  ]
+}

@@ -13,8 +13,8 @@ defmodule Sanbase.MCP.ToolInvocation do
   @user_agent_max 512
   @client_max 32
   @kinds ~w(tool prompt)
-  # The MCP endpoint that served the call: /mcp, /mcp_dev, /mcp_knowledge.
-  @servers ~w(mcp mcp_dev mcp_knowledge)
+  # The MCP endpoint that served the call: /mcp, /mcp2, /mcp_dev, /mcp_knowledge.
+  @servers ~w(mcp mcp2 mcp_dev mcp_knowledge)
 
   schema "mcp_tool_invocations" do
     belongs_to(:user, User)

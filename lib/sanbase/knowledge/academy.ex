@@ -5,7 +5,7 @@ defmodule Sanbase.Knowledge.Academy do
   Provides functionality for reentrant indexing, storing embeddings, and similarity search.
   """
 
-  alias Sanbase.Knowledge.{AcademyArticle, AcademyArticleChunk, AcademyMarkdown}
+  alias Sanbase.Knowledge.{AcademyArticle, AcademyArticleChunk, AcademyMarkdown, AcademyMetricDoc}
   alias Sanbase.Repo
 
   import Ecto.Query
@@ -187,7 +187,7 @@ defmodule Sanbase.Knowledge.Academy do
 
   defp do_reindex(branch, force?) do
     with {:ok, tree_entries} <- fetch_repo_markdown_list(branch),
-         {:ok, %{to_index: to_index, unchanged: unchanged}} <-
+         {:ok, %{to_index: to_index, unchanged: unchanged, metric_docs: metric_docs}} <-
            process_markdown_entries(tree_entries, branch, false, force?) do
       Repo.transaction(fn ->
         # A manual reindex overlapping the daily job would otherwise interleave the
@@ -196,15 +196,17 @@ defmodule Sanbase.Knowledge.Academy do
         # Changed articles are deleted and re-inserted below. Their generated questions
         # are not derived from the reindex, so carry them over by github_path.
         questions = saved_questions()
+        content_versions = saved_content_versions()
         mark_all_articles_stale()
         clear_stale_for_unchanged(unchanged)
         # Prune stale rows first, or their academy_url/github_path block the new inserts
         # via the unique constraints.
         delete_stale_records()
-        finalize_indexing(to_index, questions)
+        finalize_indexing(to_index, questions, content_versions)
+        update_metric_docs(metric_docs)
       end)
       |> case do
-        {:ok, :ok} -> :ok
+        {:ok, :ok} -> Sanbase.MCP2.Catalog.MetricIndex.expire_cache!()
         {:error, reason} -> {:error, reason}
       end
     end
@@ -348,7 +350,7 @@ defmodule Sanbase.Knowledge.Academy do
 
   defp process_markdown_entries(entries, branch, dry_run?, force?) do
     total = length(entries)
-    init_acc = %{to_index: [], unchanged: []}
+    init_acc = %{to_index: [], unchanged: [], metric_docs: []}
 
     result =
       entries
@@ -371,6 +373,17 @@ defmodule Sanbase.Knowledge.Academy do
 
             {:cont, {:ok, %{acc | unchanged: [article_id | acc.unchanged]}}}
 
+          {:metric_doc, article_id, metric_doc} ->
+            log_progress(index + 1, total, "#{entry.path} (unchanged, metric doc parsed again)")
+
+            {:cont,
+             {:ok,
+              %{
+                acc
+                | unchanged: [article_id | acc.unchanged],
+                  metric_docs: [{article_id, metric_doc} | acc.metric_docs]
+              }}}
+
           {:ignore, _reason} ->
             {:cont, {:ok, acc}}
 
@@ -380,8 +393,8 @@ defmodule Sanbase.Knowledge.Academy do
       end)
 
     case result do
-      {:ok, %{to_index: to_index, unchanged: unchanged}} ->
-        {:ok, %{to_index: Enum.reverse(to_index), unchanged: unchanged}}
+      {:ok, %{to_index: to_index} = acc} ->
+        {:ok, %{acc | to_index: Enum.reverse(to_index)}}
 
       error ->
         error
@@ -400,6 +413,9 @@ defmodule Sanbase.Knowledge.Academy do
       {:unchanged, article_id} ->
         {:unchanged, article_id}
 
+      {:stale_metric_doc, article_id} ->
+        parse_metric_doc_again(article_id, path, ref, repo_owner, repo_name)
+
       :no_cache ->
         do_fetch_and_prepare_article(entry, path, ref, repo_owner, repo_name, dry_run?)
     end
@@ -411,11 +427,38 @@ defmodule Sanbase.Knowledge.Academy do
 
   defp maybe_use_cached(github_path, incoming_sha, false, false) do
     case Repo.get_by(AcademyArticle, github_path: github_path) do
-      %AcademyArticle{content_sha: ^incoming_sha, index_version: @index_version, id: id} ->
-        {:unchanged, id}
+      %AcademyArticle{content_sha: ^incoming_sha, index_version: @index_version} = article ->
+        if AcademyMetricDoc.metric_page?(github_path) and
+             article.metric_doc_version != AcademyMetricDoc.version(),
+           do: {:stale_metric_doc, article.id},
+           else: {:unchanged, article.id}
 
       _ ->
         :no_cache
+    end
+  end
+
+  # The page text is not stored, so it has to be fetched. A page that cannot be fetched keeps
+  # its old doc and is tried again by the next reindex.
+  defp parse_metric_doc_again(article_id, path, ref, repo_owner, repo_name) do
+    case fetch_file_contents(path, ref, repo_owner, repo_name) do
+      {:ok, %{content: markdown}} ->
+        {:metric_doc, article_id, parse_metric_doc(path, markdown)}
+
+      {:error, reason} ->
+        Logger.warning("Could not parse the metric doc of #{path}: #{inspect(reason)}")
+        {:unchanged, article_id}
+    end
+  end
+
+  defp parse_metric_doc(github_path, markdown) do
+    if AcademyMetricDoc.metric_page?(github_path) do
+      doc = AcademyMetricDoc.parse(markdown)
+
+      if doc["parse_warnings"] != [],
+        do: log_info("Metric page #{github_path}: #{Enum.join(doc["parse_warnings"], ", ")}")
+
+      doc
     end
   end
 
@@ -446,7 +489,8 @@ defmodule Sanbase.Knowledge.Academy do
           academy_url: academy_url,
           title: title,
           content_sha: content_sha,
-          is_stale: false
+          is_stale: false,
+          metric_doc: parse_metric_doc(github_path, markdown)
         }
 
         case build_chunks(markdown, title, dry_run?) do
@@ -607,12 +651,36 @@ defmodule Sanbase.Knowledge.Academy do
     trunc(:math.pow(2, multiplier - 1) * @embedding_retry_backoff_ms)
   end
 
-  defp finalize_indexing(articles, questions) do
+  defp finalize_indexing(articles, questions, content_versions) do
     Enum.each(articles, fn %{article: article_attrs, chunks: chunks_attrs} ->
-      upsert_article_with_chunks(article_attrs, chunks_attrs, questions)
+      upsert_article_with_chunks(article_attrs, chunks_attrs, questions, content_versions)
     end)
 
     :ok
+  end
+
+  defp update_metric_docs(metric_docs) do
+    Enum.each(metric_docs, fn {article_id, metric_doc} ->
+      Repo.update_all(
+        from(a in AcademyArticle, where: a.id == ^article_id),
+        set: [metric_doc: metric_doc, metric_doc_version: AcademyMetricDoc.version()]
+      )
+    end)
+  end
+
+  # Read before the changed articles are deleted, to know which of them have new text and
+  # which are only indexed again.
+  defp saved_content_versions() do
+    from(a in AcademyArticle, select: {a.github_path, {a.content_sha, a.content_updated_at}})
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  defp content_updated_at(content_versions, %{github_path: path, content_sha: sha}) do
+    case Map.get(content_versions, path) do
+      {^sha, content_updated_at} -> content_updated_at
+      _new_or_changed -> DateTime.utc_now(:second)
+    end
   end
 
   defp saved_questions() do
@@ -654,7 +722,7 @@ defmodule Sanbase.Knowledge.Academy do
     :ok
   end
 
-  defp upsert_article_with_chunks(article_attrs, chunks_attrs, questions) do
+  defp upsert_article_with_chunks(article_attrs, chunks_attrs, questions, content_versions) do
     article =
       AcademyArticle
       |> Repo.get_by(github_path: article_attrs.github_path)
@@ -670,6 +738,11 @@ defmodule Sanbase.Knowledge.Academy do
       article
       |> AcademyArticle.changeset(article_attrs)
       |> Ecto.Changeset.put_change(:index_version, @index_version)
+      |> Ecto.Changeset.put_change(
+        :content_updated_at,
+        content_updated_at(content_versions, article_attrs)
+      )
+      |> AcademyArticle.metric_doc_changeset(article_attrs.metric_doc, AcademyMetricDoc.version())
       |> put_saved_questions(article_attrs.github_path, questions)
       |> Repo.insert_or_update()
 

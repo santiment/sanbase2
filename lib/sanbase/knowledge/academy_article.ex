@@ -15,6 +15,12 @@ defmodule Sanbase.Knowledge.AcademyArticle do
     # Set only by `Sanbase.Knowledge.AcademyQuestions.generate/1`, never by the reindex.
     field(:suggested_questions, {:array, :string}, default: [])
     field(:questions_content_sha, :string)
+    # What `Sanbase.Knowledge.AcademyMetricDoc` read from a metric page, nil for other pages.
+    field(:metric_doc, :map)
+    field(:metric_doc_version, :integer)
+    # When the reindex found new text on the page. Unlike `updated_at` it is not changed by
+    # a reindex of the same text. Nil when the page has not changed since the field exists.
+    field(:content_updated_at, :utc_datetime)
 
     has_many(:chunks, AcademyArticleChunk, foreign_key: :article_id)
 
@@ -31,6 +37,9 @@ defmodule Sanbase.Knowledge.AcademyArticle do
           is_stale: boolean() | nil,
           suggested_questions: [String.t()],
           questions_content_sha: String.t() | nil,
+          metric_doc: map() | nil,
+          metric_doc_version: integer() | nil,
+          content_updated_at: DateTime.t() | nil,
           inserted_at: NaiveDateTime.t() | nil,
           updated_at: NaiveDateTime.t() | nil
         }
@@ -47,6 +56,12 @@ defmodule Sanbase.Knowledge.AcademyArticle do
     |> unique_constraint(:github_path)
     |> unique_constraint(:academy_url)
   end
+
+  @doc "Changeset for the parsed metric page, see `Sanbase.Knowledge.AcademyMetricDoc`."
+  @spec metric_doc_changeset(t() | Ecto.Changeset.t(), map() | nil, integer()) ::
+          Ecto.Changeset.t()
+  def metric_doc_changeset(article, metric_doc, version),
+    do: change(article, metric_doc: metric_doc, metric_doc_version: version)
 
   @doc """
   Changeset for the generated autocomplete questions. Kept apart from

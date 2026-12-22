@@ -183,10 +183,11 @@ defmodule Sanbase.Clickhouse.Exchanges do
     all_balances AS (
         SELECT
             label_id,
-            argMax(value, dt) AS latest_balance,
-            argMinIfOrNull(value, dt, dt >= today() - INTERVAL 1 DAY) AS balance_1d,
-            argMinIfOrNull(value, dt, dt >= today() - INTERVAL 7 DAY) AS balance_7d,
-            argMinIfOrNull(value, dt, dt >= today() - INTERVAL 30 DAY) AS balance_30d,
+            -- The table can have several versions of a row, the last computed one is the valid one
+            argMax(value, (dt, computed_at)) AS latest_balance,
+            argMinIfOrNull(value, (dt, -toUnixTimestamp(computed_at)), dt >= today() - INTERVAL 1 DAY) AS balance_1d,
+            argMinIfOrNull(value, (dt, -toUnixTimestamp(computed_at)), dt >= today() - INTERVAL 7 DAY) AS balance_7d,
+            argMinIfOrNull(value, (dt, -toUnixTimestamp(computed_at)), dt >= today() - INTERVAL 30 DAY) AS balance_30d,
             min(dt) AS first_seen
         FROM interesting_metrics
         GROUP BY label_id
@@ -195,9 +196,9 @@ defmodule Sanbase.Clickhouse.Exchanges do
         dictGet(labels, 'value', all_balances.label_id) AS owner,
         exchange_label_ids.cex_or_dex_label,
         all_balances.latest_balance,
-        all_balances.balance_1d - all_balances.latest_balance AS balance_change_1d,
-        all_balances.balance_7d - all_balances.latest_balance AS balance_change_7d,
-        all_balances.balance_30d - all_balances.latest_balance AS balance_change_30d,
+        all_balances.latest_balance - all_balances.balance_1d AS balance_change_1d,
+        all_balances.latest_balance - all_balances.balance_7d AS balance_change_7d,
+        all_balances.latest_balance - all_balances.balance_30d AS balance_change_30d,
         toUnixTimestamp(all_balances.first_seen) AS first_seen_ts
     FROM all_balances
     LEFT JOIN exchange_label_ids ON (exchange_label_ids.label_id = all_balances.label_id)

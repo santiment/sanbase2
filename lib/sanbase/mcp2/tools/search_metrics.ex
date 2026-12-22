@@ -13,7 +13,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
 
   use Anubis.Server.Component, type: :tool
 
-  alias Sanbase.MCP2.AssetSlug
+  alias Sanbase.MCP2.AssetResolver
   alias Sanbase.MCP2.Catalog.MetricIndex
   alias Sanbase.MCP2.Catalog.MetricSearch
   alias Sanbase.MCP2.Error
@@ -67,7 +67,8 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
     )
 
     field(:asset, :string,
-      description: "Keep only metrics that have data for this asset slug. Example: ethereum"
+      description:
+        "Keep only metrics that have data for this asset (slug, or an unambiguous ticker). Example: ethereum"
     )
 
     field(:selector_type, :enum,
@@ -100,6 +101,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
     entries = MetricIndex.visible_entries(frame.assigns.current_user.metric_access_level)
 
     with {:ok, params} <- validate_params(params, entries),
+         {:ok, params} <- resolve_asset(params),
          {:ok, asset_metrics} <- asset_metrics(params, frame) do
       Response.ok(search(entries, asset_metrics, params), frame)
     else
@@ -165,18 +167,23 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
     end
   end
 
-  defp asset_metrics(%{asset: asset}, frame) do
+  defp resolve_asset(%{asset: asset} = params) do
+    with {:ok, slug, note} <- AssetResolver.resolve(asset),
+         do: {:ok, Map.merge(params, %{asset: slug, asset_note: note})}
+  end
+
+  defp resolve_asset(params), do: {:ok, params}
+
+  defp asset_metrics(%{asset: slug}, frame) do
     access_level = frame.assigns.current_user.metric_access_level
 
-    with {:ok, slug} <- AssetSlug.resolve(asset) do
-      case Sanbase.Metric.available_metrics_for_selector(%{slug: slug},
-             user_metric_access_level: access_level
-           ) do
-        {:ok, metrics} -> {:ok, {slug, MapSet.new(metrics), :complete}}
-        # Some of the metric sources did not answer
-        {:nocache, {:ok, metrics}} -> {:ok, {slug, MapSet.new(metrics), :partial}}
-        _error -> {:error, asset_metrics_error(slug)}
-      end
+    case Sanbase.Metric.available_metrics_for_selector(%{slug: slug},
+           user_metric_access_level: access_level
+         ) do
+      {:ok, metrics} -> {:ok, {slug, MapSet.new(metrics), :complete}}
+      # Some of the metric sources did not answer
+      {:nocache, {:ok, metrics}} -> {:ok, {slug, MapSet.new(metrics), :partial}}
+      _error -> {:error, asset_metrics_error(slug)}
     end
   end
 
@@ -258,6 +265,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
       header(params, asset_metrics) ++ ["#{length(page)} of #{total} #{kind}", order],
       Enum.map(page, &render_hit(&1, names)),
       [
+        params[:asset_note],
         if(page == [], do: "offset #{params.offset} is past the last row"),
         Response.next_offset(params.offset, length(page), total),
         ignored_words_note(entries, params[:query]),
@@ -289,7 +297,7 @@ defmodule Sanbase.MCP2.Tools.SearchMetrics do
           ]
       end
 
-    Response.render(header, body, [partial_note(asset_metrics)])
+    Response.render(header, body, [params[:asset_note], partial_note(asset_metrics)])
   end
 
   # The families that match the query but have no data for the asset say what the caller

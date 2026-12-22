@@ -38,6 +38,7 @@ defmodule Sanbase.MCP2.SearchMetricsTest do
   defp expire_caches() do
     Directory.expire_cache!()
     MetricIndex.expire_cache!()
+    Sanbase.MCP2.Catalog.AssetIndex.expire_cache!()
   end
 
   defp search(auth, arguments), do: call_tool("search_metrics", arguments, auth)
@@ -152,7 +153,7 @@ defmodule Sanbase.MCP2.SearchMetricsTest do
 
     test "an unknown asset is an error", %{auth: auth} do
       {:error, text} = search(auth, %{"asset" => "no-such-asset"})
-      assert text =~ "[permanent] unknown_asset: \"no-such-asset\" is not an asset slug."
+      assert text =~ "[permanent] unknown_asset: \"no-such-asset\" is not an asset."
     end
   end
 

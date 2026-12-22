@@ -14,7 +14,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
 
   use Anubis.Server.Component, type: :tool
 
-  alias Sanbase.MCP2.AssetSlug
+  alias Sanbase.MCP2.AssetResolver
   alias Sanbase.MCP2.Catalog.Benchmarks
   alias Sanbase.MCP2.Catalog.MetricIndex
   alias Sanbase.MCP2.Catalog.SelectorValues
@@ -85,7 +85,8 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
     entries = MetricIndex.visible_entries(frame.assigns.current_user.metric_access_level)
 
     with {:ok, metrics} <- validate_metrics(params.metrics),
-         {:ok, slug} <- resolve_asset(params[:asset]),
+         {:ok, slug, note} <- resolve_asset(params[:asset]),
+         params = Map.put(params, :asset_note, note),
          {:ok, found, not_found} <- find_metrics(metrics, entries),
          {:ok, text} <- respond(found, not_found, slug, params, entries) do
       Response.ok(text, frame)
@@ -106,8 +107,8 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
     end
   end
 
-  defp resolve_asset(nil), do: {:ok, nil}
-  defp resolve_asset(asset), do: AssetSlug.resolve(asset)
+  defp resolve_asset(nil), do: {:ok, nil, nil}
+  defp resolve_asset(asset), do: AssetResolver.resolve(asset)
 
   defp find_metrics(metrics, entries) do
     by_name = Map.new(entries, &{&1.metric, &1})
@@ -173,7 +174,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
         slug && "asset=#{slug}"
       ],
       [body, not_found],
-      []
+      [params[:asset_note]]
     )
   end
 
@@ -416,7 +417,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
          {:ok, values} <- selector_values(entry.metric, completion.field, slug, owner) do
       prefix = String.downcase(completion[:prefix] || "")
       matching = Enum.filter(values, &String.starts_with?(String.downcase(&1), prefix))
-      {:ok, render_completion(entry, slug, completion, {values, matching}, {limit, offset})}
+      {:ok, render_completion(entry, slug, completion, {values, matching}, params)}
     end
   end
 
@@ -466,7 +467,9 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
     end
   end
 
-  defp render_completion(entry, slug, completion, {values, matching}, {limit, offset}) do
+  defp render_completion(entry, slug, completion, {values, matching}, params) do
+    offset = params[:offset] || 0
+    limit = params[:limit] || @default_limit
     page = Enum.slice(matching, offset, limit)
     total = length(matching)
     prefix = completion[:prefix]
@@ -484,6 +487,7 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
       ],
       [completion.field | page],
       [
+        params[:asset_note],
         Response.next_offset(offset, length(page), total),
         if(values == [], do: "There is no data for this combination."),
         if(values != [] and matching == [],

@@ -35,6 +35,33 @@ defmodule Sanbase.Clickhouse.Exchanges do
     end
   end
 
+  @doc ~s"""
+  The exchanges with the biggest positive balance of an asset, of those with an observed
+  balance in the last `lookback_days` days.
+
+  Unlike `top_exchanges_by_balance/3` it does not read the whole history and all labelled
+  addresses, so it is fast for the big assets and for bitcoin, too. The blockchain of the
+  asset must be one of `Sanbase.Clickhouse.ExchangeAddress.supported_blockchains/0`.
+
+  `datetime` is the time of the last observed balance: without transfers there are no new
+  observations. A change is nil when there is no observation in its period.
+  """
+  @spec recent_top_exchanges(String.t(), String.t(), pos_integer(), pos_integer()) ::
+          {:ok, [map()]} | {:error, String.t()}
+  def recent_top_exchanges(slug, blockchain, limit, lookback_days) do
+    recent_top_exchanges_query(slug, blockchain, limit, lookback_days)
+    |> ClickhouseRepo.query_transform(fn [owner, balance, change_1d, change_7d, change_30d, ts] ->
+      %{
+        owner: owner,
+        balance: balance,
+        balance_change1d: change_1d,
+        balance_change7d: change_7d,
+        balance_change30d: change_30d,
+        datetime: DateTime.from_unix!(ts)
+      }
+    end)
+  end
+
   def owners_by_slug_and_metric(metric, slug) do
     table = Map.get(Registry.table_map(), metric)
 
@@ -127,6 +154,48 @@ defmodule Sanbase.Clickhouse.Exchanges do
       #{if slug, do: "AND asset_id = get_asset_id({{slug}})"}
       #{if owner, do: "AND owner = {{owner}}"}
     """
+
+    Sanbase.Clickhouse.Query.new(sql, params)
+  end
+
+  defp recent_top_exchanges_query(slug, blockchain, limit, lookback_days) do
+    sql = """
+    SELECT
+      dictGet(labels, 'value', label_id) AS owner,
+      -- The table can have several versions of a row, the last computed one is the valid one
+      argMax(value, (dt, computed_at)) AS balance,
+      balance - argMinIfOrNull(value, (dt, -toUnixTimestamp(computed_at)), dt >= today() - INTERVAL 1 DAY) AS change_1d,
+      balance - argMinIfOrNull(value, (dt, -toUnixTimestamp(computed_at)), dt >= today() - INTERVAL 7 DAY) AS change_7d,
+      balance - argMinIfOrNull(value, (dt, -toUnixTimestamp(computed_at)), dt >= today() - INTERVAL 30 DAY) AS change_30d,
+      toUnixTimestamp(max(dt)) AS last_observed
+    FROM labeled_intraday_metrics_v2
+    WHERE
+      label_id IN (
+        SELECT label_id
+        FROM label_metadata
+        WHERE key = 'owner' AND value IN (
+          SELECT name
+          FROM labeled_entities_names
+          WHERE
+            blockchain = {{blockchain}} AND
+            label_id IN (
+              SELECT label_id
+              FROM label_metadata
+              WHERE key IN ('centralized_exchange', 'decentralized_exchange')
+            )
+        )
+      ) AND
+      blockchain = {{blockchain}} AND
+      #{asset_id_filter(%{slug: slug}, argument_name: "slug")} AND
+      metric_id = dictGet(metrics_by_name, 'metric_id', 'combined_labeled_balance') AND
+      dt >= today() - toIntervalDay({{lookback_days}})
+    GROUP BY label_id
+    HAVING balance > 0
+    ORDER BY balance DESC
+    LIMIT {{limit}}
+    """
+
+    params = %{slug: slug, blockchain: blockchain, limit: limit, lookback_days: lookback_days}
 
     Sanbase.Clickhouse.Query.new(sql, params)
   end

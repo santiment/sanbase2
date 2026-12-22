@@ -39,8 +39,13 @@ defmodule Sanbase.MCP2.Catalog.SelectorValues do
   defp fetch(metric, "label", slug, owner),
     do: Exchanges.labels_by_slug_metric_and_owner(metric, slug, owner)
 
-  defp fetch(metric, "label_fqn", nil, _owner), do: Metric.available_label_fqns(metric)
+  # Depending on the metric, the values come as strings or as rows with one string
+  defp fetch(metric, "label_fqn", slug, _owner) do
+    result =
+      if slug,
+        do: Metric.available_label_fqns(metric, %{slug: slug}),
+        else: Metric.available_label_fqns(metric)
 
-  defp fetch(metric, "label_fqn", slug, _owner),
-    do: Metric.available_label_fqns(metric, %{slug: slug})
+    with {:ok, values} <- result, do: {:ok, List.flatten(values)}
+  end
 end

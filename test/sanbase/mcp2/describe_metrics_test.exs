@@ -24,6 +24,7 @@ defmodule Sanbase.MCP2.DescribeMetricsTest do
   defp expire_caches() do
     Directory.expire_cache!()
     MetricIndex.expire_cache!()
+    Sanbase.MCP2.Catalog.AssetIndex.expire_cache!()
   end
 
   defp describe_metrics(auth, arguments), do: call_tool("describe_metrics", arguments, auth)
@@ -232,6 +233,20 @@ defmodule Sanbase.MCP2.DescribeMetricsTest do
     test "a prefix without matches says so", context do
       {:ok, text} = complete(context, %{"field" => "owner", "prefix" => "zzz"})
       assert text =~ "None of the 4 values starts with the prefix."
+    end
+
+    test "label_fqn values that come as rows", %{auth: auth} do
+      Mimic.stub(Metric, :available_label_fqns, fn "morpho_vaults_total_supplied_usd" ->
+        {:ok, [["b/vault:v1"], ["a/vault:v1"]]}
+      end)
+
+      {:ok, text} =
+        describe_metrics(auth, %{
+          "metrics" => ["morpho_vaults_total_supplied_usd"],
+          "complete_selector" => %{"field" => "label_fqn"}
+        })
+
+      assert text =~ "completing label_fqn · 2 of 2\nlabel_fqn\na/vault:v1\nb/vault:v1"
     end
 
     test "invalid requests", context do

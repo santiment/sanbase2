@@ -27,6 +27,8 @@ defmodule Sanbase.MCP2.Server do
 
   component(Sanbase.MCP2.Tools.SearchMetrics)
   component(Sanbase.MCP2.Tools.DescribeMetrics)
+  component(Sanbase.MCP2.Tools.SearchAssets)
+  component(Sanbase.MCP2.Tools.GetAssetProfile)
 
   @impl true
   def init(_client_info, %Frame{} = frame), do: {:ok, assign_current_user(frame)}

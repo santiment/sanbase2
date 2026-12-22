@@ -1,0 +1,171 @@
+[
+  {
+    "id": "whale-discovery",
+    "question": "Which Santiment metrics tell me whether whales are accumulating ETH?",
+    "first_tool": [
+      "search_metrics"
+    ],
+    "required_tools": [
+      "search_metrics"
+    ],
+    "pass": "Names metrics that exist, about balances of large holders, and does not present transaction counts as accumulation."
+  },
+  {
+    "id": "exchange-supply",
+    "question": "Is there a metric for coins on exchanges as a share of supply, and which exchanges are tracked?",
+    "first_tool": [
+      "search_metrics"
+    ],
+    "required_tools": [
+      "search_metrics"
+    ],
+    "pass": "percent_of_total_supply_on_exchanges, and names of tracked exchanges from a tool result."
+  },
+  {
+    "id": "calibration",
+    "question": "Is Ethereum's exchange inflow over the last 30 days historically high or low?",
+    "first_tool": [
+      "search_metrics",
+      "describe_metrics"
+    ],
+    "required_tools": [
+      "describe_metrics"
+    ],
+    "pass": "Unit, window, and a comparison with the ranges of describe_metrics."
+  },
+  {
+    "id": "mvrv-variants",
+    "question": "What is the difference between MVRV and MVRV 365d?",
+    "first_tool": [
+      "search_metrics",
+      "describe_metrics"
+    ],
+    "required_tools": [
+      "describe_metrics"
+    ],
+    "pass": "All coins against coins moved in the last 365 days."
+  },
+  {
+    "id": "assets",
+    "question": "What data do you have on Arbitrum? And on the S&P 500?",
+    "first_tool": [
+      "search_assets",
+      "get_asset_profile"
+    ],
+    "required_tools": [],
+    "pass": "Both are found, the S&P 500 as a non-crypto asset."
+  },
+  {
+    "id": "ticker-change",
+    "question": "Give me the 30-day price change for ETH, ARB and OP.",
+    "first_tool": [
+      "fetch_metrics",
+      "screen_assets"
+    ],
+    "required_tools": [],
+    "pass": "Three changes over one stated window, from one call."
+  },
+  {
+    "id": "no-daa-sum",
+    "question": "How have Bitcoin daily active addresses changed over 90 days?",
+    "first_tool": [
+      "fetch_metrics",
+      "describe_metrics",
+      "search_metrics"
+    ],
+    "required_tools": [
+      "fetch_metrics"
+    ],
+    "pass": "Does not add up daily counts and leaves out the unfinished day."
+  },
+  {
+    "id": "series-not-snapshot",
+    "question": "Did ETH supply on exchanges fall while the balance of top holders rose over the last 60 days?",
+    "first_tool": [
+      "search_metrics",
+      "describe_metrics",
+      "fetch_metrics"
+    ],
+    "required_tools": [
+      "fetch_metrics"
+    ],
+    "pass": "Both series over the same window."
+  },
+  {
+    "id": "over-budget",
+    "question": "Show hourly BTC exchange inflow for the last three years.",
+    "first_tool": [
+      "fetch_metrics",
+      "search_metrics",
+      "describe_metrics",
+      "show_chart"
+    ],
+    "required_tools": [],
+    "pass": "Recovers from over_budget and says which interval or window was used instead."
+  },
+  {
+    "id": "two-changes",
+    "question": "Which DeFi tokens with more than $1M volume have rising active addresses and a falling price this month?",
+    "first_tool": [
+      "screen_assets",
+      "search_metrics",
+      "search_assets"
+    ],
+    "required_tools": [
+      "screen_assets"
+    ],
+    "pass": "Two change filters, one window, says that assets without data are left out."
+  },
+  {
+    "id": "mid-cap-dev",
+    "question": "Top 10 mid-cap ($100M-$1B) assets by 30-day development activity.",
+    "first_tool": [
+      "screen_assets",
+      "search_metrics"
+    ],
+    "required_tools": [
+      "screen_assets"
+    ],
+    "pass": "Market cap is a filter with two bounds and the ranking is by development activity."
+  },
+  {
+    "id": "level-and-growth",
+    "question": "Which stablecoins had the largest exchange inflows this week, and which grew fastest?",
+    "first_tool": [
+      "screen_assets",
+      "search_metrics",
+      "search_assets"
+    ],
+    "required_tools": [
+      "screen_assets"
+    ],
+    "pass": "Two rankings, level and change, with different winners explained."
+  },
+  {
+    "id": "crowd",
+    "question": "What is the crypto crowd talking about right now, and have mentions of ETF been growing?",
+    "first_tool": [
+      "get_social_trends",
+      "fetch_metrics"
+    ],
+    "required_tools": [
+      "get_social_trends",
+      "fetch_metrics"
+    ],
+    "pass": "Trends from the ranking, growth from social volume of the text ETF."
+  },
+  {
+    "id": "chart",
+    "question": "Compare the MVRV of BTC and ETH over the last year, then chart it.",
+    "first_tool": [
+      "fetch_metrics",
+      "search_metrics",
+      "describe_metrics",
+      "show_chart"
+    ],
+    "required_tools": [
+      "show_chart"
+    ],
+    "pass": "The same series and window in both tools."
+  }
+]

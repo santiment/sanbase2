@@ -102,6 +102,9 @@ defmodule SanbaseWeb.Router do
     )
 
     options("/oauth-protected-resource/mcp_dev", SanbaseWeb.OAuthController, :preflight)
+
+    get("/oauth-protected-resource/mcp2", SanbaseWeb.OAuthController, :mcp2_protected_resource)
+    options("/oauth-protected-resource/mcp2", SanbaseWeb.OAuthController, :preflight)
   end
 
   # OAuth 2.0 browser flow (authorize, consent, dev login)
@@ -152,13 +155,16 @@ defmodule SanbaseWeb.Router do
     forward("/", Sanbase.MCP.StreamableHTTPPlug)
   end
 
-  # v2 of the metrics MCP. It has no OAuth discovery and no plan restrictions yet, so
-  # it is not served in production.
-  if Mix.env() in [:dev, :test] do
-    scope "/mcp2" do
-      pipe_through(:mcp_auth)
-      forward("/", Sanbase.MCP2.StreamableHTTPPlug)
-    end
+  # v2 of the metrics MCP. It has no plan restrictions yet, so it is only for the team.
+  # It serves the same data as the API, so unlike the other team servers it needs no scope
+  # and takes API keys.
+  pipeline :mcp2_auth do
+    plug(Sanbase.MCP.TeamAuthPlug, resource_path: "/mcp2", access: Sanbase.MCP2.Access)
+  end
+
+  scope "/mcp2" do
+    pipe_through(:mcp2_auth)
+    forward("/", Sanbase.MCP2.StreamableHTTPPlug)
   end
 
   # Team-only knowledge MCP (FAQ, Academy, Insights, FAQ drafts)

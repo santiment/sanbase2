@@ -17,5 +17,8 @@ defmodule Sanbase.MCP2.Access do
   def allowed?(_user), do: false
 
   @spec denied_message() :: String.t()
-  def denied_message(), do: "This MCP server is available only to Santiment team members."
+  def denied_message(),
+    do:
+      "This MCP server is available only to Santiment team members. Sign in with your " <>
+        "@santiment.net account, or use https://api.santiment.net/mcp with any other account."
 end

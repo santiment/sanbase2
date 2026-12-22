@@ -18,6 +18,7 @@ defmodule Sanbase.MCP2.Server do
   alias Sanbase.MCP.Auth
   alias Sanbase.MCP2.Access
   alias Sanbase.MCP2.Error
+  alias Sanbase.MCP2.Instructions
   alias Sanbase.MCP2.Response
   alias Sanbase.MCP2.Tracking
   alias Sanbase.RequestContext
@@ -37,6 +38,9 @@ defmodule Sanbase.MCP2.Server do
   # The widgets of the last two tools, the same as in v1
   component(Sanbase.MCP.SocialTrendsUI)
   component(Sanbase.MCP.ChartUI)
+
+  @impl true
+  def server_instructions(), do: Instructions.text()
 
   @impl true
   def init(_client_info, %Frame{} = frame), do: {:ok, assign_current_user(frame)}

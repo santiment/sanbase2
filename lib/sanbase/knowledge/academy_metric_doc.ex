@@ -15,7 +15,7 @@ defmodule Sanbase.Knowledge.AcademyMetricDoc do
 
   # Bump when the output of `parse/1` changes. The pages are then fetched and parsed
   # again, without new chunks and embeddings.
-  @version 1
+  @version 2
 
   @metric_pages_prefix "src/content/docs/resources/metrics/"
   # Reference pages about access, latency and the like. They name metrics as examples.
@@ -127,7 +127,7 @@ defmodule Sanbase.Knowledge.AcademyMetricDoc do
     text
     |> String.replace(~r/\{\/\*.*?\*\/\}/s, "")
     |> String.replace(~r/!\[[^\]]*\]\([^)]*\)/, "")
-    |> String.replace(~r/\[([^\]]*)\]\((?:<[^>]*>|[^)]*)\)/, "\\1")
+    |> String.replace(~r/\[([^\]]*)\]\((?:<[^>]*>|(?:[^()]|\([^()]*\))*)\)/, "\\1")
     |> String.replace(~r/(\*\*|__)(.+?)\1/s, "\\2")
     |> String.replace("`", "")
     |> String.replace(~r/^\s*[-*]\s+/m, "")

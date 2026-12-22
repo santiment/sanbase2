@@ -9,6 +9,7 @@ defmodule Sanbase.MCP2.Query.Budget do
   alias Sanbase.MCP2.Error
   alias Sanbase.MCP2.Query.Engine
   alias Sanbase.MCP2.Query.Interval
+  alias Sanbase.MCP2.Query.Names
   alias Sanbase.MCP2.Query.Series
 
   @points_range 100..3_000
@@ -84,7 +85,8 @@ defmodule Sanbase.MCP2.Query.Budget do
         Enum.map(call.arguments.series, fn spec ->
           %{
             spec
-            | metric: Map.fetch!(variants, spec.metric |> String.trim() |> String.downcase())
+            | metric:
+                Map.fetch!(variants, Names.canonical_metric(spec.metric, Map.keys(variants)))
           }
         end)
 

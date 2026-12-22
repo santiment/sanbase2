@@ -45,6 +45,8 @@ defmodule SanbaseWeb.OAuthController do
   def dev_protected_resource(conn, _params),
     do: protected_resource_json(conn, "/mcp_dev", ["mcp:dev"])
 
+  def mcp2_protected_resource(conn, _params), do: protected_resource_json(conn, "/mcp2")
+
   defp protected_resource_json(conn, path, scopes_supported \\ nil) do
     backend_url = Config.module_get(SanbaseWeb.Endpoint, :backend_url)
 

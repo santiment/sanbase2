@@ -19,6 +19,7 @@ defmodule Sanbase.MCP2.Tools.SearchAssets do
   alias Sanbase.MCP2.Catalog.MetricIndex
   alias Sanbase.MCP2.Csv
   alias Sanbase.MCP2.Error
+  alias Sanbase.MCP2.Query.Names
   alias Sanbase.MCP2.Response
   alias Sanbase.Metric
 
@@ -236,8 +237,8 @@ defmodule Sanbase.MCP2.Tools.SearchAssets do
   defp slugs_with_metric(nil, _user), do: {:ok, nil}
 
   defp slugs_with_metric(metric, user) do
-    metric = metric |> String.trim() |> String.downcase()
     known = Enum.map(MetricIndex.visible_entries(user.metric_access_level), & &1.metric)
+    metric = Names.canonical_metric(metric, known)
 
     if metric in known do
       load_slugs_with_metric(metric)

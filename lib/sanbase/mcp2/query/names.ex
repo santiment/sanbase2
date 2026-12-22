@@ -20,7 +20,7 @@ defmodule Sanbase.MCP2.Query.Names do
   def find_metric(nil, _by_name), do: invalid("metric is required.")
 
   def find_metric(metric, by_name) do
-    name = metric |> String.trim() |> String.downcase()
+    name = canonical_metric(metric, Map.keys(by_name))
 
     with :error <- Map.fetch(by_name, name) do
       hint =
@@ -31,6 +31,20 @@ defmodule Sanbase.MCP2.Query.Names do
 
       {:error, Error.permanent(:unknown_metric, "#{inspect(metric)} is not a metric.", [hint])}
     end
+  end
+
+  @doc """
+  The name as the catalog spells it, the given one when it is not known. Case is ignored, but
+  some names have capital letters: `holders_distribution_100k_to_1M`.
+  """
+  @spec canonical_metric(String.t(), [String.t()]) :: String.t()
+  def canonical_metric(metric, known) do
+    name = String.trim(metric)
+    downcased = String.downcase(name)
+
+    if name in known,
+      do: name,
+      else: Enum.find(known, name, &(String.downcase(&1) == downcased))
   end
 
   @doc "The aggregation with this name, the default one of the metric for nil."

@@ -4,8 +4,8 @@ defmodule Sanbase.MCP2.Catalog.MetricSearch do
   external call.
 
   Every query word is looked for in the metric name, the human readable name, the
-  hand-written keywords, the group, the summary and the category. Rare words weigh more than common ones, and entries that
-  match more of the query rank higher. The exact metric name always comes first.
+  hand-written keywords, the group, the summary and the category. Rare words weigh more
+  than common ones, and entries that match more of the query rank higher. The exact metric name always comes first.
   Words that no entry has are ignored, see `unmatched_words/2`.
   """
 
@@ -33,8 +33,9 @@ defmodule Sanbase.MCP2.Catalog.MetricSearch do
   @exact_name_score 1_000.0
   # The large assets are here because they name the subject and not the measure: without
   # it "is bitcoin overvalued" finds only the metrics with bitcoin in the name.
-  @stopwords ~w(bitcoin ethereum a an and are at by does for from how i in is it many me metric metrics
-    much of on or per show tell that the to use using what which with)
+  @stopwords ~w(bitcoin ethereum a about an and are as at by certain count do does for from given how i in is
+    it many me metric metrics more much number of on or particular people per project show single
+    specific such tell than that the to use using what which with working)
 
   @doc """
   The words of each searched field. Kept in the index as `search_words`, so a search
@@ -58,7 +59,7 @@ defmodule Sanbase.MCP2.Catalog.MetricSearch do
 
     documents
     |> Enum.map(fn {entry, document} ->
-      if entry.metric == exact_name,
+      if String.downcase(entry.metric) == exact_name,
         do: {entry, @exact_name_score},
         else: {entry, score(document, weights)}
     end)

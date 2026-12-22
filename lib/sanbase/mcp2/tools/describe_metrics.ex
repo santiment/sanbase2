@@ -99,8 +99,6 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
   # Arguments
 
   defp validate_metrics(metrics) do
-    metrics = metrics |> Enum.map(&(&1 |> String.trim() |> String.downcase())) |> Enum.uniq()
-
     if length(metrics) in 1..@max_metrics do
       {:ok, metrics}
     else
@@ -113,8 +111,9 @@ defmodule Sanbase.MCP2.Tools.DescribeMetrics do
 
   defp find_metrics(metrics, entries) do
     by_name = Map.new(entries, &{&1.metric, &1})
-    {found, not_found} = Enum.split_with(metrics, &Map.has_key?(by_name, &1))
     names = Map.keys(by_name)
+    metrics = metrics |> Enum.map(&Names.canonical_metric(&1, names)) |> Enum.uniq()
+    {found, not_found} = Enum.split_with(metrics, &Map.has_key?(by_name, &1))
 
     case {found, not_found} do
       {[], [first | _]} ->

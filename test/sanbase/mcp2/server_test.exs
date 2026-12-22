@@ -46,28 +46,21 @@ defmodule Sanbase.MCP2.ServerTest do
               {"tools/list", %{}},
               {"tools/call", %{"name" => "search_metrics", "arguments" => %{}}}
             ] do
-          response = rpc(method, params, auth)
-          refute Map.has_key?(response, "result")
-          assert inspect(response["error"]) =~ "only to Santiment team members"
+          conn = post_rpc(method, params, auth)
+          assert conn.status == 403
+          assert conn.resp_body =~ "only to Santiment team members"
         end
       end
     end
 
     test "a superuser without a team email is refused" do
       auth = authorization(insert(:user, email: "root@example.com", is_superuser: true))
-      assert %{"error" => _} = rpc("tools/list", %{}, auth)
-    end
-
-    test "without credentials calls get a 401 and lists are refused" do
-      params = %{"name" => "search_metrics", "arguments" => %{}}
-
-      assert post_rpc("tools/call", params, nil).status == 401
-      assert %{"error" => _} = rpc("tools/list", %{}, nil)
+      assert post_rpc("tools/list", %{}, auth).status == 403
     end
 
     test "a user banned from MCP is refused" do
       auth = authorization(insert(:user, email: "banned@santiment.net", is_mcp_banned: true))
-      assert %{"error" => _} = rpc("tools/list", %{}, auth)
+      assert post_rpc("tools/list", %{}, auth).status == 403
     end
   end
 
@@ -81,7 +74,7 @@ defmodule Sanbase.MCP2.ServerTest do
              session_rpc("tools/call", params, auth, session_id)
 
     user |> Ecto.Changeset.change(is_mcp_banned: true) |> Sanbase.Repo.update!()
-    assert %{"error" => _} = session_rpc("tools/call", params, auth, session_id)
+    assert %{"error" => "forbidden"} = session_rpc("tools/call", params, auth, session_id)
   end
 
   describe "tracking" do

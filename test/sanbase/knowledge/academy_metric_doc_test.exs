@@ -20,7 +20,7 @@ defmodule Sanbase.Knowledge.AcademyMetricDocTest do
 
   ### Exchange Balance
 
-  The [inflow](/metrics/inflow) minus the **outflow**.
+  The [inflow](/metrics/inflow?q=(a)%20b) minus the **outflow**.
 
   ## How to read it
 

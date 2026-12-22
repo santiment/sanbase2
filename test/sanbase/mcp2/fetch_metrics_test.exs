@@ -202,7 +202,36 @@ defmodule Sanbase.MCP2.FetchMetricsTest do
     end
   end
 
+  test "names with capital letters, in any case", %{auth: auth} do
+    stub_values([1, 2, 3])
+    metric = "holders_distribution_100k_to_1M"
+    Mimic.stub(Metric, :available_group_slugs, fn _ -> {:ok, []} end)
+    Mimic.stub(Metric, :available_non_crypto_asset_slugs, fn _ -> {:ok, []} end)
+
+    for name <- [metric, String.downcase(metric), " HOLDERS_distribution_100K_to_1m "] do
+      assert {:ok, text} = fetch(auth, series(name, %{"asset" => "bitcoin"}))
+      assert text =~ metric
+
+      assert {:ok, text} = call_tool("describe_metrics", %{"metrics" => [name]}, auth)
+      assert text =~ "## #{metric} "
+
+      assert {:ok, _} = call_tool("search_assets", %{"has_metric" => name}, auth)
+      assert {:ok, text} = call_tool("search_metrics", %{"query" => name, "limit" => 1}, auth)
+      assert text =~ "- **#{metric}**"
+    end
+  end
+
   describe "series that cannot be served" do
+    test "the known assets of a metric do not have all the non-crypto ones", %{auth: auth} do
+      insert(:non_crypto_asset, slug: "s-and-p-500", name: "S&P 500")
+      expire_caches()
+      Mimic.stub(Metric, :available_non_crypto_asset_slugs, fn _ -> {:ok, ["gold"]} end)
+
+      stub_values([7100, 7200, 7300])
+      assert {:ok, text} = fetch(auth, price("s-and-p-500"))
+      assert inventory(text, "s1")["status"] == "observed"
+    end
+
     test "one failed series does not take the others away", %{auth: auth} do
       Mimic.stub(Metric, :available_slugs, fn _ -> {:ok, ["bitcoin"]} end)
 

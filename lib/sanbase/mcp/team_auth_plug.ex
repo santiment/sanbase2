@@ -1,6 +1,6 @@
 defmodule Sanbase.MCP.TeamAuthPlug do
   @moduledoc """
-  Restricts a team-only MCP endpoint (`/mcp_knowledge`, `/mcp_dev`) to team members, for
+  Restricts a team-only MCP endpoint (`/mcp_knowledge`, `/mcp_dev`, `/mcp2`) to team members, for
   every method. No or invalid credentials get a 401 that starts OAuth; non-team users get
   a 403.
 
@@ -8,8 +8,9 @@ defmodule Sanbase.MCP.TeamAuthPlug do
     * `:resource_path` (required) - the endpoint path, e.g. `"/mcp_dev"`. The 401 points
       OAuth clients at `/.well-known/oauth-protected-resource<resource_path>`.
     * `:access` (required) - a module with `allowed?/1` and `denied_message/0`.
-    * `:scope` (required) - OAuth scope required on bearer tokens (e.g. `"mcp:dev"`),
-      preventing tokens issued for `/mcp` from being replayed on team-only endpoints.
+    * `:scope` - OAuth scope required on bearer tokens (e.g. `"mcp:dev"`), preventing
+      tokens issued for `/mcp` from being replayed on team-only endpoints. Without it
+      every OAuth token and API key of an allowed user is accepted.
   """
   @behaviour Plug
 
@@ -22,7 +23,7 @@ defmodule Sanbase.MCP.TeamAuthPlug do
     %{
       resource_path: Keyword.fetch!(opts, :resource_path),
       access: Keyword.fetch!(opts, :access),
-      scope: Keyword.fetch!(opts, :scope)
+      scope: Keyword.get(opts, :scope)
     }
   end
 
@@ -64,7 +65,8 @@ defmodule Sanbase.MCP.TeamAuthPlug do
     put_resp_header(
       conn,
       "www-authenticate",
-      ~s(Bearer resource_metadata="#{resource_metadata_url}", scope="#{scope}")
+      ~s(Bearer resource_metadata="#{resource_metadata_url}") <>
+        if(scope, do: ~s(, scope="#{scope}"), else: "")
     )
   end
 

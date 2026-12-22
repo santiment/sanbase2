@@ -406,15 +406,21 @@ defmodule Sanbase.MCP2.Query.Engine do
 
   # nil when it is not known
   defp covered?(%Series{query: %{slug: slug}, metric: metric}) do
+    type = with %{type: type} <- AssetIndex.get(slug), do: type
+
     available =
-      case AssetIndex.get(slug) do
-        %{type: :group} -> Metric.available_group_slugs(metric)
-        %{type: :non_crypto} -> Metric.available_non_crypto_asset_slugs(metric)
+      case type do
+        :group -> Metric.available_group_slugs(metric)
+        :non_crypto -> Metric.available_non_crypto_asset_slugs(metric)
         _ -> Metric.available_slugs(metric)
       end
 
-    # An empty list means that the adapter cannot tell
-    with {:ok, [_ | _] = slugs} <- available, do: slug in slugs, else: (_ -> nil)
+    # An empty list means that the adapter cannot tell. The list for non-crypto assets is not
+    # complete: price_usd of s-and-p-500 has values and is not in it.
+    case available do
+      {:ok, [_ | _] = slugs} -> slug in slugs or if(type == :non_crypto, do: nil, else: false)
+      _ -> nil
+    end
   rescue
     _ -> nil
   end

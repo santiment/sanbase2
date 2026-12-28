@@ -43,6 +43,7 @@ mix test --failed                   # rerun failures
 ./test_parallel.sh 4 --recreate-db  # the same, after a schema change
 MIX_TEST_PARTITION=77 mix test ...  # separate test database, e.g. for a second worktree
 mix ecto.gen.migration add_x_to_y   # always generate migrations
+mix help Enum.at                    # docs of a task, module or function
 iex -S mix phx.server               # local server on port 4000
 bin/build_assets.sh                 # rebuild the admin CSS and JS
 ```
@@ -83,9 +84,7 @@ structs in a key.
 - Use `Req` for new HTTP code. `HTTPoison` and `Tesla` remain in older modules; don't add new uses, and don't migrate old ones as a side effect.
 - Don't add dependencies unless asked. Use the standard library for dates in new code, although older code uses `Timex`.
 - One module per file. Nested modules can cause cyclic compile-time dependencies.
-- Lists have no index access (`list[i]`): use `Enum.at/2` or pattern matching. Structs have no `struct[:field]`: use `struct.field`.
-- Bind the result of `if`, `case` and `cond`. Rebinding a variable inside the block has no effect outside it.
-- Use `with` to chain `{:ok, _}` / `{:error, _}` steps, and `cond` or `case` instead of `else if`, which does not exist.
+- Use `with` to chain `{:ok, _}` / `{:error, _}` steps.
 - Never call `String.to_atom/1` on user input.
 - Predicates end in `?`. Keep `is_` for guards.
 - For concurrent work use `Task.async_stream/3`. Set the timeout explicitly.
@@ -93,10 +92,8 @@ structs in a key.
 ## Ecto and migrations
 
 - Preload associations that templates and resolvers use.
-- Schema fields use `:string` for text columns too.
 - Read changeset fields with `Ecto.Changeset.get_field/2`.
 - Fields set by the code, such as `user_id`, must not be in `cast`. Set them explicitly.
-- `validate_number/2` has no `:allow_nil` option and needs none: validations skip unchanged and nil fields.
 - Deploying a migration must not change behavior until something is configured. Give new columns a default that keeps the current behavior.
 - `mix ecto.migrate` dumps the whole local database into `priv/repo/structure.sql`. Commit only the lines that belong to your migration.
 
@@ -109,7 +106,7 @@ structs in a key.
   - Modules in `@copied_modules` in `test/support/mimic_helpers.ex`: `Sanbase.MimicHelpers`. Works in async tests. Never mock these with `with_mock`.
   - Anything else: `Sanbase.Mock`, with `async: false`.
 - Start processes with `start_supervised!/1`.
-- Don't wait with `Process.sleep/1`. Monitor the process and assert on `:DOWN`, call `:sys.get_state/1`, or use `Sanbase.TestHelpers.eventually/2`.
+- Don't wait with `Process.sleep/1`. Monitor the process and assert on `:DOWN`, call `:sys.get_state/1` (`render(view)` for a LiveView), or use `Sanbase.TestHelpers.eventually/2`.
 
 ## Phoenix and LiveView
 

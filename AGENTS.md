@@ -1,353 +1,134 @@
-This is a web application built with the Phoenix web framework.
+# Sanbase backend: instructions for AI agents
 
-## Project guidelines
+Sanbase is Santiment's Elixir/Phoenix backend. It serves the public GraphQL API, runs scrapers and
+alerts, hosts the admin panel and MCP servers, and integrates with Kafka, Stripe, Discord and Telegram.
 
-- When you are done with all changes, run the `mix precommit` alias and fix any pending issues
-- Use the already included `Req` library for HTTP requests. **Avoid** `:httpoison`, `:tesla` and `:httpc` — Req is the preferred HTTP client for Phoenix apps
+**This repository is public.** Never put secrets, customer data, internal incident details or
+descriptions of an unfixed vulnerability in code, tests, commits or PRs.
 
-### Phoenix v1.8
+## Safety rules
 
-- **Always** begin LiveView templates with `<Layouts.app flash={@flash} ...>`, which wraps all inner content. `Layouts` is already aliased in `sanbase_web.ex`, so don't alias it again
-- If you get errors about a missing `current_scope` assign, the route is in the wrong `live_session` or you didn't pass `current_scope` to `<Layouts.app>`. **Always** fix it by moving the route to the proper `live_session` and passing `current_scope` as needed
-- Phoenix v1.8 moved `<.flash_group>` to the `Layouts` module. **Never** call it outside `layouts.ex`
-- `core_components.ex` provides `<.icon name="hero-x-mark" class="w-5 h-5"/>` for hero icons. **Always** use `<.icon>`, **never** `Heroicons` modules or similar
-- **Always** use the imported `<.input>` component from `core_components.ex` for form inputs — it saves steps and prevents errors. If you pass your own `class`, no default classes are inherited, so your classes must fully style the input
+- **Never run anything against a stage or production database.** That includes queries, migrations, mix tasks and booting the app. Give the command to a person instead.
+- **Check the database host first.** `.env` and `.env.<mix_env>` override shell variables, and a developer's `.env.dev` may point `DATABASE_URL` or `CLICKHOUSE_*` at a remote host. Never print those lines: they contain credentials.
+- In `.env` files an unquoted value is cut at `#`. Quote values that contain one, such as passwords.
+- The `database_safety` task guards `mix test`, `mix ecto.*` and `mix load_test.*`. It does **not** guard `mix run`, `iex -S mix` or `mix phx.server`.
+- `mix ecto.setup` **drops** the database. Run it only on a local one.
+- Commit, push or open a PR only when asked.
 
-### JS and CSS
+## Before you say you are done
 
-- **Use Tailwind CSS classes and custom CSS rules** to create polished, responsive, visually stunning interfaces
-- Tailwind v4 **no longer needs a `tailwind.config.js`** and uses a new import syntax in `app.css`. **Always use and maintain it**:
+There is no `mix precommit` alias. Run:
 
-      @import "tailwindcss" source(none);
-      @source "../js";
-      @source "../../lib/sanbase_web.ex";
-      @source "../../lib/sanbase_web";
+```bash
+mix format
+mix compile                     # no new warnings
+mix credo                       # no new issues in the files you changed
+mix test test/path/to_test.exs  # the tests your change affects
+```
 
-- **Never** use `@apply` in raw CSS
-- **Always** hand-write your own Tailwind-based components instead of using daisyUI, for a unique, world-class design
-- Only the `app.js` and `app.css` bundles are supported:
-  - You cannot reference external vendored script `src` or link `href` in the layouts
-  - Import vendor deps into `app.js` and `app.css` to use them
-  - **Never write inline `<script>` tags in templates** (use colocated hooks, see below)
+Run the full suite with `./test_parallel.sh` for wide changes. Report what you ran and what you did not.
+Keep the diff small: no unrelated refactoring, no comments that repeat the code, no near-duplicate tests.
 
-### UI/UX & design
+## Working style
 
-- **Produce world-class UI** focused on usability, aesthetics and modern design principles
-- Add **subtle micro-interactions** (button hover effects, smooth transitions)
-- Ensure **clean typography, spacing and layout balance** for a refined, premium look
-- Focus on **delightful details** like hover effects, loading states and smooth page transitions
+- When debugging, start from the reported symptom and the exact input. Don't open with generic causes.
+- When editing documentation, never remove existing content silently. List what goes and ask first.
+
+## Commands
+
+```bash
+mix test test/path/to_test.exs:42   # one test
+mix test --failed                   # rerun failures
+./test_parallel.sh                  # full suite in 4 partitions, like CI
+./test_parallel.sh 4 --recreate-db  # the same, after a schema change
+MIX_TEST_PARTITION=77 mix test ...  # separate test database, e.g. for a second worktree
+mix ecto.gen.migration add_x_to_y   # always generate migrations
+iex -S mix phx.server               # local server on port 4000
+bin/build_assets.sh                 # rebuild the admin CSS and JS
+```
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `lib/sanbase/` | Business logic, one directory per context |
+| `lib/sanbase/application/` | Supervision trees, one per container type |
+| `lib/sanbase_web/graphql/` | Schema (`schema/queries`, `schema/types`), `resolvers`, `middlewares`, `cache`, `dataloader` |
+| `lib/sanbase_web/live/`, `generic_admin/` | Admin panel: LiveViews and generated resource pages |
+| `lib/sanbase/clickhouse/metric/` | Metric adapter and SQL for ClickHouse metrics |
+| `lib/sanbase/metric/` | Metric dispatch and the metric registry |
+| `lib/sanbase/billing/` | Plans, subscriptions and access rules |
+| `lib/sanbase/mcp/` | MCP servers and tools |
+| `test/support/` | Case templates, factories, mocks |
+
+## Architecture
+
+- **Container types.** One image runs as `web`, `admin`, `scrapers`, `signals` (alerts), `queries` or `mcp`, chosen by `CONTAINER_TYPE`; development uses `all`. A process or repo you need may not be started in every type: check `lib/sanbase/application/`.
+- **Two databases.** `Sanbase.Repo` is Postgres and holds the app's own data. `Sanbase.ClickhouseRepo` is ClickHouse: other services write the metric data and this app only reads it. SQL written by users runs through per-plan read-only repos such as `Sanbase.ClickhouseRepo.FreeUser`.
+- **Metrics** are defined in the metric registry, a Postgres table managed in the admin panel, or in code by an adapter such as `Sanbase.SocialData.MetricAdapter`. There are no metric JSON files. Registry changes go through change requests, not direct table writes.
+- **Access** depends on product (SanAPI or Sanbase), plan, and the status and version of the metric. Use the shared functions in `lib/sanbase/billing/`, never a hard-coded plan name.
+- **GraphQL requests** pass `AuthPlug` (JWT, API key or basic auth), `ContextPlug` (user, product, permissions) and `RequestHaltPlug` (rate limits) before the resolvers. Batch N+1 loads with the Dataloader sources in `lib/sanbase_web/graphql/dataloader/`.
+- **Events.** Contexts emit events through `Sanbase.EventBus`; subscribers handle side effects asynchronously.
+
+### GraphQL caching
+
+`cache_resolve` shares a result between all callers with the same key. If the result depends on
+anything besides the arguments and the parent, add the matching option, such as
+`include_subscription_in_key: true` or `include_user_id_in_key: true`. Without it the resolver runs as
+an anonymous FREE caller. Never cache user-specific data under a shared key, and never put whole
+structs in a key.
 
 ## Elixir
 
-- Lists **do not support index-based access** via the access syntax:
+- Use `Req` for new HTTP code. `HTTPoison` and `Tesla` remain in older modules; don't add new uses, and don't migrate old ones as a side effect.
+- Don't add dependencies unless asked. Use the standard library for dates in new code, although older code uses `Timex`.
+- One module per file. Nested modules can cause cyclic compile-time dependencies.
+- Lists have no index access (`list[i]`): use `Enum.at/2` or pattern matching. Structs have no `struct[:field]`: use `struct.field`.
+- Bind the result of `if`, `case` and `cond`. Rebinding a variable inside the block has no effect outside it.
+- Use `with` to chain `{:ok, _}` / `{:error, _}` steps, and `cond` or `case` instead of `else if`, which does not exist.
+- Never call `String.to_atom/1` on user input.
+- Predicates end in `?`. Keep `is_` for guards.
+- For concurrent work use `Task.async_stream/3`. Set the timeout explicitly.
 
-      # INVALID
-      mylist = ["blue", "green"]
-      mylist[i]
+## Ecto and migrations
 
-      # VALID — use Enum.at, pattern matching or List
-      Enum.at(mylist, i)
-
-- Variables are immutable but can be rebound. For block expressions (`if`, `case`, `cond`, ...) you **must** bind the result to a variable to use it — rebinding inside the expression has no effect outside it:
-
-      # INVALID: rebinding inside the `if`, the result is never assigned
-      if connected?(socket) do
-        socket = assign(socket, :val, val)
-      end
-
-      # VALID: bind the result of the `if`
-      socket =
-        if connected?(socket) do
-          assign(socket, :val, val)
-        end
-
-- **Never** nest multiple modules in the same file — it can cause cyclic dependencies and compilation errors
-- **Never** use map access syntax (`struct[:field]`) on structs; they don't implement Access by default. Access fields directly (`my_struct.field`) or use higher-level APIs where they exist, such as `Ecto.Changeset.get_field/2` for changesets
-- The standard library covers date and time — check the docs for `Time`, `Date`, `DateTime` and `Calendar`. **Never** install extra dependencies unless asked, except `date_time_parser` for date/time parsing
-- Don't use `String.to_atom/1` on user input (memory leak risk)
-- Predicate function names end with `?` and don't start with `is_`. Reserve names like `is_thing` for guards
-- OTP primitives like `DynamicSupervisor` and `Registry` require a name in the child spec, e.g. `{DynamicSupervisor, name: MyApp.MyDynamicSup}`, then `DynamicSupervisor.start_child(MyApp.MyDynamicSup, child_spec)`
-- Use `Task.async_stream(collection, callback, options)` for concurrent enumeration with back-pressure. Most of the time pass `timeout: :infinity`
-
-## Mix
-
-- Read a task's docs and options (`mix help task_name`) before using it
-- To debug test failures, run a single file with `mix test test/my_test.exs` or rerun failures with `mix test --failed`
-- `mix deps.clean --all` is **almost never needed**. **Avoid** it unless you have a good reason
+- Preload associations that templates and resolvers use.
+- Schema fields use `:string` for text columns too.
+- Read changeset fields with `Ecto.Changeset.get_field/2`.
+- Fields set by the code, such as `user_id`, must not be in `cast`. Set them explicitly.
+- `validate_number/2` has no `:allow_nil` option and needs none: validations skip unchanged and nil fields.
+- Deploying a migration must not change behavior until something is configured. Give new columns a default that keeps the current behavior.
+- `mix ecto.migrate` dumps the whole local database into `priv/repo/structure.sql`. Commit only the lines that belong to your migration.
 
 ## Tests
 
-- **Always** use `start_supervised!/1` to start processes in tests — it guarantees cleanup between tests
-- **Avoid** `Process.sleep/1` and `Process.alive?/1` in tests:
-  - To wait for a process to finish, **always** monitor it and assert on the DOWN message:
-
-        ref = Process.monitor(pid)
-        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-
-  - To synchronize before the next call, **always** use `_ = :sys.get_state/1` to ensure the process has handled prior messages
-
-## Phoenix
-
-- Router `scope` blocks take an optional alias that is prefixed to every route inside. Keep this in mind to avoid duplicate module prefixes — you **never** need your own `alias` for routes:
-
-      scope "/admin", AppWeb.Admin do
-        pipe_through :browser
-
-        live "/users", UserLive, :index  # points to AppWeb.Admin.UserLive
-      end
-
-- `Phoenix.View` is no longer needed or included — don't use it
-
-## Ecto
-
-- **Always** preload associations in queries when templates access them (e.g. `message.user.email`)
-- Remember `import Ecto.Query` and other supporting modules in `seeds.exs`
-- `Ecto.Schema` fields use `:string` even for `:text` columns: `field :name, :string`
-- `Ecto.Changeset.validate_number/2` **does not support `:allow_nil`**. It isn't needed: validations only run when the field has a non-nil change
-- **Always** use `Ecto.Changeset.get_field(changeset, :field)` to read changeset fields
-- Programmatically set fields such as `user_id` must **not** be listed in `cast` or similar (security). Set them explicitly when creating the struct
-- **Always** generate migrations with `mix ecto.gen.migration migration_name_using_underscores` so the correct timestamp and conventions are applied
-
-## Phoenix HTML (HEEx)
-
-- Templates **always** use `~H` or `.html.heex` files, **never** `~E`
-- **Always** build forms with the imported `Phoenix.Component.form/1` and `Phoenix.Component.inputs_for/1`. **Never** use the outdated `Phoenix.HTML.form_for` or `Phoenix.HTML.inputs_for`
-- **Always** add unique DOM IDs to key elements (forms, buttons, etc.) so tests can use them: `<.form for={@form} id="product-form">`
-- For app-wide template imports/aliases, add them to the `html_helpers` block in `sanbase_web.ex`; they become available to all LiveViews, LiveComponents and modules that `use SanbaseWeb, :html`
-- Elixir has `if/else` but **no `else if` or `elsif`**. **Always** use `cond` or `case` for multiple conditions:
-
-      <%!-- INVALID --%>
-      <%= if condition do %>
-        ...
-      <% else if other_condition %>
-        ...
-      <% end %>
-
-      <%!-- VALID --%>
-      <%= cond do %>
-        <% condition -> %>
-          ...
-        <% condition2 -> %>
-          ...
-        <% true -> %>
-          ...
-      <% end %>
-
-- Literal `{` or `}` need an annotation. To show a code snippet in `<pre>` or `<code>`, **always** add `phx-no-curly-interpolation` to the parent tag. Inside it you can use `{` and `}` unescaped, and `<%= ... %>` still works:
-
-      <code phx-no-curly-interpolation>
-        let obj = {key: "val"}
-      </code>
-
-- Class attrs support lists, and you **must** use the `[...]` syntax for multiple or conditional classes. **Always** wrap `if` inside `{...}` expressions in parens:
-
-      <a class={[
-        "px-2 text-white",
-        @some_flag && "py-5",
-        if(@other_condition, do: "border-red-500", else: "border-blue-100"),
-        ...
-      ]}>Text</a>
-
-      <%!-- INVALID: missing [ and ] raises a compile error --%>
-      <a class={
-        "px-2 text-white",
-        @some_flag && "py-5"
-      }> ...
-
-- **Never** use `<% Enum.each %>` or non-`for` comprehensions to generate template content. **Always** use `<%= for item <- @collection do %>`
-- **Always** use HEEx comments: `<%!-- comment --%>`
-- Interpolation: `<%= ... %>` **only** works in tag bodies. **Always** use `{...}` in attributes and for values in tag bodies, and `<%= ... %>` for block constructs (`if`, `cond`, `case`, `for`) in tag bodies:
-
-      <div id={@id}>
-        {@my_assign}
-        <%= if @some_block_condition do %>
-          {@another_assign}
-        <% end %>
-      </div>
-
-      <%!-- INVALID: syntax error --%>
-      <div id="<%= @invalid_interpolation %>">
-        {if @invalid_block_construct do}
-        {end}
-      </div>
-
-## Phoenix LiveView
-
-- **Never** use the deprecated `live_redirect` and `live_patch`. Use `<.link navigate={href}>` and `<.link patch={href}>` in templates, and `push_navigate` and `push_patch` in LiveViews
-- **Avoid LiveComponents** unless you have a strong, specific need
-- Name LiveViews with a `Live` suffix, like `AppWeb.WeatherLive`. The default `:browser` scope is **already aliased** with `AppWeb`, so the route is just `live "/weather", WeatherLive`
-
-### Streams
-
-- **Always** use streams for collections instead of assigning plain lists, to avoid memory ballooning and runtime termination:
-  - append N items: `stream(socket, :messages, [new_msg])`
-  - reset with new items (e.g. filtering): `stream(socket, :messages, [new_msg], reset: true)`
-  - prepend: `stream(socket, :messages, [new_msg], at: -1)`
-  - delete: `stream_delete(socket, :messages, msg)`
-- In the template, the parent element **must** have `phx-update="stream"` and a DOM id, and children consume `@streams.stream_name`, using the stream id as their DOM id:
-
-      <div id="messages" phx-update="stream">
-        <div :for={{id, msg} <- @streams.messages} id={id}>
-          {msg.text}
-        </div>
-      </div>
-
-- Streams are **not enumerable** — no `Enum.filter/2` or `Enum.reject/2`. To filter, prune or refresh items, **refetch the data and re-stream the whole collection with `reset: true`**:
-
-      def handle_event("filter", %{"filter" => filter}, socket) do
-        messages = list_messages(filter)
-
-        {:noreply,
-         socket
-         |> assign(:messages_empty?, messages == [])
-         |> stream(:messages, messages, reset: true)}
-      end
-
-- Streams **don't support counting or empty states**. Track counts in a separate assign. For empty states, use Tailwind — this only works if the empty state is the only other element alongside the `:for`:
-
-      <div id="tasks" phx-update="stream">
-        <div class="hidden only:block">No tasks yet</div>
-        <div :for={{id, task} <- @streams.tasks} id={id}>
-          {task.name}
-        </div>
-      </div>
-
-- When an assign change should affect content inside streamed items, you **must** re-stream those items along with the assign:
-
-      def handle_event("edit_message", %{"message_id" => message_id}, socket) do
-        message = Chat.get_message!(message_id)
-        edit_form = to_form(Chat.change_message(message, %{content: message.content}))
-
-        # re-insert so the @editing_message_id check re-renders for this item
-        {:noreply,
-         socket
-         |> stream_insert(:messages, message)
-         |> assign(:editing_message_id, String.to_integer(message_id))
-         |> assign(:edit_form, edit_form)}
-      end
-
-  And in the template:
-
-      <div id="messages" phx-update="stream">
-        <div :for={{id, message} <- @streams.messages} id={id} class="flex group">
-          {message.username}
-          <%= if @editing_message_id == message.id do %>
-            <.form for={@edit_form} id="edit-form-#{message.id}" phx-submit="save_edit">
-              ...
-            </.form>
-          <% end %>
-        </div>
-      </div>
-
-- **Never** use the deprecated `phx-update="append"` or `phx-update="prepend"`
-
-### JavaScript interop
-
-- If a `phx-hook` manages its own DOM, you **must** also set `phx-update="ignore"`
-- **Always** give a `phx-hook` element a unique DOM id, otherwise compilation fails
-
-Hooks come in two flavors: colocated hooks defined inline in HEEx, and external hooks passed to the `LiveSocket` constructor.
-
-#### Colocated hooks
-
-**Never** write raw `<script>` tags in HEEx — they're incompatible with LiveView. **Always** use a colocated hook (`:type={Phoenix.LiveView.ColocatedHook}`). They're bundled into `app.js` automatically, and their names **must** start with `.`:
-
-    <input type="text" name="user[phone_number]" id="user-phone-number" phx-hook=".PhoneNumber" />
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".PhoneNumber">
-      export default {
-        mounted() {
-          this.el.addEventListener("input", e => {
-            let match = this.el.value.replace(/\D/g, "").match(/^(\d{3})(\d{3})(\d{4})$/)
-            if(match) {
-              this.el.value = `${match[1]}-${match[2]}-${match[3]}`
-            }
-          })
-        }
-      }
-    </script>
-
-#### External hooks
-
-External hooks (`<div id="myhook" phx-hook="MyHook">`) **must** be placed in `assets/js/` and passed to the `LiveSocket` constructor:
-
-    const MyHook = {
-      mounted() { ... }
-    }
-    let liveSocket = new LiveSocket("/live", Socket, {
-      hooks: { MyHook }
-    });
-
-#### Pushing events
-
-Use `push_event/3` to send data to a hook. **Always** rebind or return the socket so the event isn't lost:
-
-    socket = push_event(socket, "my_event", %{...})
-
-    # or
-    def handle_event("some_event", _, socket) do
-      {:noreply, push_event(socket, "my_event", %{...})}
-    end
-
-The hook receives it with `this.handleEvent`:
-
-    mounted() {
-      this.handleEvent("my_event", data => console.log("from server:", data));
-    }
-
-Clients can push to the server and get a reply with `this.pushEvent`:
-
-    mounted() {
-      this.el.addEventListener("click", e => {
-        this.pushEvent("my_event", { one: 1 }, reply => console.log("got reply from server:", reply));
-      })
-    }
-
-    # server side
-    def handle_event("my_event", %{"one" => 1}, socket) do
-      {:reply, %{two: 2}, socket}
-    end
-
-### LiveView tests
-
-- Use `Phoenix.LiveViewTest` and `LazyHTML` (included) for assertions. Drive form tests with `render_submit/2` and `render_change/2`
-- Plan tests step by step, splitting major cases into small, isolated files. Start with tests that check content exists, then add interaction tests
-- **Always** reference the DOM IDs you added in templates in `element/2`, `has_element?/2`, selectors, etc.
-- **Never** test against raw HTML. **Always** use `element/2`, `has_element?/2` and similar: `assert has_element?(view, "#my-form")`
-- Prefer testing for key elements over text content (which changes), and outcomes over implementation details
-- Components like `<.form>` may produce different HTML than you expect. Test against the actual output, not your mental model
-- When debugging selector failures, print the actual HTML but narrow it with `LazyHTML` selectors:
-
-      html = render(view)
-      document = LazyHTML.from_fragment(html)
-      matches = LazyHTML.filter(document, "your-complex-selector")
-      IO.inspect(matches, label: "Matches")
-
-### Forms
-
-**From params** — `to_form/1` treats a map as form params with string keys. Use `:as` to nest them:
-
-    def handle_event("submitted", params, socket) do
-      {:noreply, assign(socket, form: to_form(params))}
-    end
-
-    def handle_event("submitted", %{"user" => user_params}, socket) do
-      {:noreply, assign(socket, form: to_form(user_params, as: :user))}
-    end
-
-**From changesets** — data, params, errors and the `:as` name all come from the changeset. For a `MyApp.Users.User` schema, submitted params arrive as `%{"user" => user_params}`:
-
-    %MyApp.Users.User{}
-    |> Ecto.Changeset.change()
-    |> to_form()
-
-In the template, pass the form assign to `<.form>` and **always** give it a unique DOM id:
-
-    <.form for={@form} id="todo-form" phx-change="validate" phx-submit="save">
-      <.input field={@form[:field]} type="text" />
-    </.form>
-
-**Avoiding form errors:**
-
-- **Always** assign the form with `to_form/2` in the LiveView and use `<.input>` in the template. The UI should **always** be driven by a `to_form/2` assign derived from a changeset
-- **Never** access the changeset in the template — `<.form for={@changeset}>` or `@changeset[:field]` will cause errors
-- **Never** use `<.form let={f} ...>`. **Always** use `<.form for={@form} ...>` and reference fields as `@form[:field]`
+- Tests must pass alone and in any order. A regression test must fail on the old code.
+- Build data with `Sanbase.Factory`. Plans, products, roles and the metric registry are already seeded by `test/test_seeds.exs`; don't insert them again.
+- **Mocks:**
+  - ClickHouse queries: `Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, ...)` with `run_with_mocks`. Works in async tests.
+  - Modules in `@copied_modules` in `test/support/mimic_helpers.ex`: `Sanbase.MimicHelpers`. Works in async tests. Never mock these with `with_mock`.
+  - Anything else: `Sanbase.Mock`, with `async: false`.
+- Start processes with `start_supervised!/1`.
+- Don't wait with `Process.sleep/1`. Monitor the process and assert on `:DOWN`, call `:sys.get_state/1`, or use `Sanbase.TestHelpers.eventually/2`.
+
+## Phoenix and LiveView
+
+Read [docs/liveview-guidelines.md](docs/liveview-guidelines.md) before editing LiveViews, templates,
+CSS or JS. The rules broken most often:
+
+- The app layout is applied automatically. Don't wrap templates in `<Layouts.app>`.
+- Router `scope` blocks already prefix the module alias. Don't repeat it in the route.
+- Build forms with `to_form/2`, `<.form for={@form} id="...">` and `<.input>`.
+- Give forms, buttons and other key elements a unique DOM id, and use it in tests with `element/2` and `has_element?/2`.
+
+## More documentation
+
+| Topic | File |
+|---|---|
+| Local setup | [docs/sanbase-local-development.md](docs/sanbase-local-development.md) |
+| Adding metrics, metric registry | [docs/adding-metrics-guide.md](docs/adding-metrics-guide.md), [docs/metric_registry/index.md](docs/metric_registry/index.md) |
+| ClickHouse | [docs/clickhouse-guide.md](docs/clickhouse-guide.md) |
+| GraphQL cache internals | [docs/graphql-caching.md](docs/graphql-caching.md) |
+| MCP servers | [docs/mcp-connector.md](docs/mcp-connector.md) |
+| Alerts | [docs/technical_overview/alerts_internals.md](docs/technical_overview/alerts_internals.md) |
+| Debugging crashes | [docs/debugging-tips.md](docs/debugging-tips.md) |

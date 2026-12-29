@@ -30,9 +30,18 @@ if (!Array.isArray(apikeys) || apikeys.length === 0) {
 const BASE_URL = __ENV.BASE_URL || "http://localhost:4000";
 const GRAPHQL_URL = `${BASE_URL}/graphql`;
 
-// Production is never a load test target.
-if (/^https?:\/\/api\.santiment\.net(\/|:|$)/i.test(BASE_URL)) {
-  throw new Error(`Refusing to load test production (BASE_URL=${BASE_URL}). Use stage or localhost.`);
+// Production is never a load test target. Compare the hostname alone, so that
+// credentials, a port or a trailing dot in the URL cannot bypass the check.
+// k6 has no global URL parser.
+const BASE_HOST = BASE_URL.replace(/^[a-z]+:\/\//i, "")
+  .split(/[/?#]/)[0]
+  .split("@")
+  .pop()
+  .split(":")[0]
+  .replace(/\.$/, "")
+  .toLowerCase();
+if (BASE_HOST === "api.santiment.net") {
+  throw new Error(`Refusing to load test production (${BASE_HOST}). Use stage or localhost.`);
 }
 
 const RATE_RPS = parseInt(__ENV.RATE || "30", 10);
@@ -268,8 +277,9 @@ export function setup() {
         continue;
       }
 
-      // Store available selectors
-      const selectors = metadata.availableSelectors || [];
+      // Store available selectors. The API returns enum names in uppercase
+      // (SLUG), the query builders use the lowercase argument names.
+      const selectors = (metadata.availableSelectors || []).map((s) => s.toLowerCase());
       metricSelectors[metric] = selectors;
 
       // Store available slugs (intersected with our known set)

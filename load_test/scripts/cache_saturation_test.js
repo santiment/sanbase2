@@ -77,9 +77,18 @@ if (!Array.isArray(apikeys) || apikeys.length === 0) {
 const BASE_URL = __ENV.BASE_URL || "http://localhost:4000";
 const GRAPHQL_URL = `${BASE_URL}/graphql`;
 
-// Production is never a load test target.
-if (/^https?:\/\/api\.santiment\.net(\/|:|$)/i.test(BASE_URL)) {
-  throw new Error(`Refusing to load test production (BASE_URL=${BASE_URL}). Use stage or localhost.`);
+// Production is never a load test target. Compare the hostname alone, so that
+// credentials, a port or a trailing dot in the URL cannot bypass the check.
+// k6 has no global URL parser.
+const BASE_HOST = BASE_URL.replace(/^[a-z]+:\/\//i, "")
+  .split(/[/?#]/)[0]
+  .split("@")
+  .pop()
+  .split(":")[0]
+  .replace(/\.$/, "")
+  .toLowerCase();
+if (BASE_HOST === "api.santiment.net") {
+  throw new Error(`Refusing to load test production (${BASE_HOST}). Use stage or localhost.`);
 }
 const HIT_RATIO = parseFloat(__ENV.HIT_RATIO || "0.9");
 const POOL_SIZE = parseInt(__ENV.POOL_SIZE || "500", 10);
@@ -172,6 +181,12 @@ if (DATA_POINTS_PER_QUERY.length === 0 || DATA_POINTS_PER_QUERY.some((n) => !(n 
     `Invalid DATA_POINTS_PER_QUERY="${__ENV.DATA_POINTS_PER_QUERY}". Use positive integers, comma-separated.`,
   );
 }
+
+// A threshold on a tag makes k6 print that submetric in the summary. This one
+// always passes: it only adds the latency per response size to the report.
+DATA_POINTS_PER_QUERY.forEach((n) => {
+  options.thresholds[`http_req_duration{data_points:${n}}`] = ["max>=0"];
+});
 
 // Longest allowed from/to window. Bounds both DB scan size and how far a
 // coarse (daily) metric can stretch toward a large point target.

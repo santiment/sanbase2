@@ -17,9 +17,13 @@ that serves data from two databases:
 
 ## Quick start
 
-These steps are for a new checkout. `cp -n` keeps an existing `.env.dev`. If you
-have one, check that it does not set `DATABASE_URL` before `mix ecto.setup`,
-which drops the database that the variable points to.
+These steps are for a new checkout. `cp -n` keeps an existing `.env.dev`.
+
+**`mix ecto.setup` drops the database it is configured for.** Before you run it,
+check that nothing points it at a remote one: `DATABASE_URL` must not be set in
+your shell, `.env` or `.env.dev`, and `config/dev.secret.exs`, if you have it,
+must not set another `Sanbase.Repo` host. The built-in safety check recognises
+only some remote hosts.
 
 ```bash
 cp -n .env.example .env.dev # safe local defaults, no VPN needed
@@ -172,8 +176,9 @@ mix run lib/mix/seeds/seeds.exs                 # fake users, insights, watchlis
 `lib/mix/seeds/seeds.exs` works without ClickHouse when `.env.dev` has
 `CLICKHOUSE_REPO_ENABLED=false` (the default). If you turned ClickHouse on in
 `.env.dev`, disable it there rather than in the shell, since `.env.dev`
-overrides shell variables. The seed scripts refuse to run against a database
-that is not on this machine.
+overrides shell variables. The seed scripts refuse to run when the configured
+database host is not `localhost`. They do not check the live server, so a tunnel
+or port-forward to a remote database passes: close it before you run them.
 
 > After `seed_plans_and_products.exs`, you can sync the products with Stripe.
 > Put your Stripe test credentials in `.env.dev` and run in IEx:

@@ -53,8 +53,8 @@ dev).
 The tasks insert and delete data, so they run only on a local database.
 `Sanbase.LoadTest.DbGuard` (`lib/sanbase/load_test/db_guard.ex`) checks the
 configuration before the app starts and the live connection after it: the
-server address must be loopback and the database `sanbase_dev` or
-`sanbase_test*`. A Postgres in Docker is refused, because it reports the address
+server address must be loopback and the database `sanbase_dev`, or
+`sanbase_test` with an optional number after it (`sanbase_test77`). A Postgres in Docker is refused, because it reports the address
 of its container. The tasks start the whole app, so the other settings in
 `.env.dev` (ClickHouse, Kafka) apply to them too.
 
@@ -152,8 +152,8 @@ The sizes are spread evenly: the pool holds each value of
 
 Latency is reported per class (`pool_query_duration` vs
 `fresh_query_duration`) and requests are tagged `key_class` and
-`data_points` (the requested target, not the capped result), so per-size
-latency is available via `--summary-trend-stats` or tag filtering.
+`data_points` (the requested target, not the capped result). The summary at the
+end shows the latency per size, as `http_req_duration{data_points:...}`.
 
 ```bash
 cd load_test

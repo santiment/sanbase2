@@ -11,7 +11,8 @@ defmodule Sanbase.LoadTest.DbGuard do
     * `ensure_local_connection!/0` - checks the live connection after the app
       starts, so a tunnel or port-forward that makes a deployed database reachable
       on `localhost` is refused too: the server address must be a unix socket or
-      loopback, and the connected database must be `sanbase_dev` or `sanbase_test*`.
+      loopback, and the connected database must be `sanbase_dev`, or `sanbase_test`
+      with an optional number after it.
 
   The tasks call `start_app_on_local_database!/0`, which runs both around the app start.
   """

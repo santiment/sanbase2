@@ -62,34 +62,26 @@ defined but only through their context modules and public interfaces.
 
 ## Structure Overview
 
-The application provides 3 modes to start in - `web`, `signals` and `scrapers`.
-Additionally, for local development and tests the application can be started in
-`all` mode that starts all services.
+The application can start in several modes: `web`, `admin`, `scrapers`,
+`signals`, `queries` and `mcp`. For local development and tests it starts in
+`all` mode, which starts the services of every mode.
 
 A `mode` just defines what services should be started as part of the supervision
 tree. To control which mode to start the application in, provide the
-`CONTAINER_TYPE` env var with value `web`, `signals`, `scrapers` or `all`.
+`CONTAINER_TYPE` env var with one of these values. Without it the mode is `all`.
 
-In the cluster there are 3 types of pods running - `sanbase-web`,
-`sanbase-signals`, `sanbase-scrapers` - each one of them is powered by one of
-the 3 modes.
+In the cluster each mode runs as its own type of pod, all from the same Docker
+image.
 
-There are 4 important files you can look at:
+The files to look at are in `lib/sanbase/application/`:
 
-- `lib/sanbase/application.ex` - The top level supervisor. It defines the common
-  services and init procedures for all modes.
-- `lib/sanbase/web.ex` - A module defining two functions - `children/0` and
-  `init/0`. These functions are invoked from `application.ex` when the mode is
-  `web` to define a few additional children to be added to the supervisor and
-  init procedures to be invoked.
-- `lib/sanbase/scrapers.ex` - A module defining two functions - `children/0` and
-  `init/0`. These functions are invoked from `application.ex` when the mode is
-  `scrapers` to define a few additional children to be added to the supervisor
-  and init procedures to be invoked.
-- `lib/sanbase/scrapers.ex` - A module defining two functions - `children/0` and
-  `init/0`. These functions are invoked from `application.ex` when the mode is
-  `scrapers` to define a few additional children to be added to the supervisor
-  and init procedures to be invoked.
+- `application.ex` - The top level supervisor. It defines the common services
+  and init procedures for all modes.
+- `web.ex`, `admin.ex`, `scrapers.ex`, `alerts.ex`, `queries.ex` and `mcp.ex` -
+  One module per mode. Each defines two functions - `children/0` and `init/0`.
+  They are invoked from `application.ex` when the application starts in that
+  mode, to define the additional children to be added to the supervisor and the
+  init procedures to be invoked. The `signals` mode uses `alerts.ex`.
 
 ### Scrapers
 

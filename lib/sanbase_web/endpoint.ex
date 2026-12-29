@@ -84,14 +84,19 @@ defmodule SanbaseWeb.Endpoint do
   # webhooks are parsed.
   plug(SanbaseWeb.Plug.SnsContentType)
 
-  # Deliberately bigger than the FileStore limit: Plug.Parsers.length covers the full
-  # multipart body - headers and other parts included - before FileStore.validate/1 runs.
+  # Deliberately bigger than the FileStore limit, which FileStore.validate/1 checks per file:
+  # :file_length covers all files in a request, :length the parts kept in memory.
   parser_length =
     if System.get_env("CONTAINER_TYPE") in ["admin", "all"], do: 60_000_000, else: 15_000_000
 
   plug(
     Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json, Absinthe.Plug.Parser],
+    parsers: [
+      :urlencoded,
+      {:multipart, file_length: parser_length},
+      :json,
+      Absinthe.Plug.Parser
+    ],
     pass: ["*/*"],
     json_decoder: Jason,
     # Room for the bigger report files uploaded via the admin panel - the file store allows

@@ -30,6 +30,22 @@ if (!Array.isArray(apikeys) || apikeys.length === 0) {
 const BASE_URL = __ENV.BASE_URL || "http://localhost:4000";
 const GRAPHQL_URL = `${BASE_URL}/graphql`;
 
+// Production is never a load test target. Compare the hostname alone, so that
+// credentials, a port or a trailing dot in the URL cannot bypass the check.
+// k6 has no global URL parser.
+const BASE_HOST = BASE_URL.replace(/^[a-z]+:\/\//i, "")
+  .split(/[/?#]/)[0]
+  .split("@")
+  .pop()
+  .split(":")[0]
+  .replace(/\.$/, "")
+  .toLowerCase();
+if (BASE_HOST === "api.santiment.net") {
+  throw new Error(`Refusing to load test production (${BASE_HOST}). Use stage or localhost.`);
+}
+
+const RATE_RPS = parseInt(__ENV.RATE || "30", 10);
+
 // Scenarios
 const scenarios = {
   smoke: {
@@ -51,6 +67,16 @@ const scenarios = {
       { duration: "1m", target: 50 },
       { duration: "30s", target: 0 },
     ],
+  },
+  // Fixed requests-per-second regardless of response latency. Preferred for
+  // remote targets (stage): --env SCENARIO=rate --env RATE=30 --env DURATION=5m
+  rate: {
+    executor: "constant-arrival-rate",
+    rate: RATE_RPS,
+    timeUnit: "1s",
+    duration: __ENV.DURATION || "2m",
+    preAllocatedVUs: RATE_RPS,
+    maxVUs: RATE_RPS * 4,
   },
 };
 
@@ -143,7 +169,8 @@ const SOCIAL_TEXT_QUERIES = [
   "whale",
 ];
 
-// GitHub metrics — candidates for organization selector (validated at warmup)
+// GitHub metrics. They accept an organization selector, but the API lists only
+// `slug` in their availableSelectors, so that is what warmup validates.
 const GITHUB_METRICS = [
   "dev_activity",
   "github_activity",
@@ -251,8 +278,9 @@ export function setup() {
         continue;
       }
 
-      // Store available selectors
-      const selectors = metadata.availableSelectors || [];
+      // Store available selectors. The API returns enum names in uppercase
+      // (SLUG), the query builders use the lowercase argument names.
+      const selectors = (metadata.availableSelectors || []).map((s) => s.toLowerCase());
       metricSelectors[metric] = selectors;
 
       // Store available slugs (intersected with our known set)
@@ -272,8 +300,28 @@ export function setup() {
     }
   }
 
-  console.log("Warmup complete.");
-  return { metricSlugs, metricSelectors };
+  // Every getMetric query falls back to currentUser when its metric is not
+  // usable. Without this check a broken target gives a green run that
+  // measures only currentUser.
+  const usable = SLUG_METRICS.filter(
+    (m) => metricSlugs[m] && hasSelector({ metricSelectors }, m, "slug"),
+  );
+  if (usable.length === 0) {
+    throw new Error(
+      "Setup found no usable slug metric: the metadata requests failed, or none of the " +
+        "known slugs has data. Check BASE_URL, the API key and that the server can reach ClickHouse.",
+    );
+  }
+
+  const data = { metricSlugs, metricSelectors };
+  for (const buildQuery of new Set([...queryFunctions, ...sideQueryFunctions])) {
+    if (buildQuery !== queryCurrentUser && buildQuery(data).name === "currentUser") {
+      console.warn(`${buildQuery.name} has no usable metric: it sends currentUser instead.`);
+    }
+  }
+
+  console.log(`Warmup complete: ${usable.length} of ${SLUG_METRICS.length} slug metrics are usable.`);
+  return data;
 }
 
 // --- Query Definitions ---
@@ -434,7 +482,7 @@ function queryGetMetricSocial(data) {
 }
 
 function queryGetMetricGithub(data) {
-  const available = GITHUB_METRICS.filter((m) => hasSelector(data, m, "organization"));
+  const available = GITHUB_METRICS.filter((m) => hasSelector(data, m, "slug"));
   if (available.length === 0) return queryCurrentUser(data);
 
   const metric = randomFrom(available);
@@ -568,5 +616,8 @@ export default function (data) {
 
   errorRate.add(!success);
 
-  sleep(Math.random() * 0.5 + 0.1);
+  // The arrival-rate executor paces iterations itself.
+  if (selectedScenario !== "rate") {
+    sleep(Math.random() * 0.5 + 0.1);
+  }
 }

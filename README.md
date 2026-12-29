@@ -2,31 +2,70 @@
 
 ## What is this?
 
-This is the source code for the GraphQL API server https://api.santiment.net/graphiql
+This is the source code of the Santiment backend. It serves the public GraphQL
+API at https://api.santiment.net/graphiql, and also runs the alerts, the
+scrapers, the admin panel and the MCP servers.
 
-The project structure can be found [here](docs/project-structure.md).
+## Quick start
 
-Guide for adding metrics can be found [here](docs/adding-metrics-guide.md)
+You need Elixir, PostgreSQL 17 (17.6 or newer) with pgvector, and Node.js.
 
-Some tips to find issues while developing can be found [here](docs/development-tips.md)
+These steps are for a new checkout. `cp -n` keeps an existing `.env.dev`.
 
-Memory monitoring — the `/admin/memory_stats` dashboard and the `MemDbg`
-console toolkit — is described [here](docs/memory-monitoring.md)
+**`mix ecto.setup` drops the database it is configured for.** Before you run it,
+check that this is a local one:
 
-## Dependencies
+- `MIX_ENV` is unset or `dev`. With `MIX_ENV=test`, `.env.test` and
+  `config/test.secret.exs` replace `.env.dev` and `config/dev.secret.exs`.
+- `DATABASE_URL` is not set in your shell, `.env` or `.env.dev`.
+- `config/dev.secret.exs`, if you have it, does not set another `Sanbase.Repo` host.
+- No tunnel or port-forward sends the local Postgres port to a remote database.
 
-- Elixir 1.10
-- Erlang/OTP 22
+The built-in safety check recognises only some remote hosts, and it cannot see a
+tunnel.
 
-> Note: Erlang/OTP 23 and 24 remove some APIs and modules that are used in some
-> core dependencies. As part of our work we submit PRs to these libraries to improve
-> the integration with the latest Erlang versions. When possible, we'll migrate to these
-> newer versions.
+```bash
+cp -n .env.example .env.dev # safe local defaults, no VPN needed
+mix deps.get
+mix ecto.setup             # DROPS and recreates the local sanbase_dev database
+bin/build_assets.sh
+iex -S mix phx.server      # http://localhost:4000/graphiql
+```
+
+The [local development guide](docs/sanbase-local-development.md) has the exact
+versions, each step in detail, the admin panel login, the tests and a
+troubleshooting table. Start there if a step fails.
+
+Working with an AI coding agent? Point it at [AGENTS.md](AGENTS.md) and the
+local development guide. Together they hold what it needs to set up, run and
+change the project safely.
+
+## Documentation
+
+| Topic | File |
+|---|---|
+| Local setup, running, tests, troubleshooting | [docs/sanbase-local-development.md](docs/sanbase-local-development.md) |
+| Environment variables | [.env.example](.env.example) |
+| Rules and conventions for AI agents and contributors | [AGENTS.md](AGENTS.md) |
+| Project structure | [docs/project-structure.md](docs/project-structure.md) |
+| Adding metrics, the metric registry | [docs/adding-metrics-guide.md](docs/adding-metrics-guide.md), [docs/metric_registry/index.md](docs/metric_registry/index.md) |
+| Admin panel, LiveView and frontend | [docs/liveview-guidelines.md](docs/liveview-guidelines.md) |
+| Checks before opening a PR | [docs/development-tips.md](docs/development-tips.md) |
+| Debugging crashes | [docs/debugging-tips.md](docs/debugging-tips.md) |
+| Postgres and pgvector | [docs/postgres.md](docs/postgres.md) |
+| Compilation problems | [COMPILATION_HELP.md](COMPILATION_HELP.md) |
+| Memory monitoring: the `/admin/memory_stats` dashboard and the `MemDbg` console toolkit | [docs/memory-monitoring.md](docs/memory-monitoring.md) |
+| GraphQL caching, request timeouts, load testing | [docs/graphql-caching.md](docs/graphql-caching.md), [docs/timeouts.md](docs/timeouts.md), [docs/load-testing.md](docs/load-testing.md) |
+| MCP servers | [docs/mcp-connector.md](docs/mcp-connector.md), [docs/mcp-oauth.md](docs/mcp-oauth.md) |
+| Alerts | [docs/technical_overview/alerts_internals.md](docs/technical_overview/alerts_internals.md), [docs/user-triggers-api.md](docs/user-triggers-api.md) |
+| Livebook attached to a local node | [livebooks/README.md](livebooks/README.md) |
+
+More topics are in the [docs](docs) directory.
 
 ## Why Open Source?
 
 - We like open source and all of the dependencies used in this project are open source, too.
-- There are not that many production open source Elixir projects out there. If this repository can help someone with pieces of code, insipration or ideas, we will be happy.
+- There are not that many production open source Elixir projects out there. If this repository can help someone with pieces of code, inspiration or ideas, we will be happy.
 - Santiment is a data-oriented company. This project cannot be run in isolation without the timeseries and relational databases with data. Open sourcing strikes a balance between helping the Elixir community and not revealing all of Santiment's secrets.
 
 ## Where is this used?
@@ -58,27 +97,29 @@ The API server powers a set of services:
 
 ## Internal structure
 
-Internally, sanbase2 is broken into 3 bigger parts:
+One codebase and one Docker image run in several modes, chosen by the
+`CONTAINER_TYPE` environment variable. Local development runs all of them at
+once (`all`).
 
-- Scrapers - Fetch data from a few different sources - scraping prices or
-  scraping some social data.
-- Alerts - Use and monitor the timeseries data to trigger alerts when some
-  precondition is met (price increases by more than 10%, a given ETH wallet
-  spends coins, etc.)
-- GraphQL API - Expose all available data through a GraphQL endpoint. This data
-  includes:
-  - The scraped data
-  - The data computed by other services
-  - Managing alerts
-  - User data and authentication
-  - Rate limiting per subscription plan
-  - Projects data
-  - Insights, voting and comments data
-  - etc.
+| Mode | What it runs |
+|---|---|
+| `web` | The GraphQL API. It exposes the scraped data, the data computed by other services, alerts management, user data and authentication, rate limiting per subscription plan, projects, insights, voting and comments. |
+| `admin` | The admin panel. |
+| `scrapers` | Scrapers that fetch prices and other data from external sources. |
+| `signals` | Alerts: they watch the timeseries data and notify the user when a condition is met (the price rises by more than 10%, a given ETH wallet spends coins, etc.). |
+| `queries` | The Discord bot and the Telegram Q&A bot. |
+| `mcp` | The MCP servers. |
 
-Elixir is a functional language with a very unique way of structuring applications.
+The data lives in two databases: Postgres for the app's own data and ClickHouse
+for the metric data, which other services compute and this app only reads.
+
+More in [docs/project-structure.md](docs/project-structure.md).
 
 ## Running the project
+
+Run it natively, as the [local development guide](docs/sanbase-local-development.md)
+describes. Only Postgres is required. ClickHouse, Kafka and the other internal
+services (Metricshub, Tech Indicators) are optional and need the company VPN.
 
 The project has 3 Dockerfiles:
 
@@ -88,74 +129,20 @@ The project has 3 Dockerfiles:
 
 There is also a `Jenkinsfile` which describes how to run the project in Jenkins
 using the `Dockerfile-test` to run tests and, if they succeed and the branch is
-`master`, `Dockerfile` to build the image that will be used in production
+`master`, `Dockerfile` to build the image that will be used in production.
 
-For local development the project can be run either inside Docker or
-natively. If you're going to work on the project regularly, running natively
-is preferred due to the speed of development.
+> The Docker Compose setup (`docker-compose.yaml` with `bin/server.sh`,
+> `bin/setup.sh`, `bin/console.sh` and `bin/test.sh`) is out of date and does not
+> work at the moment: it uses a Postgres version that cannot load the schema,
+> and `bin/setup.sh` calls a mix task that no longer exists.
 
-In order to be able to start, the following dependencies are required:
+## Running the tests
 
-### Required
-
-- Postgres
-- Clickhouse
-
-### Optional
-
-- Metricshub
-- Tech Indicators
-- Elasticsearch
-- Parity
-
-### Running outside Docker
-
-This is the preferred way to run the project if you are going to work on the
-project regularly because this way the development process and build times are
-much faster.
-
-[Running sanbase locallylocally](docs/sanbase-local-development.md)
-
-## Running inside Docker
-
-If you have docker you can run the app simply by running:
+The tests need only a local Postgres:
 
 ```bash
-bin/server.sh
+mix test test/path/to_test.exs   # one file
+./test_parallel.sh               # the full suite in 4 partitions, like CI
 ```
 
-This is going to run the app on port 4000, so [`localhost:4000`](http://localhost:4000) should be accessible.
-
-There will be no data in the database, so run this command to fill some information in the database:
-
-```bash
-bin/setup.sh
-```
-
-If you want to access an IEX console attached to the running server, run:
-
-```bash
-bin/console.sh
-```
-
-## Seeding data
-
-To seed example data run:
-
-```console
-CLICKHOUSE_REPO_ENABLED=false mix run lib/mix/seeds/seeds.exs
-```
-
-## Structure of the app
-
-The API code is in `lib/` and follows the phoenix 1.3
-directory structure. You can read more about how to define the API
-endpoints from the [Phoenix docs](https://hexdocs.pm/phoenix/overview.html).
-
-## Running the backend tests
-
-You can easily run the tests using docker with the command:
-
-```bash
-./bin/test.sh
-```
+See [Running the tests](docs/sanbase-local-development.md#running-the-tests).

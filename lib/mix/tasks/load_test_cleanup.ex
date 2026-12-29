@@ -14,9 +14,7 @@ defmodule Mix.Tasks.LoadTest.Cleanup do
 
   @impl Mix.Task
   def run(_args) do
-    Mix.Task.run("app.config")
-    Sanbase.LoadTest.DbGuard.ensure_local_database!()
-    Mix.Task.run("app.start")
+    Sanbase.LoadTest.DbGuard.start_app_on_local_database!()
 
     {count, _} =
       Sanbase.Accounts.User

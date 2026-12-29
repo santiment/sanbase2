@@ -2,9 +2,12 @@ defmodule Sanbase.KafkaExporter do
   @moduledoc ~s"""
   Module for persisting any data to Kafka.
 
-  The module exposes one function that should be used - `persist/1`.
-  This functions adds the data to an internal buffer that is flushed
-  every `kafka_flush_timeout` milliseconds or when the buffer is big enough.
+  The module exposes two functions that should be used:
+
+    * `persist_async/2` adds the data to an internal buffer that is flushed every
+      `kafka_flush_timeout` milliseconds or when the buffer is big enough.
+    * `persist_sync/3` sends the data and the current buffer immediately and
+      returns the result.
 
   The exporter cannot send data more than once every 1 second so the
   GenServer cannot die too often and crash its supervisor

@@ -161,7 +161,7 @@ item for each new entry.
 Empty by default. To add coverage:
 
 - **Academy** — find the `github_path` of the article that should answer
-  a question (`Sanbase.Knowledge.Academy.list_articles/0`) and put it in
+  a question (query the `Sanbase.Knowledge.AcademyArticle` schema) and put it in
   `expected.academy_paths`.
 - **Insights** — find the relevant `Post.id`. Put one or more in
   `expected.insight_post_ids`. The eval deduplicates Insight chunks by

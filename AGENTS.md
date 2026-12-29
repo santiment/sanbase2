@@ -27,12 +27,20 @@ mix test test/path/to_test.exs  # the tests your change affects
 ```
 
 Run the full suite with `./test_parallel.sh` for wide changes. Report what you ran and what you did not.
+
+**Update the docs in the same change.** Search `README.md`, `AGENTS.md`, `docs/` and `.env.example` for what you touched:
+
+- A new, renamed or removed environment variable: `.env.example`.
+- Setup steps, mix aliases, scripts in `bin/` or required tool versions: `docs/sanbase-local-development.md` and the commands in this file.
+- A file, module or function that you move, rename or delete: every living doc and comment that names it (`grep -rn --exclude-dir=superpowers "OldName" README.md AGENTS.md docs lib`; leave historical design specs under `docs/superpowers/` alone).
+- Behavior that a doc describes: that doc.
+
 Keep the diff small: no unrelated refactoring, no comments that repeat the code, no near-duplicate tests.
 
 ## Working style
 
 - When debugging, start from the reported symptom and the exact input. Don't open with generic causes.
-- When editing documentation, never remove existing content silently. List what goes and ask first.
+- When editing documentation, never remove existing content silently. List what goes and ask first (updating stale references for code you just changed is fine).
 
 ## Commands
 

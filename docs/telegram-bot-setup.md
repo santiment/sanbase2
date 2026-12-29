@@ -4,17 +4,15 @@
 
 2. Send the `/newbot` command and then you will be asked for a display name and a username. That's it, now you will be sent an access token.
 
-3. Add the following to `config/dev.secret.exs`:
+3. Add the following to `.env.dev`:
 
-```elixir
-import Config
-
-config :sanbase, Sanbase.Telegram,
-  name: "your_bot_name_here",
-  bot_username: "your_bot_username_here",
-  link: "t.me/your_bot_username_here",
-  token: "your_access_token_here"
+```bash
+TELEGRAM_NOTIFICATAIONS_BOT_USERNAME="your_bot_username_here"
+TELEGRAM_SIGNALS_BOT_TOKEN="your_access_token_here"
+TELEGRAM_ENDPOINT_RANDOM_STRING="any_random_string"
 ```
+
+These are the three values `Sanbase.Telegram` reads (see `config/notifications_config.exs`).
 
 4. You need to have authentication setup and be able to login on `localhost:4000/auth/google`.
 
@@ -29,5 +27,6 @@ config :sanbase, Sanbase.Telegram,
 
 7. You should be able to manually send messages to yourself trough the bot now.
 ```elixir
-User.by_email("your_sanbase@email.here") |> Repo.preload(:user_settings) |> Sanbase.Telegram.send_message("hello there")
+{:ok, user} = User.by_email("your_sanbase@email.here")
+user |> Repo.preload(:user_settings) |> Sanbase.Telegram.send_message("hello there")
 ```

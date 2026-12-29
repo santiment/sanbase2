@@ -542,7 +542,7 @@ defmodule Sanbase.UserList do
       |> Enum.map(& &1.blockchain_address)
       |> Enum.uniq_by(& &1.address)
 
-    # A list of Sanbase.BlockchainAddressUserPair structs
+    # A list of Sanbase.BlockchainAddress.BlockchainAddressUserPair structs
     {:ok, blockchain_address_user_pairs} =
       get_or_create_blockchain_address_user_pairs(
         input_blockchain_addresses,

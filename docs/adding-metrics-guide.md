@@ -23,7 +23,7 @@ parts)
 
 Apart from a few metrics that have still not been migrated, all metrics are
 served by the [Sanbase.Metric](../lib/sanbase/metric/metric.ex) module and the
-[get_metric](../lib/sanbase_web/graphql/resolvers/metric_resolver.ex) GraphQL
+[get_metric](../lib/sanbase_web/graphql/resolvers/metric/metric_resolver.ex) GraphQL
 query.
 
 The `Sanbase.Metric` module does not do the actual metric fetching but only

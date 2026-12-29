@@ -15,7 +15,7 @@ defmodule Sanbase.LoadTest.DbGuardTest do
              DbGuard.check_local!(
                env: :test,
                database_url: "ecto://user:pass@localhost:5432/db",
-               hosts: ["localhost", "127.0.0.1"]
+               hosts: ["localhost", "127.0.0.1", "::1"]
              )
   end
 
@@ -56,6 +56,37 @@ defmodule Sanbase.LoadTest.DbGuardTest do
                ["load_dotenv", "database_safety", task],
              "#{task} must be aliased to run load_dotenv and database_safety first"
     end
+  end
+
+  test "allows a live connection to a local dev or test database" do
+    assert :ok == DbGuard.check_connection!(database: "sanbase_dev", server_address: "127.0.0.1")
+    assert :ok == DbGuard.check_connection!(database: "sanbase_test77", server_address: nil)
+  end
+
+  test "refuses a live connection to a remote server reached through localhost" do
+    assert_raise RuntimeError, ~r/server address "10.0.3.17" is not local/, fn ->
+      DbGuard.check_connection!(database: "sanbase_dev", server_address: "10.0.3.17")
+    end
+  end
+
+  test "refuses a live connection to a database that is not sanbase_dev or sanbase_test" do
+    assert_raise RuntimeError, ~r/not a local dev\/test database/, fn ->
+      DbGuard.check_connection!(database: "sanbase", server_address: "127.0.0.1")
+    end
+  end
+
+  test "refuses Sanbase.Repo :url pointing to AWS without leaking credentials" do
+    error =
+      assert_raise RuntimeError, ~r/points to AWS/, fn ->
+        DbGuard.check_local!(
+          env: :dev,
+          database_url: nil,
+          repo_url: "ecto://user:supersecret@stage-db.rds.amazonaws.com:5432/db",
+          hosts: [nil, "stage-db.rds.amazonaws.com", "localhost"]
+        )
+      end
+
+    refute error.message =~ "supersecret"
   end
 
   test "refuses non-local database hosts" do

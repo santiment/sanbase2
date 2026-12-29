@@ -69,7 +69,7 @@ the `CachexKeyLock` moduledoc has the full analysis).
 
 Lock losers do not queue: they poll the cache at an escalating 10→100ms
 interval and return as soon as the winner's value lands. If the lock is still
-held after 60s (a legitimately long computation), the waiter logs a warning
+held after 102s (a legitimately long computation), the waiter logs a warning
 and computes the value itself without the lock — a duplicate computation,
 never a user-facing error. Locks leaked by brutally-killed request processes
 are released immediately by a per-lock guard process.
@@ -84,7 +84,7 @@ are released immediately by a per-lock guard process.
 | per-entry size cap | 500kb compressed | `CachexProvider` |
 | `max_payload_mb` | 1024 | `CachexProvider.max_payload_mb/0` |
 | lock poll interval | 10ms doubling to 100ms | `CachexProvider` |
-| lock wait before computing without lock | 60s | `CachexProvider` |
+| lock wait before computing without lock | 102s | `CachexProvider` |
 
 All overridable per cache via the provider/monitor child opts.
 
@@ -133,11 +133,11 @@ implementation is in PR #5268.
 
 ### 3. End-to-end k6 tests (real queries, running server)
 
-See `load_test/README.md` for setup (`mix load_test.seed_projects`,
+See [docs/load-testing.md](load-testing.md) for setup (`mix load_test.seed_projects`,
 `mix load_test.setup`). Two scripts:
 
-- `scripts/graphql_load_test.js` — realistic traffic mix.
-- `scripts/cache_saturation_test.js` — controlled server-side cache hit
+- `load_test/scripts/graphql_load_test.js` — realistic traffic mix.
+- `load_test/scripts/cache_saturation_test.js` — controlled server-side cache hit
   ratio. "Pool" requests repeat a deterministic set of
   (metric, slug, window, interval) combinations → cache hits after warmup;
   "fresh" requests use per-request-unique time windows → guaranteed misses

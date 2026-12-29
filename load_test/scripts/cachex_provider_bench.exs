@@ -90,7 +90,7 @@ defmodule CachexProviderBench do
       time(fn ->
         1..500
         |> Task.async_stream(
-          fn _ -> Provider.get_or_store(cache, "hot_key", compute, & &1) end,
+          fn _ -> Provider.get_or_store(cache, "hot_key", compute, &noop_middleware/3) end,
           max_concurrency: 500,
           timeout: :infinity
         )
@@ -107,6 +107,8 @@ defmodule CachexProviderBench do
       {"callers served", length(results)},
       {"wall time", "#{elapsed_ms} ms"}
     ])
+
+    stop_cache(cache)
   end
 
   # --- Scenario 2: bounded growth (the OOM regression test) ------------------
@@ -142,15 +144,15 @@ defmodule CachexProviderBench do
         |> Stream.run()
       end)
 
-    # Let the evented limit hook drain its mailbox, then measure.
+    # Let any in-flight async CachexBoundEnforcer prune finish, then measure.
     Process.sleep(500)
     peak = stop_sampler(sampler)
     final_count = Provider.count(name)
     total_written = writers * keys_per_writer
 
-    # The evented hook prunes reactively; some overshoot is expected while the
-    # hook mailbox drains, but it must stay in the vicinity of the limit, not
-    # at the total number of writes (which is what an unbounded cache shows).
+    # CachexBoundEnforcer prunes asynchronously once over max_entries and sheds
+    # writes past 1.1× max_entries, so peak stays close to the bound rather than
+    # growing to the total number of writes (what an unbounded cache shows).
     overshoot_limit = trunc(max_entries * 1.5)
 
     assert!(
@@ -173,6 +175,8 @@ defmodule CachexProviderBench do
       {"write throughput", "#{rate(total_written, elapsed_ms)} ops/s"},
       {"wall time", "#{elapsed_ms} ms"}
     ])
+
+    stop_cache(name)
   end
 
   # --- Scenario 3: sustained mixed throughput --------------------------------
@@ -207,6 +211,8 @@ defmodule CachexProviderBench do
       {"entries", Provider.count(name)},
       {"ETS size", "#{Provider.size(name)} MB"}
     ])
+
+    stop_cache(name)
   end
 
   defp mixed_worker(cache, deadline, acc) do
@@ -222,7 +228,12 @@ defmodule CachexProviderBench do
 
       {us, _} =
         :timer.tc(fn ->
-          Provider.get_or_store(cache, {key, 300}, fn -> {:ok, {key, :value}} end, & &1)
+          Provider.get_or_store(
+            cache,
+            {key, 300},
+            fn -> {:ok, {key, :value}} end,
+            &noop_middleware/3
+          )
         end)
 
       mixed_worker(cache, deadline, [us | acc])
@@ -251,6 +262,8 @@ defmodule CachexProviderBench do
       {"small cached", true},
       {"ETS size", "#{Provider.size(name)} MB"}
     ])
+
+    stop_cache(name)
   end
 
   # --- Scenario 5: TTL expiry -----------------------------------------------
@@ -275,6 +288,8 @@ defmodule CachexProviderBench do
       {"entries before sweep", count_before},
       {"entries after sweep", count_after}
     ])
+
+    stop_cache(name)
   end
 
   # --- Scenario 6: memory footprint at controlled hit ratios ------------------
@@ -371,7 +386,7 @@ defmodule CachexProviderBench do
               :counters.add(miss_counter, 1, 1)
               payload(key)
             end,
-            & &1
+            &noop_middleware/3
           )
         end)
 
@@ -423,7 +438,7 @@ defmodule CachexProviderBench do
           send(parent, {:fallback_ran_in, self()})
           {:ok, 1}
         end,
-        & &1
+        &noop_middleware/3
       )
 
     fallback_pid =
@@ -489,6 +504,8 @@ defmodule CachexProviderBench do
       {"max mailbox (any process)", mailbox},
       {"locksmith table leftover locks", Keyword.get(locksmith_info, :size)}
     ])
+
+    stop_cache(name)
   end
 
   defp lock_run(cache, workers, total_ops) do
@@ -580,6 +597,8 @@ defmodule CachexProviderBench do
       IO.puts("    #{String.pad_trailing(to_string(label), 28)} #{value}")
     end)
   end
+
+  defp noop_middleware(_cache, _key, tuple), do: tuple
 
   defp assert!(true, _msg), do: :ok
   defp assert!(false, msg), do: raise("FAILED: #{msg}")

@@ -76,6 +76,11 @@ if (!Array.isArray(apikeys) || apikeys.length === 0) {
 
 const BASE_URL = __ENV.BASE_URL || "http://localhost:4000";
 const GRAPHQL_URL = `${BASE_URL}/graphql`;
+
+// Production is never a load test target.
+if (/^https?:\/\/api\.santiment\.net(\/|:|$)/i.test(BASE_URL)) {
+  throw new Error(`Refusing to load test production (BASE_URL=${BASE_URL}). Use stage or localhost.`);
+}
 const HIT_RATIO = parseFloat(__ENV.HIT_RATIO || "0.9");
 const POOL_SIZE = parseInt(__ENV.POOL_SIZE || "500", 10);
 
@@ -213,26 +218,30 @@ function windowFor(minMinutes, targetPoints) {
 // combo(i) is a pure function of i: every VU computes the same combination
 // for the same index, which is what makes pool requests collide on the same
 // server-side cache keys. Mixed-radix decomposition of i so all
-// metric×slug×data_points combinations are reachable.
+// metric×slug×data_points combinations are reachable. The response size
+// changes fastest and the slug slowest, so the pool holds every size and
+// every metric in (nearly) equal shares, whatever the number of slugs.
+// Upper bound: a daily metric gives the same query for every target above
+// MAX_WINDOW_DAYS points, so the number of distinct cache keys can be lower.
 const MAX_DISTINCT_COMBOS = METRICS.length * SLUGS.length * DATA_POINTS_PER_QUERY.length;
 
 function combo(i) {
-  const metric = METRICS[i % METRICS.length];
-  const slug = SLUGS[Math.floor(i / METRICS.length) % SLUGS.length];
-  const target =
-    DATA_POINTS_PER_QUERY[Math.floor(i / (METRICS.length * SLUGS.length)) % DATA_POINTS_PER_QUERY.length];
+  const sizes = DATA_POINTS_PER_QUERY.length;
+  const target = DATA_POINTS_PER_QUERY[i % sizes];
+  const metric = METRICS[Math.floor(i / sizes) % METRICS.length];
+  const slug = SLUGS[Math.floor(i / (sizes * METRICS.length)) % SLUGS.length];
   return { metric, slug, target };
 }
 
-// Midnight-aligned `to` so the from/to strings are byte-identical for the
-// whole run — the server buckets datetimes by TTL when building cache keys,
-// and stable strings guarantee stable keys. minIntervals comes from setup().
-function poolQueryArgs(i, minIntervals) {
+// Midnight-aligned `to` computed once in setup() so the from/to strings stay
+// byte-identical for the whole run (even across UTC midnight) — the server
+// buckets datetimes by TTL when building cache keys, and stable strings
+// guarantee stable keys. minIntervals and baseToMs come from setup().
+function poolQueryArgs(i, minIntervals, baseToMs) {
   const { metric, slug, target } = combo(i);
   const { interval, days } = windowFor(minIntervals[metric], target);
-  const to = new Date(Date.now());
-  to.setUTCHours(0, 0, 0, 0);
-  const from = new Date(to.getTime() - days * 86400 * 1000);
+  const to = new Date(baseToMs);
+  const from = new Date(baseToMs - days * 86400 * 1000);
 
   return {
     metric,
@@ -245,8 +254,8 @@ function poolQueryArgs(i, minIntervals) {
 }
 
 // Guaranteed-miss window: shift `to` back by a per-request-unique number of
-// seconds. Steps are larger than the server's TTL bucket width (~10 min), so
-// no two shifts can collapse into the same bucketed cache key. Shifts wrap
+// seconds. Steps are larger than timeseriesData's TTL bucket width (300–389s),
+// so no two shifts can collapse into the same bucketed cache key. Shifts wrap
 // after ~45k fresh requests per run; raise SHIFT_STEP_S coverage if you run
 // longer scenarios.
 const SHIFT_STEP_S = 700;
@@ -306,7 +315,7 @@ export function setup() {
         `metric/slug/data-points combinations ` +
         `(${METRICS.length} metrics x ${SLUGS.length} slugs x ` +
         `${DATA_POINTS_PER_QUERY.length} response sizes); ` +
-        `effective pool is ${MAX_DISTINCT_COMBOS} distinct cache keys.`,
+        `effective pool is at most ${MAX_DISTINCT_COMBOS} distinct cache keys.`,
     );
   }
 
@@ -324,46 +333,100 @@ export function setup() {
     headers,
   });
 
-  const minIntervals = {};
-  try {
-    const data = JSON.parse(res.body).data || {};
-    METRICS.forEach((m, idx) => {
-      minIntervals[m] = parseIntervalToMinutes(data[`m${idx}`]?.metadata?.minInterval);
-    });
-  } catch (_e) {
-    console.warn(
-      "minInterval fetch failed; assuming daily resolution for all metrics",
+  if (res.status !== 200) {
+    throw new Error(
+      `Setup metadata query failed with HTTP ${res.status} (${GRAPHQL_URL}). ` +
+        "Check BASE_URL, the API key and that the server is reachable.",
     );
-    METRICS.forEach((m) => {
-      minIntervals[m] = 1440;
-    });
   }
+
+  let body;
+  try {
+    body = JSON.parse(res.body);
+  } catch (_e) {
+    throw new Error(
+      `Setup metadata query returned non-JSON response (${GRAPHQL_URL}). Check BASE_URL.`,
+    );
+  }
+
+  if (body.errors && body.errors.length > 0 && !body.data) {
+    throw new Error(
+      `Setup metadata query returned GraphQL errors: ${JSON.stringify(body.errors)}`,
+    );
+  }
+
+  const data = body.data || {};
+  const minIntervals = {};
+  let resolvedCount = 0;
+  METRICS.forEach((m, idx) => {
+    const raw = data[`m${idx}`]?.metadata?.minInterval;
+    if (raw) resolvedCount += 1;
+    minIntervals[m] = parseIntervalToMinutes(raw);
+  });
+
+  if (resolvedCount === 0) {
+    throw new Error(
+      "Setup resolved minInterval for 0 metrics. Check BASE_URL, the API key " +
+        "and that the metric registry is loaded.",
+    );
+  }
+
   console.log(
     "minInterval (minutes): " +
       METRICS.map((m) => `${m}=${minIntervals[m]}`).join(", "),
   );
 
+  // Compute UTC midnight once so pool keys don't shift if the run crosses 00:00 UTC.
+  const baseTo = new Date(Date.now());
+  baseTo.setUTCHours(0, 0, 0, 0);
+  const baseToMs = baseTo.getTime();
+
   if (WARMUP) {
     const effectivePool = Math.min(POOL_SIZE, MAX_DISTINCT_COMBOS);
     console.log(`Warmup: priming ${effectivePool} pool combinations...`);
 
+    let warmupFailures = 0;
     for (let start = 0; start < effectivePool; start += WARMUP_BATCH) {
       const batch = [];
       for (let i = start; i < Math.min(start + WARMUP_BATCH, effectivePool); i++) {
         batch.push([
           "POST",
           GRAPHQL_URL,
-          JSON.stringify({ query: buildQuery(poolQueryArgs(i, minIntervals)) }),
+          JSON.stringify({ query: buildQuery(poolQueryArgs(i, minIntervals, baseToMs)) }),
           { headers },
         ]);
       }
-      http.batch(batch);
+      const responses = http.batch(batch);
+      responses.forEach((r) => {
+        if (r.status !== 200) {
+          warmupFailures += 1;
+          return;
+        }
+        try {
+          const parsed = JSON.parse(r.body);
+          if (parsed.errors && parsed.errors.length > 0) warmupFailures += 1;
+        } catch (_e) {
+          warmupFailures += 1;
+        }
+      });
     }
 
-    console.log("Warmup complete.");
+    if (warmupFailures === effectivePool) {
+      throw new Error(
+        `Warmup failed for all ${effectivePool} pool requests. Check APIKEY and ClickHouse connectivity.`,
+      );
+    }
+
+    if (warmupFailures > 0) {
+      console.warn(
+        `Warmup complete with ${warmupFailures}/${effectivePool} failing requests.`,
+      );
+    } else {
+      console.log("Warmup complete.");
+    }
   }
 
-  return { minIntervals };
+  return { minIntervals, baseToMs };
 }
 
 // --- Main --------------------------------------------------------------------
@@ -373,7 +436,7 @@ export default function (data) {
 
   const isPool = Math.random() < HIT_RATIO;
   const args = isPool
-    ? poolQueryArgs(Math.floor(Math.random() * POOL_SIZE), data.minIntervals)
+    ? poolQueryArgs(Math.floor(Math.random() * POOL_SIZE), data.minIntervals, data.baseToMs)
     : freshQueryArgs(data.minIntervals);
   const query = buildQuery(args);
 

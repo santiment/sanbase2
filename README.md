@@ -13,10 +13,16 @@ You need Elixir, PostgreSQL 17 (17.6 or newer) with pgvector, and Node.js.
 These steps are for a new checkout. `cp -n` keeps an existing `.env.dev`.
 
 **`mix ecto.setup` drops the database it is configured for.** Before you run it,
-check that nothing points it at a remote one: `DATABASE_URL` must not be set in
-your shell, `.env` or `.env.dev`, and `config/dev.secret.exs`, if you have it,
-must not set another `Sanbase.Repo` host. The built-in safety check recognises
-only some remote hosts.
+check that this is a local one:
+
+- `MIX_ENV` is unset or `dev`. With `MIX_ENV=test`, `.env.test` and
+  `config/test.secret.exs` replace `.env.dev` and `config/dev.secret.exs`.
+- `DATABASE_URL` is not set in your shell, `.env` or `.env.dev`.
+- `config/dev.secret.exs`, if you have it, does not set another `Sanbase.Repo` host.
+- No tunnel or port-forward sends the local Postgres port to a remote database.
+
+The built-in safety check recognises only some remote hosts, and it cannot see a
+tunnel.
 
 ```bash
 cp -n .env.example .env.dev # safe local defaults, no VPN needed

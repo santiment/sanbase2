@@ -43,6 +43,7 @@
 //                requests are cache hits from the first measured iteration
 //                (otherwise first touch of each combo is a miss).
 
+import exec from "k6/execution";
 import http from "k6/http";
 import { check, sleep } from "k6";
 import { SharedArray } from "k6/data";
@@ -268,21 +269,23 @@ function poolQueryArgs(i, { pairs, minIntervals, baseToMs }) {
 
 // Guaranteed-miss window: shift `to` back by a per-request-unique number of
 // seconds. Steps are larger than timeseriesData's TTL bucket width (300–389s),
-// so no two shifts can collapse into the same bucketed cache key. Shifts wrap
-// after ~45k fresh requests per run; raise SHIFT_STEP_S coverage if you run
-// longer scenarios.
+// so no two shifts can collapse into the same bucketed cache key. The shifts wrap
+// after a year (~45k iterations). Each wrap also makes the window one step
+// longer, so that `from` differs when `to` falls into a used bucket.
 const SHIFT_STEP_S = 700;
 const YEAR_S = 365 * 86400;
 
 function freshQueryArgs({ pairs, minIntervals }) {
-  // Compact per-request-unique nonce (holds while a VU stays under 10k iters)
-  const nonce = (__VU - 1) * 10_000 + __ITER;
-  const shiftS = ((nonce * SHIFT_STEP_S) % YEAR_S) + 3600;
+  // Unique and sequential across all VUs
+  const nonce = exec.scenario.iterationInTest;
+  const totalShiftS = nonce * SHIFT_STEP_S;
+  const shiftS = (totalShiftS % YEAR_S) + 3600;
+  const extraS = Math.floor(totalShiftS / YEAR_S) * SHIFT_STEP_S;
   const { metric, slug, target } = combo(nonce % POOL_SIZE, pairs);
   const { interval, days } = windowFor(minIntervals[metric], target);
 
   const to = new Date(Date.now() - shiftS * 1000);
-  const from = new Date(to.getTime() - days * 86400 * 1000);
+  const from = new Date(to.getTime() - (days * 86400 + extraS) * 1000);
 
   return {
     metric,
@@ -494,7 +497,9 @@ export default function (data) {
         try {
           const body = JSON.parse(r.body);
           if (body.errors && body.errors.length > 0) return false;
-          emptyRate.add(!body.data?.getMetric?.timeseriesData?.length);
+          if (r.status === 200) {
+            emptyRate.add(!body.data?.getMetric?.timeseriesData?.length);
+          }
           return true;
         } catch (_e) {
           return false;

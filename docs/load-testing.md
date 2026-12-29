@@ -78,9 +78,9 @@ k6 run --env SCENARIO=stress scripts/graphql_load_test.js
 ```
 
 `setup()` fetches the metadata of every metric and aborts the run when no slug
-metric is usable. Each query type falls back to `currentUser` when its metric is
-missing, so check the `Warmup` lines in the output: they show how many metrics
-the run really covers.
+metric is usable. A query type whose metrics are not usable sends `currentUser`
+instead, and `setup()` prints a warning for it. Such a run measures less than it
+seems to.
 
 ## Running against stage
 
@@ -154,6 +154,8 @@ Latency is reported per class (`pool_query_duration` vs
 `fresh_query_duration`) and requests are tagged `key_class` and
 `data_points` (the requested target, not the capped result). The summary at the
 end shows the latency per size, as `http_req_duration{data_points:...}`.
+`empty_responses` is the share of successful responses with no data points. When
+it is high, the cache entries are smaller than the requested sizes.
 
 ```bash
 cd load_test
@@ -188,8 +190,9 @@ k6 run --env HIT_RATIO=0.5 --env DATA_POINTS_PER_QUERY=3000 \
 
 ### Fine print
 
-- The pool holds at most `metrics × slugs × data_points_per_query` distinct
-  combinations (12 × 20 × 3 = 720 with the built-in lists); a larger
+- `setup()` keeps only the metric/slug pairs that have data and prints how many
+  there are. The pool holds at most `pairs × data_points_per_query` distinct
+  combinations (at most 12 × 20 × 3 = 720 with the built-in lists); a larger
   `POOL_SIZE` logs a warning and effectively caps there. The number of distinct
   cache keys is lower when targets exceed the 730-point cap: for a daily metric
   the 1000 and 3000 targets are the same query.

@@ -169,7 +169,8 @@ const SOCIAL_TEXT_QUERIES = [
   "whale",
 ];
 
-// GitHub metrics — candidates for organization selector (validated at warmup)
+// GitHub metrics. They accept an organization selector, but the API lists only
+// `slug` in their availableSelectors, so that is what warmup validates.
 const GITHUB_METRICS = [
   "dev_activity",
   "github_activity",
@@ -312,8 +313,15 @@ export function setup() {
     );
   }
 
+  const data = { metricSlugs, metricSelectors };
+  for (const buildQuery of new Set([...queryFunctions, ...sideQueryFunctions])) {
+    if (buildQuery !== queryCurrentUser && buildQuery(data).name === "currentUser") {
+      console.warn(`${buildQuery.name} has no usable metric: it sends currentUser instead.`);
+    }
+  }
+
   console.log(`Warmup complete: ${usable.length} of ${SLUG_METRICS.length} slug metrics are usable.`);
-  return { metricSlugs, metricSelectors };
+  return data;
 }
 
 // --- Query Definitions ---
@@ -474,7 +482,7 @@ function queryGetMetricSocial(data) {
 }
 
 function queryGetMetricGithub(data) {
-  const available = GITHUB_METRICS.filter((m) => hasSelector(data, m, "organization"));
+  const available = GITHUB_METRICS.filter((m) => hasSelector(data, m, "slug"));
   if (available.length === 0) return queryCurrentUser(data);
 
   const metric = randomFrom(available);

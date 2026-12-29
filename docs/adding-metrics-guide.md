@@ -60,8 +60,9 @@ number}` pairs, `{[datetime, datetime], string}` pairs, etc.
 Clickhouse metrics are defined in the Metric Registry - a database table
 managed through the admin UI on stage and synced to production. See the [Metric
 Registry docs](./metric_registry/index.md) for creating a metric, verifying the
-change and syncing it. There are no metric JSON files: the registry lives only in
-the database.
+change and syncing it. The JSON files in `priv/metric_registry_dump/` are only a
+dump for seeding local and test databases; editing them does not change
+production.
 
 If the metric added is a timeseries metric then creating the registry record is
 all that needs to be done apart from [adding the metric to the

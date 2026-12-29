@@ -9,9 +9,9 @@ descriptions of an unfixed vulnerability in code, tests, commits or PRs.
 ## Safety rules
 
 - **Never run anything against a stage or production database.** That includes queries, migrations, mix tasks and booting the app. Give the command to a person instead.
-- **Check the database host first.** `.env` and `.env.<mix_env>` override shell variables, and a developer's `.env.dev` may point `DATABASE_URL` or `CLICKHOUSE_*` at a remote host. Never print those lines: they contain credentials.
+- **Check the database host first.** `.env` and `.env.<mix_env>` override shell variables, and `.env.dev` or `config/*.secret.exs` may point `DATABASE_URL` or `CLICKHOUSE_*` at a remote host. Never print those lines: they contain credentials.
 - In `.env` files an unquoted value is cut at `#`. Quote values that contain one, such as passwords.
-- The `database_safety` task guards `mix test`, `mix ecto.*` and `mix load_test.*`. It does **not** guard `mix run`, `iex -S mix` or `mix phx.server`.
+- The `database_safety` task guards `mix test`, the aliased `mix ecto.*` tasks and `mix load_test.*`. It does **not** guard `mix run`, `iex -S mix`, `mix phx.server` or `mix ecto.dump`. It checks only the Postgres host, only for `amazonaws`, and does nothing when `MIX_ENV=prod`, so a pass does not prove that the database is local.
 - `mix ecto.setup` **drops** the database. Run it only on a local one.
 - Commit, push or open a PR only when asked.
 
@@ -55,7 +55,7 @@ bin/build_assets.sh                 # rebuild the admin CSS and JS
 | `lib/sanbase/` | Business logic, one directory per context |
 | `lib/sanbase/application/` | Supervision trees, one per container type |
 | `lib/sanbase_web/graphql/` | Schema (`schema/queries`, `schema/types`), `resolvers`, `middlewares`, `cache`, `dataloader` |
-| `lib/sanbase_web/live/`, `generic_admin/` | Admin panel: LiveViews and generated resource pages |
+| `lib/sanbase_web/live/`, `lib/sanbase_web/generic_admin/` | LiveViews (admin and public) and generated admin resource pages |
 | `lib/sanbase/clickhouse/metric/` | Metric adapter and SQL for ClickHouse metrics |
 | `lib/sanbase/metric/` | Metric dispatch and the metric registry |
 | `lib/sanbase/billing/` | Plans, subscriptions and access rules |
@@ -66,7 +66,7 @@ bin/build_assets.sh                 # rebuild the admin CSS and JS
 
 - **Container types.** One image runs as `web`, `admin`, `scrapers`, `signals` (alerts), `queries` or `mcp`, chosen by `CONTAINER_TYPE`; development uses `all`. A process or repo you need may not be started in every type: check `lib/sanbase/application/`.
 - **Two databases.** `Sanbase.Repo` is Postgres and holds the app's own data. `Sanbase.ClickhouseRepo` is ClickHouse: other services write the metric data and this app only reads it. SQL written by users runs through per-plan read-only repos such as `Sanbase.ClickhouseRepo.FreeUser`.
-- **Metrics** are defined in the metric registry, a Postgres table managed in the admin panel, or in code by an adapter such as `Sanbase.SocialData.MetricAdapter`. There are no metric JSON files. Registry changes go through change requests, not direct table writes.
+- **Metrics** are defined in the metric registry, a Postgres table managed in the admin panel, or in code by an adapter such as `Sanbase.SocialData.MetricAdapter`. The JSON files in `priv/metric_registry_dump/` are a dump that seeds local and test databases; editing them does not change production. Registry changes go through change requests, not direct table writes.
 - **Access** depends on product (SanAPI or Sanbase), plan, and the status and version of the metric. Use the shared functions in `lib/sanbase/billing/`, never a hard-coded plan name.
 - **GraphQL requests** pass `AuthPlug` (JWT, API key or basic auth), `ContextPlug` (user, product, permissions) and `RequestHaltPlug` (rate limits) before the resolvers. Batch N+1 loads with the Dataloader sources in `lib/sanbase_web/graphql/dataloader/`.
 - **Events.** Contexts emit events through `Sanbase.EventBus`; subscribers handle side effects asynchronously.
@@ -82,12 +82,13 @@ structs in a key.
 ## Elixir
 
 - Use `Req` for new HTTP code. `HTTPoison` and `Tesla` remain in older modules; don't add new uses, and don't migrate old ones as a side effect.
+- Don't run `mix deps.clean --all` without a good reason: it is almost never needed.
 - Don't add dependencies unless asked. Use the standard library for dates in new code, although older code uses `Timex`.
 - One module per file. Nested modules can cause cyclic compile-time dependencies.
 - Use `with` to chain `{:ok, _}` / `{:error, _}` steps.
 - Never call `String.to_atom/1` on user input.
 - Predicates end in `?`. Keep `is_` for guards.
-- For concurrent work use `Task.async_stream/3`. Set the timeout explicitly.
+- For concurrent work use `Task.async_stream/3` or `Sanbase.Parallel` (runs under `Sanbase.TaskSupervisor`, supports `:request_context` propagation and `on_timeout: :drop`). Set the timeout explicitly.
 
 ## Ecto and migrations
 
@@ -102,11 +103,11 @@ structs in a key.
 - Tests must pass alone and in any order. A regression test must fail on the old code.
 - Build data with `Sanbase.Factory`. Plans, products, roles and the metric registry are already seeded by `test/test_seeds.exs`; don't insert them again.
 - **Mocks:**
-  - ClickHouse queries: `Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, ...)` with `run_with_mocks`. Works in async tests.
-  - Modules in `@copied_modules` in `test/support/mimic_helpers.ex`: `Sanbase.MimicHelpers`. Works in async tests. Never mock these with `with_mock`.
+  - ClickHouse queries: `Sanbase.Mock.prepare_mock2(&Sanbase.ClickhouseRepo.query/3, ...)` (or `prepare_mock/4`) with `run_with_mocks`, or `Sanbase.ClickhouseFake.with_stub/2` to inspect SQL/args. Async-safe in `DataCase` and `ConnCase` (falls back to meck in plain `ExUnit.Case`).
+  - Modules in `@copied_modules` in `test/support/mimic_helpers.ex`: `Mimic.stub/3`, or `stub_mocks/1` and `with_stubs/2` from `Sanbase.MimicHelpers`. Works in async tests. Never mock these with `with_mock` or `with_mocks`.
   - Anything else: `Sanbase.Mock`, with `async: false`.
 - Start processes with `start_supervised!/1`.
-- Don't wait with `Process.sleep/1`. Monitor the process and assert on `:DOWN`, call `:sys.get_state/1` (`render(view)` for a LiveView), or use `Sanbase.TestHelpers.eventually/2`.
+- Don't wait with `Process.sleep/1` or poll `Process.alive?/1`. Monitor the process and assert on `:DOWN`, call `:sys.get_state/1` (`render(view)` for a LiveView), or use `Sanbase.TestHelpers.eventually/2`.
 
 ## Phoenix and LiveView
 
@@ -124,8 +125,8 @@ CSS or JS. The rules broken most often:
 |---|---|
 | Local setup | [docs/sanbase-local-development.md](docs/sanbase-local-development.md) |
 | Adding metrics, metric registry | [docs/adding-metrics-guide.md](docs/adding-metrics-guide.md), [docs/metric_registry/index.md](docs/metric_registry/index.md) |
-| ClickHouse | [docs/clickhouse-guide.md](docs/clickhouse-guide.md) |
+| Request timeouts | [docs/timeouts.md](docs/timeouts.md) |
 | GraphQL cache internals | [docs/graphql-caching.md](docs/graphql-caching.md) |
-| MCP servers | [docs/mcp-connector.md](docs/mcp-connector.md) |
+| MCP OAuth and public connector | [docs/mcp-oauth.md](docs/mcp-oauth.md), [docs/mcp-connector.md](docs/mcp-connector.md) |
 | Alerts | [docs/technical_overview/alerts_internals.md](docs/technical_overview/alerts_internals.md) |
 | Debugging crashes | [docs/debugging-tips.md](docs/debugging-tips.md) |

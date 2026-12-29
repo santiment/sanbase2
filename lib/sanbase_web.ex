@@ -95,7 +95,7 @@ defmodule SanbaseWeb do
       # Routes generation with the ~p sigil
       unquote(verified_routes())
 
-      # Allow using <Layouts.app> in templates
+      # The :app layout is applied by live_view/0. Don't wrap templates in <Layouts.app>.
       alias SanbaseWeb.Layouts, as: Layouts
     end
   end
